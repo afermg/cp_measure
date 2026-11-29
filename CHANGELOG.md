@@ -4,6 +4,11 @@ Notable user-facing changes are documented here.
 
 ## [Unreleased]
 
+- Fix `neighbors` with the default `"Expand until adjacent"` method: closest
+  distances and angles now use the centers of the original objects, and the
+  neighbors are expanded along with the objects, so expanded objects that touch
+  are counted as neighbors. This matches CellProfiler.
+
 ## [0.4.2] - 2026-11-24
 
 This patch reduces default featurizer Costes work and fixes undefined/extreme-scale

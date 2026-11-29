@@ -152,6 +152,7 @@ def measureobjectneighbors(
     # has_pixels = masks.any()
     labels = masks1
     neighbor_labels = masks2
+    neighbors_are_objects = masks2 is masks1 or numpy.array_equal(masks1, masks2)
     # neighbor_objects = workspace.object_set.get_objects(self.neighbors_name.value)
     # neighbor_labels = neighbor_objects.small_removed_segmented
     # # neighbor_kept_labels = neighbor_objects.segmented
@@ -189,10 +190,10 @@ def measureobjectneighbors(
             labels = labels[k, i, j]
         # expanded_labels = labels  # for display
         distance = 1  # dilate once to make touching edges overlap
-    # These scale assignments are never used
-    # scale = S_EXPANDED
-    # if neighbors_are_objects:
-    #     neighbor_labels = labels.copy()
+        # These scale assignments are never used
+        # scale = S_EXPANDED
+        if neighbors_are_objects:
+            neighbor_labels = labels.copy()
     elif distance_method == D_WITHIN:
         distance = distance
         # scale = str(distance)
@@ -211,8 +212,9 @@ def measureobjectneighbors(
         # and the angles between self and the first and second
         # nearest neighbors
         #
-        ocenters = centers_of_labels(labels).transpose()
-        ncenters = centers_of_labels(neighbor_labels).transpose()
+        # As in CellProfiler, centers come from the unexpanded objects
+        ocenters = centers_of_labels(masks1).transpose()
+        ncenters = centers_of_labels(masks2).transpose()
         # This is not used even in original implementation
         # areas = fix(scipy.ndimage.sum(numpy.ones(labels.shape), labels, object_indexes))
         perimeter_outlines = outline(labels)
