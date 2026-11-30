@@ -132,6 +132,22 @@ By default, both public Costes functions recognize **exact** reciprocal-multiply
 
 This normalization correction resolves conversion-path differences for these grid encodings; it does not promise continuity for genuinely different pixel values, identical results across floating-point precisions, or equivalence between different Costes search modes. It does not itself change threshold comparisons or NaN rules. The separate boundary-policy rollback is described below.
 
+## Choosing a Costes search mode
+
+For a new analysis, prefer `fast_costes="Accurate"` when you want the descending
+grid search used by the original Costes method. The default `"Faster"` mode uses
+bisection and remains unchanged for reproducibility. Background correlation need
+not change sign only once as the thresholds fall, so the modes can select
+different crossings and report different coefficients or different NaN patterns.
+This has been observed on real two-channel data, not just synthetic inputs
+([#139](https://github.com/afermg/cp_measure/issues/139)).
+
+Set `fast_costes="Accurate"` on the direct function or include it in
+`correlation_costes_params` in `make_featurizer_config`, alongside `scale_max`
+when required. Record the search mode with the results; do not switch modes
+mid-study and assume the resulting coefficients are comparable. This choice is
+separate from selecting CellProfiler's image-wide fitting scope.
+
 ## Costes boundary results and downstream quality control
 
 NumPy and Numba retain CellProfiler-style numerical boundary results instead of
