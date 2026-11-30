@@ -198,6 +198,14 @@ class TestParamsForwarding:
 
 
 class TestValidation:
+    def test_correlation_only_requires_two_channels(self, image_2d_1ch, mask_2d):
+        config = make_featurizer_config(
+            ["DNA"], **{**ALL_OFF, "correlation_pearson": True}
+        )
+        with pytest.warns(UserWarning, match="at least 2 channels"):
+            with pytest.raises(ValueError, match="no features can be computed"):
+                featurize(*_as_single_image_batch(image_2d_1ch, mask_2d), config)
+
     @pytest.mark.parametrize(
         "config, image, masks, match",
         [
