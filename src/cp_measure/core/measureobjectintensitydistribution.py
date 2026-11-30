@@ -1,9 +1,7 @@
-import centrosome.cpmorphology
-import centrosome.propagate
 import numpy
 import numpy.ma
 import scipy.sparse
-from centrosome import zernike
+from cp_measure._centrosome import require_centrosome
 from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch
 from cp_measure.utils import _zernike_scores
 from numpy.typing import NDArray
@@ -180,7 +178,9 @@ def get_radial_distribution(
     pixels = numpy.asarray(pixels, dtype=numpy.float64)
 
     nobjects = int(labels.max())
-    d_to_edge = centrosome.cpmorphology.distance_to_edge(labels)
+    morphology = require_centrosome("cpmorphology", "NumPy radial distribution")
+    propagate = require_centrosome("propagate", "NumPy radial distribution").propagate
+    d_to_edge = morphology.distance_to_edge(labels)
 
     # Find the point in each object farthest away from the edge.
     # This does better than the centroid:
@@ -200,7 +200,7 @@ def get_radial_distribution(
     # Use the coloring trick here to process touching objects
     # in separate operations
     #
-    colors = centrosome.cpmorphology.color_labels(labels)
+    colors = morphology.color_labels(labels)
 
     ncolors = numpy.max(colors)
 
@@ -210,9 +210,7 @@ def get_radial_distribution(
 
     for color in range(1, ncolors + 1):
         mask = colors == color
-        l_, d = centrosome.propagate.propagate(
-            numpy.zeros(center_labels.shape), center_labels, mask, 1
-        )
+        l_, d = propagate(numpy.zeros(center_labels.shape), center_labels, mask, 1)
 
         d_from_center[mask] = d[mask]
 
@@ -355,6 +353,7 @@ def get_radial_zernikes(
     if measured is None:
         return {}
     labels, pixels = measured
+    zernike = require_centrosome("zernike", "Radial Zernike")
     zernike_indexes = zernike.get_zernike_indexes(zernike_degree + 1)
 
     # Intensity-weighted moment sums via the shared helper (pixels as the per-pixel weight);

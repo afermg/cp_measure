@@ -451,3 +451,13 @@ normalization rule described above, not an epsilon-based threshold adjustment.
 No fused `get_correlation_all` dispatch is introduced. Costes supports matching
 2D, singleton-Z and true 3D inputs, and the existing explicit batch convention;
 it does not repeat masks or select an intensity plane implicitly.
+
+## Centrosome dependency isolation
+
+Centrosome is still a required package dependency. Intensity, texture,
+granularity, colocalization and size/shape no longer import it indirectly
+through the core registry. Its remaining measurement calls are localized to
+NumPy radial distribution and Feret, both backends' Zernike features, and the
+multimask implementations (neighbors and overlap/EMD). For migration tracking,
+the numerical reference used for this separation is centrosome 1.3.4; no
+measurement algorithm or feature default changes here.

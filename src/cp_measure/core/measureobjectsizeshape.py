@@ -2,11 +2,10 @@ from typing import Callable, Optional
 
 from numpy.typing import NDArray
 
-import centrosome.cpmorphology
 import numpy
 import scipy.ndimage
 import skimage.measure
-from centrosome import zernike
+from cp_measure._centrosome import require_centrosome
 from cp_measure.primitives._moments import (
     axes_eccentricity_orientation,
     inertia_2d,
@@ -1041,6 +1040,7 @@ def get_zernike(
     if measured_masks is None:
         return {}
     masks = measured_masks
+    zernike = require_centrosome("zernike", "Shape Zernike")
     zernike_indexes = zernike.get_zernike_indexes(zernike_numbers + 1)
 
     real_sums, imag_sums, radii, _counts = _zernike_scores(
@@ -1078,14 +1078,15 @@ def get_feret(
     masks = measured_masks
     ijv = masks_to_ijv(masks)
     indices = numpy.arange(1, int(masks.max()) + 1)  # contiguous 1..N
-    chulls, chull_counts = centrosome.cpmorphology.convex_hull_ijv(ijv, indices)
+    morphology = require_centrosome("cpmorphology", "NumPy Feret")
+    chulls, chull_counts = morphology.convex_hull_ijv(ijv, indices)
     #
     # Feret diameter
     #
     (
         min_feret_diameter,
         max_feret_diameter,
-    ) = centrosome.cpmorphology.feret_diameter(chulls, chull_counts, indices)
+    ) = morphology.feret_diameter(chulls, chull_counts, indices)
 
     features_to_record = {
         F_MIN_FERET_DIAMETER: min_feret_diameter,

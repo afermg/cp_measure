@@ -25,12 +25,12 @@ backend's :func:`cp_measure.utils._zernike_coords` with the same arithmetic; the
 minimum enclosing circle is the numba :func:`enclosing_circles`.
 """
 
-import centrosome.zernike
 import numba
 import numpy as np
 from numba import njit
 from numpy.typing import NDArray
 
+from cp_measure._centrosome import require_centrosome
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, memory_key, native
 from cp_measure.utils import _UNIT_DISK_EDGE, _zernike_coords
@@ -47,9 +47,8 @@ def zernike_coeffs(
     are zero and must NOT be iterated — they would spuriously multiply by r²), and
     ``m_arr[k]`` is the azimuthal order ``m``.
     """
-    lut = centrosome.zernike.construct_zernike_lookuptable(zernike_indexes).astype(
-        np.float64
-    )
+    zernike = require_centrosome("zernike", "Numba Zernike")
+    lut = zernike.construct_zernike_lookuptable(zernike_indexes).astype(np.float64)
     n = zernike_indexes[:, 0].astype(np.int64)
     m_arr = zernike_indexes[:, 1].astype(np.int64)
     nterms = ((n - m_arr) // 2 + 1).astype(np.int64)
@@ -371,7 +370,8 @@ def zernike_per_image(
     masks_bzyx = [m for m, _, _ in volumes]
     pixels_bzyx = [p for _, p, _ in volumes]
     # degree-only work, hoisted out of the per-image loop (computed once per batch)
-    zernike_indexes = centrosome.zernike.get_zernike_indexes(degree + 1)
+    zernike = require_centrosome("zernike", "Numba Zernike")
+    zernike_indexes = zernike.get_zernike_indexes(degree + 1)
     coeffs = zernike_coeffs(zernike_indexes)
 
     measured = [i for i in range(len(masks_bzyx)) if masks_bzyx[i].shape[0] == 1]
