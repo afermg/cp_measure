@@ -59,7 +59,8 @@ def test_measurements(
             if isinstance(result, dict):
                 # Test that at least one item contains a valid value
                 assert any(
-                    [any(~(x == 0 | numpy.isnan(x))) for x in result.values()]
+                    numpy.any(numpy.isfinite(values) & (values != 0))
+                    for values in result.values()
                 ), text
                 # Test that the output and number of masks match
                 assert all([len(x) == mask.max() for x in result.values()]), (
@@ -89,9 +90,10 @@ def test_3d_measurements(accelerator):
         if name in only_2d:
             assert result == {}, f"{name} should return empty dict for 3D input"
         else:
-            assert any(any(~(x == 0 | numpy.isnan(x))) for x in result.values()), (
-                f"{name} returned zero/null on 3D input"
-            )
+            assert any(
+                numpy.any(numpy.isfinite(values) & (values != 0))
+                for values in result.values()
+            ), f"{name} returned zero/null on 3D input"
             assert all(len(x) == masks.max() for x in result.values()), (
                 f"{name}: output length doesn't match number of objects"
             )
