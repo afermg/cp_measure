@@ -67,12 +67,11 @@ with ThreadPoolExecutor(4) as pool:
 
 
 @pytest.mark.parametrize("depth", [0, 3], ids=["2d", "3d"])
-def test_non_finite_pixels_match_numpy(depth):
-    """Non-finite pixels are skipped as in NumPy: an object with none finite gets
-    zeros, and edge features use only finite edge pixels."""
+def test_non_finite_pixels_and_zero_mass_match_numpy(depth):
+    """Non-finite pixels are skipped; finite intensities that cancel give NaN centroids."""
     from cp_measure.core.measureobjectintensity import get_intensity as reference
 
-    masks, pix = _batch([3])
+    masks, pix = _batch([4])
     mask, image = masks[0], pix[0].copy()
     if depth:
         mask = np.repeat(mask[None], depth, 0)
@@ -84,10 +83,17 @@ def test_non_finite_pixels_match_numpy(depth):
     flat = image.reshape(-1, image.shape[-1])
     flat[rows[0], cols[0]] = np.nan  # NaN on the boundary
     flat[rows[len(rows) // 2], cols[len(cols) // 2]] = np.inf  # +inf inside
+    zero_mass = mask == labels[-1]
+    image[zero_mass] = 0
+    indices = np.flatnonzero(zero_mass)
+    image.flat[indices[[0, -1]]] = [1, -1]
     expected = reference(mask, image)
     single = get_intensity(mask, image)
     batch = get_intensity([mask, mask], [image, image])
     for got in (single, *batch):
+        for axis in "XYZ":
+            assert np.isnan(got[f"Location_CenterMassIntensity_{axis}"][-1])
+        assert np.isnan(got["Intensity_MassDisplacement"][-1])
         for key in expected:
             np.testing.assert_allclose(
                 got[key], expected[key], rtol=1e-12, atol=1e-12, err_msg=key

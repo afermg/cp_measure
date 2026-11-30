@@ -367,9 +367,10 @@ def fill_intensity_2d(
         )
         cm_x = sum_x / nv
         cm_y = sum_y / nv
-        cmi_x = sum_xi / total
-        cmi_y = sum_yi / total
-        cmi_z = 0.0 / total
+        mass = total if total != 0 else np.nan
+        cmi_x = sum_xi / mass
+        cmi_y = sum_yi / mass
+        cmi_z = 0.0 / mass
         out[0, k] = total
         out[1, k] = mean
         out[2, k] = std
