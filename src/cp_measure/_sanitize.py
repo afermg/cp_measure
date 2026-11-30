@@ -42,7 +42,10 @@ def sanitize_masks(masks: NDArray) -> tuple[NDArray, NDArray[numpy.int64]]:
     # skimage's Cython relabeler can require a writable source buffer even
     # though it only reads it. Copy only sparse readonly labels; dense inputs
     # keep the zero-copy fast path above, including readonly views and batches.
-    source = masks if masks.flags.writeable else masks.copy()
+    if not masks.dtype.isnative:
+        source = masks.astype(masks.dtype.newbyteorder("="))
+    else:
+        source = masks if masks.flags.writeable else masks.copy()
     clean, _forward, _inverse = relabel_sequential(source)
     return clean, ids
 

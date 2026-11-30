@@ -58,6 +58,32 @@ def test_invalid_input_raises(bad):
         sanitize_masks(bad)
 
 
+@pytest.mark.parametrize("strided", [False, True])
+def test_sparse_non_native_masks_are_relabelled_without_mutation(strided):
+    mask = _three_objects((1, 17, 5))
+    swapped = mask.astype(mask.dtype.newbyteorder("S"))
+    if strided:
+        mask, swapped = mask[:, ::-1], swapped[:, ::-1]
+    swapped.flags.writeable = False
+    before = swapped.tobytes()
+    expected, expected_ids = sanitize_masks(mask)
+    clean, ids = sanitize_masks(swapped)
+    np.testing.assert_array_equal(clean, expected)
+    np.testing.assert_array_equal(ids, expected_ids)
+    assert clean.dtype.isnative
+    assert swapped.tobytes() == before
+
+    measure = get_core_measurements()["intensity"]
+    pixels = np.ones(mask.shape)
+    for result, reference in zip(
+        measure([swapped, swapped], [pixels, pixels]),
+        measure([mask, mask], [pixels, pixels]),
+        strict=True,
+    ):
+        for key in reference:
+            np.testing.assert_array_equal(result[key], reference[key])
+
+
 def test_entry_point_sanitizes_by_default():
     # get_zernike assumes 1..N; the bulk entry point sanitizes by default, so
     # gapped IDs yield the same values as their contiguous relabelling.

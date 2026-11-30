@@ -327,6 +327,15 @@ config = make_featurizer_config(
 
 Some features differ by approximately `1e-16` when using one versus multiple masks. See the [#18 explanation](https://github.com/afermg/cp_measure/issues/18#issuecomment-4593709963) for the upstream centrosome discrepancy.
 
+### Non-native byte order
+
+Convert at the operation that requires native byte order, not globally in the
+featurizer. Shared label sanitization converts non-native sparse masks before
+calling the relabeler; dense masks still pass through without copying. Native
+byte order required by compiled measurement kernels remains the responsibility
+of the backend boundary (for example, Numba Feret), so supported raw and bulk
+calls use the same conversion. No conversion modifies caller-owned arrays.
+
 ## Numba colocalization
 
 Pearson, Manders and RWC keep the same default bulk feature names and ordering as
