@@ -244,9 +244,10 @@ def _intensity_volume(
             cm_x = sx / cnt
             cm_y = sy / cnt
             cm_z = sz / cnt
-            cmi_x = sxI / sumI
-            cmi_y = syI / sumI
-            cmi_z = szI / sumI
+            mass = numpy.where(sumI != 0, sumI, numpy.nan)
+            cmi_x = sxI / mass
+            cmi_y = syI / mass
+            cmi_z = szI / mass
             mass_displacement = numpy.sqrt(
                 (cm_x - cmi_x) ** 2 + (cm_y - cmi_y) ** 2 + (cm_z - cmi_z) ** 2
             )
