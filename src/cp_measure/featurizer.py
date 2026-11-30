@@ -36,6 +36,19 @@ from cp_measure.primitives.parallel import map_images
 _Measurement = Callable[..., list[dict[str, np.ndarray]]]  # batch in, one dict per item
 _Feature = tuple[_Measurement, dict]  # measurement function, keyword arguments
 _CorrelationFeature = tuple[_Measurement, dict, bool]  # plus once-per-pair flag
+_CHANNEL_FEATURE_NAMES = (
+    "intensity",
+    "texture",
+    "granularity",
+    "radial_distribution",
+    "radial_zernikes",
+)
+_CORRELATION_FEATURE_NAMES = (
+    "correlation_pearson",
+    "correlation_costes",
+    "correlation_manders_fold",
+    "correlation_rwc",
+)
 
 
 def _batch_results(
@@ -92,7 +105,8 @@ def make_featurizer_config(
     channels : list[str], optional
         Names for each channel in the image.  If ``None`` a warning is
         emitted and channels are auto-named ``ch0, ch1, …`` (zero-padded
-        when there are 10 or more channels).
+        when there are 10 or more channels). For images with channels, ``[]``
+        is only valid with shape-only settings.
     objects : list[str], optional
         Names for each object mask.  Defaults to ``["object"]``.
     intensity, texture, granularity, radial_distribution, radial_zernikes,
@@ -410,6 +424,18 @@ def featurize(
     if config is None:
         config = make_featurizer_config()
     channels, objects = _resolve_names(config, image.shape[1])
+    if (
+        not channels
+        and image.shape[1]
+        and any(
+            config[name]
+            for name in (*_CHANNEL_FEATURE_NAMES, *_CORRELATION_FEATURE_NAMES)
+        )
+    ):
+        raise ValueError(
+            "empty channel names are only valid for shape-only configurations "
+            "when the image has channels; provide channel names or use channels=None"
+        )
     _validate_names(image, masks, channels, objects)
 
     from cp_measure.bulk import (
@@ -574,13 +600,7 @@ def _collect_channel_features(config: dict, core_funcs: dict) -> list[_Feature]:
     registry is the 3D one) are silently skipped.
     """
     feats: list[_Feature] = []
-    for name in (
-        "intensity",
-        "texture",
-        "granularity",
-        "radial_distribution",
-        "radial_zernikes",
-    ):
+    for name in _CHANNEL_FEATURE_NAMES:
         if config[name] and name in core_funcs:
             feats.append((core_funcs[name], config[f"{name}_params"]))
     return feats
@@ -633,15 +653,7 @@ def _collect_correlation_features(
     mode = config.get("costes_pair_mode", "unordered")
     _validate_costes_pair_mode(mode)
     if n_channels < 2:
-        has_corr = any(
-            config[k]
-            for k in (
-                "correlation_pearson",
-                "correlation_costes",
-                "correlation_manders_fold",
-                "correlation_rwc",
-            )
-        )
+        has_corr = any(config[name] for name in _CORRELATION_FEATURE_NAMES)
         if has_corr:
             warnings.warn(
                 "correlation features require at least 2 channels; "
