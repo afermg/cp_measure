@@ -96,6 +96,9 @@ def fill_intensity_2d(mask_zyx, pix_zyx, legacy, edge, out, b, nobj):
             if count[j] == 0:
                 for f in range(N_BASE):
                     out[b, f, j] = 0.0
+            elif sumI[j] == 0:
+                out[b, 5, j] = np.nan
+                out[b, 10:13, j] = np.nan
 
     if not edge:
         return
