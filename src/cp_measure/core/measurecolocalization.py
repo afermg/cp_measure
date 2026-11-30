@@ -159,9 +159,13 @@ fast_costes : {M_FASTER, M_FAST, M_ACCURATE}, optional
 def _pearson_pair(
     fi: NDArray[numpy.floating], si: NDArray[numpy.floating]
 ) -> tuple[float, float]:
-    corr = numpy.corrcoef(fi, si)[0, 1]
+    if fi.size < 2 or numpy.all(fi == fi[0]):
+        return numpy.nan, numpy.nan
+    with numpy.errstate(invalid="ignore", divide="ignore"):
+        corr = numpy.corrcoef(fi, si)[0, 1]
     # OLS slope of si on fi is cov/var — avoids a per-object lstsq + design-matrix build.
-    slope = numpy.cov(fi, si)[0, 1] / numpy.var(fi, ddof=1)
+    variance = numpy.var(fi, ddof=1)
+    slope = numpy.cov(fi, si)[0, 1] / variance if variance else numpy.nan
     return float(corr), float(slope)
 
 
