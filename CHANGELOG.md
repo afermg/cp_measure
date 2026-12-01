@@ -4,6 +4,12 @@ Notable user-facing changes are documented here.
 
 ## [Unreleased]
 
+- Fix `neighbors` (#183, #184): expanded neighbor counts use the expanded
+  boundaries, while closest-object IDs and distances use the original centroids.
+  Empty masks return empty results, and missing closest distances or undefined
+  angles return NaN. Sparse labels produce one result per present reference
+  label; closest-object IDs refer to the original neighbor-mask labels.
+
 ## [0.4.2] - 2026-11-24
 
 This patch reduces default featurizer Costes work and fixes undefined/extreme-scale
