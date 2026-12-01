@@ -300,6 +300,7 @@ def get_correlation_manders_fold(
     thresholds. This can change which pixels pass the threshold; see the
     NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_manders_fold` API.
     """
+
     def build(res):
         return {f"{F_MANDERS_FORMAT}_1": res[2], f"{F_MANDERS_FORMAT}_2": res[3]}
 
@@ -368,6 +369,7 @@ def get_correlation_overlap(
     thresholds. This can change which pixels pass the threshold; see the
     NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_overlap` API.
     """
+
     def build(res):
         return {
             F_OVERLAP_FORMAT: res[4],
