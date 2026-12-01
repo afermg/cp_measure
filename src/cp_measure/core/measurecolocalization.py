@@ -134,20 +134,6 @@ thr : int or float, optional
     This value is used by the Overlap, Manders, and Rank Weighted Colocalization
     measurements.
 
-fast_costes : {M_FASTER, M_FAST, M_ACCURATE}, optional
-    Method for Costes thresholding (default M_FASTER).
-    This setting determines the method used to calculate the threshold for use within the
-    Costes calculations. The *{M_FAST}* and *{M_ACCURATE}* modes will test candidate thresholds
-    in descending order until the optimal threshold is reached. Selecting *{M_FAST}* will attempt
-    to skip candidates when results are far from the optimal value being sought. Selecting *{M_ACCURATE}*
-    will test every possible threshold value. When working with 16-bit images these methods can be extremely
-    time-consuming. Selecting *{M_FASTER}* will use a modified bisection algorithm to find the threshold
-    using a shrinking window of candidates. This is substantially faster but may produce slightly lower
-    thresholds in exceptional circumstances.
-    In the vast majority of instances the results of all strategies should be identical. We recommend using
-    *{M_FAST}* mode when working with 8-bit images and *{M_FASTER}* mode when using 16-bit images.
-    Alternatively, you may want to disable these specific measurements entirely
-    (available when "*Run All Metrics?*" is set to "*No*").
 """
 
 
@@ -998,6 +984,13 @@ def get_correlation_costes(
     scope: str = "object",
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Costes coefficients with an explicit acquisition grid.
+
+    For ``fast_costes``, use ``"Faster"`` (default, bisection) for general-purpose
+    featurization. Choose ``"Accurate"`` for the original Costes descending
+    threshold search, or ``"Fast"`` for a descending search that skips some
+    candidate thresholds. The modes can produce different coefficients or
+    differ in whether they return NaN. Set this option through the featurizer
+    with ``correlation_costes_params={"fast_costes": "Accurate"}``, for example.
 
     Float pixels must already be in [0, 1] and require ``scale_max`` (e.g.
     65535 for normalized 16-bit data). Integer pixels are divided by this

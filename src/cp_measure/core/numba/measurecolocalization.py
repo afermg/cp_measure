@@ -433,6 +433,10 @@ def get_correlation_costes(
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Costes coefficients using the current NumPy scale and warning contracts.
 
+    ``fast_costes`` accepts the same search modes as the NumPy API: ``"Faster"``
+    (default, bisection), ``"Accurate"`` (original descending search), and
+    ``"Fast"`` (descending search that skips some candidates).
+
     Floats require an explicit acquisition ``scale_max``; same-dtype unsigned
     integers infer it. ``thr`` is retained but unused. One compiled pass measures
     all objects; its regression and coefficient sums reproduce NumPy's, so the

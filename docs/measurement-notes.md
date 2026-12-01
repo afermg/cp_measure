@@ -132,16 +132,13 @@ By default, both public Costes functions recognize **exact** reciprocal-multiply
 
 This normalization correction resolves conversion-path differences for these grid encodings; it does not promise continuity for genuinely different pixel values, identical results across floating-point precisions, or equivalence between different Costes search modes. It does not itself change threshold comparisons or NaN rules. The separate boundary-policy rollback is described below.
 
-## Choosing a Costes search mode
+## Costes search mode performance
 
-Use `Faster` (the default) for general-purpose featurization. Choose `Accurate`
-for the original Costes descending threshold search, or `Fast` for a descending
-search that skips some candidate thresholds. The modes can produce different
-coefficients or differ in whether they return `NaN`
-([#139](https://github.com/afermg/cp_measure/issues/139)). Runtime depends on the
-workload in both backends. In one example with the NumPy backend, `Accurate`
-took 3× as long as `Faster` for Costes alone but added only about 2% to total
-featurization time.
+See the `get_correlation_costes` docstring for guidance on choosing a search
+mode and [#139](https://github.com/afermg/cp_measure/issues/139) for examples of
+how the results can differ. Runtime depends on the workload in both backends.
+In one example with the NumPy backend, `Accurate` took 3× as long as `Faster`
+for Costes alone but added only about 2% to total featurization time.
 
 ## Costes boundary results and downstream quality control
 
