@@ -134,19 +134,19 @@ This normalization correction resolves conversion-path differences for these gri
 
 ## Choosing a Costes search mode
 
-For a new analysis, prefer `fast_costes="Accurate"` when you want the descending
-grid search used by the original Costes method. The default `"Faster"` mode uses
-bisection and remains unchanged for reproducibility. Background correlation need
-not change sign only once as the thresholds fall, so the modes can select
-different crossings and report different coefficients or different NaN patterns.
-This has been observed on real two-channel data, not just synthetic inputs
-([#139](https://github.com/afermg/cp_measure/issues/139)).
+Use `Faster` (the default) for general-purpose featurization. Choose `Accurate`
+for the original Costes descending threshold search, or `Fast` for a descending
+search that skips some candidate thresholds. The modes can produce different
+coefficients or differ in whether they return `NaN`
+([#139](https://github.com/afermg/cp_measure/issues/139)). Runtime depends on the
+workload in both backends. In one example with the NumPy backend, `Accurate`
+took 3× as long as `Faster` for Costes alone but added only about 2% to total
+featurization time.
 
 Set `fast_costes="Accurate"` on the direct function or include it in
 `correlation_costes_params` in `make_featurizer_config`, alongside `scale_max`
-when required. Record the search mode with the results; do not switch modes
-mid-study and assume the resulting coefficients are comparable. This choice is
-separate from selecting CellProfiler's image-wide fitting scope.
+when required. This choice is separate from selecting CellProfiler's image-wide
+fitting scope.
 
 ## Costes boundary results and downstream quality control
 
