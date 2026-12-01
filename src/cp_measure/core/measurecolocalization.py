@@ -486,6 +486,11 @@ def get_correlation_manders_fold_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure Manders fold coefficients for one mask.
+
+    See :func:`get_correlation_manders_fold` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     M1, M2 = _manders_pair(fi, si, thr, precision=precision)
@@ -500,6 +505,11 @@ def get_correlation_rwc_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure rank-weighted colocalization coefficients for one mask.
+
+    See :func:`get_correlation_rwc` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     RWC1, RWC2 = _rwc_pair(fi, si, thr, precision=precision)
@@ -540,6 +550,11 @@ def get_correlation_overlap_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure overlap and k1/k2 coefficients for one mask.
+
+    See :func:`get_correlation_overlap` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     overlap, K1, K2 = _overlap_pair(fi, si, thr, precision=precision)
@@ -850,8 +865,11 @@ def get_correlation_manders_fold(
     """Per-object Manders fold coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     m1_list: list[float] = []
@@ -944,8 +962,11 @@ def get_correlation_rwc(
     Existing empty/absent and zero-signal return conventions are retained.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     if rank_scope == "object_set":
@@ -1187,8 +1208,11 @@ def get_correlation_overlap(
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     overlap_list: list[float] = []

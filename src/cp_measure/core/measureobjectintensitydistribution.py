@@ -129,17 +129,14 @@ def get_radial_distribution(
     """
     Radial features (2D calculations, including singleton-Z volumes).
 
+    For measured inputs, labels and intensities must have matching shapes and
+    spatial rank. Singleton-Z volumes use the 2D calculation; volumes with more
+    than one slice return an empty result. Intensities are accumulated in float64.
+
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
     When several pixels are tied for the greatest distance from an object's edge,
     the first in C order is used as its center. This deterministic tie-break keeps
     each object's measurements independent of other labels in the image.
-
-    zernike_degree : int
-        Maximum zernike moment.
-
-        This is the maximum radial moment that will be calculated. There are
-        increasing numbers of azimuthal moments as you increase the radial
-        moment, so higher values are increasingly expensive to calculate.
 
     scaled : bool
         Scale the bins?
@@ -152,7 +149,7 @@ def get_radial_distribution(
         knowing the maximum object radius before the run starts.
 
     bin_count : int
-        Number of bins
+        Number of bins, a non-negative integer.
 
         Specify the number of bins that you want to use to measure the distribution.
         Radial distribution is measured with respect to a series of concentric
@@ -345,6 +342,14 @@ def get_radial_zernikes(
     legacy_boundary: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object radial Zernikes (2D calculations, including singleton-Z volumes).
+
+    Measure one intensity channel at a time. For labels shaped ``(Y, X)``, pass
+    a matching ``(Y, X)`` intensity image, not a channel or volume stack.
+    Matching ``(1, Y, X)`` volumes use 2D measurements; volumes with ``Z > 1``
+    return an empty result.
+
+    Phases follow CellProfiler's ``arctan2(real, imag)`` convention. Compare
+    phases modulo 2π; near-zero moments have numerically unstable phases.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
     ``legacy_boundary=True`` restores the previous strict unit-disk cutoff,

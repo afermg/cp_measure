@@ -293,6 +293,13 @@ def get_correlation_manders_fold(
     *,
     precision: Precision = "input",
 ) -> dict[str, NDArray[numpy.float64]]:
+    """Measure per-object Manders fold coefficients.
+
+    ``precision="input"`` (default) preserves historical arithmetic.
+    ``"float64"`` widens float16 and float32 pixels before computing and applying
+    thresholds. This can change which pixels pass the threshold; see the
+    NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_manders_fold` API.
+    """
     def build(res):
         return {f"{F_MANDERS_FORMAT}_1": res[2], f"{F_MANDERS_FORMAT}_2": res[3]}
 
@@ -318,7 +325,13 @@ def get_correlation_rwc(
     precision: Precision = "input",
     rank_scope: str = "object",
 ) -> dict[str, NDArray[numpy.float64]]:
-    """Object-local ranks are accelerated; object-set ranks use the reference."""
+    """Object-local ranks are accelerated; object-set ranks use the reference.
+
+    ``precision="input"`` (default) preserves historical arithmetic.
+    ``"float64"`` widens float16 and float32 pixels before computing and applying
+    thresholds. This can change which pixels pass the threshold; see the
+    NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_rwc` API.
+    """
     if rank_scope not in ("object", "object_set"):
         raise ValueError("rank_scope must be 'object' or 'object_set'")
 
@@ -348,6 +361,13 @@ def get_correlation_overlap(
     *,
     precision: Precision = "input",
 ) -> dict[str, NDArray[numpy.float64]]:
+    """Measure per-object overlap and k1/k2 coefficients.
+
+    ``precision="input"`` (default) preserves historical arithmetic.
+    ``"float64"`` widens float16 and float32 pixels before computing and applying
+    thresholds. This can change which pixels pass the threshold; see the
+    NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_overlap` API.
+    """
     def build(res):
         return {
             F_OVERLAP_FORMAT: res[4],

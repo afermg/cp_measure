@@ -60,8 +60,12 @@ def get_radial_zernikes(
 ):
     """Radial Zernike magnitude/phase per object; single image/volume or batch.
 
-    Measured 2D entries require matching label and intensity shapes; mismatches
-    raise ``ValueError`` rather than selecting an intensity plane. Compare phases
+    Measure one intensity channel per entry, with matching label and intensity
+    shapes. This also applies to list or tuple batches. Stacked singleton-Z
+    batches use matching ``(B, 1, Y, X)`` arrays. Singleton-Z volumes use 2D
+    measurements; entries with ``Z > 1`` return an empty result.
+
+    Phases follow CellProfiler's ``arctan2(real, imag)`` convention. Compare phases
     modulo 2π; near-zero moments have numerically unstable phases. ``max_workers``
     caps the batch thread pool (default: the CPUs this process may use); pass it when nesting
     under an outer parallel map.
@@ -93,6 +97,9 @@ def get_radial_distribution(
     image/volume or batch; 2D only. Measured entries require matching label and
     intensity shapes and spatial rank, before axis promotion. Singleton-Z
     volumes use the 2D measurements; other volumes return {}, including in batches.
+    ``bin_count`` must be a non-negative integer. Intensities are accumulated in
+    float64. For unscaled bins with zero or NaN radius, nonempty measured entries
+    use the NumPy reference and inherit its result or exception.
     """
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and numpy.ndim(labels) == 3 and labels.shape[0] != 1:
