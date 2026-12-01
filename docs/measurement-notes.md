@@ -143,11 +143,6 @@ workload in both backends. In one example with the NumPy backend, `Accurate`
 took 3× as long as `Faster` for Costes alone but added only about 2% to total
 featurization time.
 
-Set `fast_costes="Accurate"` on the direct function or include it in
-`correlation_costes_params` in `make_featurizer_config`, alongside `scale_max`
-when required. This choice is separate from selecting CellProfiler's image-wide
-fitting scope.
-
 ## Costes boundary results and downstream quality control
 
 NumPy and Numba retain CellProfiler-style numerical boundary results instead of
