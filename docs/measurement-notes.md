@@ -132,6 +132,14 @@ By default, both public Costes functions recognize **exact** reciprocal-multiply
 
 This normalization correction resolves conversion-path differences for these grid encodings; it does not promise continuity for genuinely different pixel values, identical results across floating-point precisions, or equivalence between different Costes search modes. It does not itself change threshold comparisons or NaN rules. The separate boundary-policy rollback is described below.
 
+## Costes search mode performance
+
+See the `get_correlation_costes` docstring for guidance on choosing a search
+mode and [#139](https://github.com/afermg/cp_measure/issues/139) for examples of
+how the results can differ. Runtime depends on the workload in both backends.
+In one example with the NumPy backend, `Accurate` took 3× as long as `Faster`
+for Costes alone but added only about 2% to total featurization time.
+
 ## Costes boundary results and downstream quality control
 
 NumPy and Numba retain CellProfiler-style numerical boundary results instead of
@@ -276,27 +284,29 @@ Size/shape also uses 2D measurements for singleton-Z inputs, as described above.
 
 ## Radial-distribution centers
 
-Center ties use the first pixel in C order, so symmetric objects may differ from older releases. See [#22 discussion](https://github.com/afermg/cp_measure/issues/22). Intensities are accumulated in float64 by both backends, avoiding integer overflow.
-
-Labels and intensities must have matching shapes and spatial rank. Singleton-Z and multi-slice eligibility is specified above. Bin counts must be non-negative integers. For nonempty 2D inputs with zero or NaN unscaled radii, the Numba wrapper delegates to the NumPy reference: its non-finite-to-integer bin conversion can produce results or raise depending on the installed NumPy/platform. These exceptional inputs never reach the unchecked kernel; regular radii remain accelerated.
+See the `get_radial_distribution` docstrings for input and binning requirements.
+The C-order center tie-break can change results for symmetric objects compared
+with older releases; see [#22](https://github.com/afermg/cp_measure/issues/22).
 
 ## Radial Zernike inputs and phases
 
-Radial Zernikes measure one intensity channel at a time. For a 2D label image `(Y, X)`, pass a matching 2D intensity image. Both backends reject mismatched shapes, including `(C, Y, X)` or `(1, Y, X)` intensities paired with a 2D mask, rather than selecting the first plane. This also applies to 2D entries in list/tuple batches. Stacked singleton-Z batches use matching `(B, 1, Y, X)` arrays. The same eligibility rule applies to individual volume masks: use the 2D measurements for `Z=1`, and return an empty result for `Z>1`.
-
-Phases follow CellProfiler's `arctan2(real, imag)` convention, not the usual reversed argument order. Compare meaningful phases modulo `2π`: `+π` and `-π` represent the same angle. Near-zero moments have numerically unstable phases, which can differ across backends, platforms, or even repeated NumPy calls. NumPy-computed azimuthal powers reduce these differences in the Numba backend but do not guarantee identical phases.
+See the `get_radial_zernikes` docstrings for input shapes and phase conventions.
+NumPy-computed azimuthal powers reduce phase differences in the Numba backend
+but do not guarantee identical phases.
 
 Backend parity tests compare finite moments' phases only when their magnitude exceeds `1e-9` times the largest finite magnitude **of the same object**, with wrapped angular tolerance `1e-6` radians. This object-local threshold prevents a bright or nonfinite object from hiding phase errors in another object. Magnitudes and phase NaN patterns are checked regardless of the threshold. These are comparison rules only: returned phases are not rounded, zeroed, or masked.
 
 ## Percentage-of-maximum colocalization thresholds
 
-Manders, overlap/K and RWC accept keyword-only `precision="input"` (default) or `precision="float64"`, including NumPy's single-mask `_ind` APIs and Numba batches. Unknown modes raise `ValueError`, even without objects.
+See the `get_correlation_manders_fold`, `get_correlation_overlap`, and
+`get_correlation_rwc` docstrings for the `precision` contract. The default
+`"input"` path preserves behavior immediately before #129 (main `8513bf3`,
+including #124), not necessarily that of release 0.3.0 or CellProfiler.
 
-`"input"` retains the dtype/arithmetic paths immediately before #129 (main `8513bf3`, including #124). This is **not** a promise of exact released-0.3.0 or universal CellProfiler parity. It does not force every intermediate to the input dtype. Threshold maxima remain array-valued as in #124; stored float32 values retain float32 threshold rounding.
-
-`"float64"` opts into widening float16/float32 pixels **before** threshold calculation, comparison, products and sums. Explicit threshold-scalar conversion avoids NumPy 1.x/2.x promotion ambiguities in this mode. Stored values are widened exactly, not renormalized from acquisition integers; inputs are not mutated. Float64 inputs need no promotion, and wider floats are not narrowed. Integer pixels are not promoted; their product/reduction dtype conventions remain unchanged.
-
-Opting in may change boundary membership substantially: the documented float32 fixture's Manders coefficient changes from approximately 1/3 to 1. Comparisons remain `>=`; there is no epsilon, clipping or final rounding. RWC remains object-local. Pearson, Costes and unrelated families are unaffected. True undefined/zero-denominator conventions remain; artifacts caused solely by float32 product overflow/underflow can disappear in float64 mode.
+In the documented float32 fixture, `precision="float64"` changes the Manders
+coefficient from approximately 1/3 to 1. It removes NumPy 1.x/2.x promotion
+ambiguities at the threshold and can avoid float32 product overflow or underflow
+without changing the genuinely undefined or zero-denominator conventions.
 
 ## Granularity intermediate precision
 

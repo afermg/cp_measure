@@ -134,20 +134,6 @@ thr : int or float, optional
     This value is used by the Overlap, Manders, and Rank Weighted Colocalization
     measurements.
 
-fast_costes : {M_FASTER, M_FAST, M_ACCURATE}, optional
-    Method for Costes thresholding (default M_FASTER).
-    This setting determines the method used to calculate the threshold for use within the
-    Costes calculations. The *{M_FAST}* and *{M_ACCURATE}* modes will test candidate thresholds
-    in descending order until the optimal threshold is reached. Selecting *{M_FAST}* will attempt
-    to skip candidates when results are far from the optimal value being sought. Selecting *{M_ACCURATE}*
-    will test every possible threshold value. When working with 16-bit images these methods can be extremely
-    time-consuming. Selecting *{M_FASTER}* will use a modified bisection algorithm to find the threshold
-    using a shrinking window of candidates. This is substantially faster but may produce slightly lower
-    thresholds in exceptional circumstances.
-    In the vast majority of instances the results of all strategies should be identical. We recommend using
-    *{M_FAST}* mode when working with 8-bit images and *{M_FASTER}* mode when using 16-bit images.
-    Alternatively, you may want to disable these specific measurements entirely
-    (available when "*Run All Metrics?*" is set to "*No*").
 """
 
 
@@ -500,6 +486,11 @@ def get_correlation_manders_fold_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure Manders fold coefficients for one mask.
+
+    See :func:`get_correlation_manders_fold` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     M1, M2 = _manders_pair(fi, si, thr, precision=precision)
@@ -514,6 +505,11 @@ def get_correlation_rwc_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure rank-weighted colocalization coefficients for one mask.
+
+    See :func:`get_correlation_rwc` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     RWC1, RWC2 = _rwc_pair(fi, si, thr, precision=precision)
@@ -554,6 +550,11 @@ def get_correlation_overlap_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure overlap and k1/k2 coefficients for one mask.
+
+    See :func:`get_correlation_overlap` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     overlap, K1, K2 = _overlap_pair(fi, si, thr, precision=precision)
@@ -864,8 +865,11 @@ def get_correlation_manders_fold(
     """Per-object Manders fold coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     m1_list: list[float] = []
@@ -958,8 +962,11 @@ def get_correlation_rwc(
     Existing empty/absent and zero-signal return conventions are retained.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     if rank_scope == "object_set":
@@ -998,6 +1005,13 @@ def get_correlation_costes(
     scope: str = "object",
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Costes coefficients with an explicit acquisition grid.
+
+    For ``fast_costes``, use ``"Faster"`` (default, bisection) for general-purpose
+    featurization. Choose ``"Accurate"`` for the original Costes descending
+    threshold search, or ``"Fast"`` for a descending search that skips some
+    candidate thresholds. The modes can produce different coefficients or
+    differ in whether they return NaN. Set this option through the featurizer
+    with ``correlation_costes_params={"fast_costes": "Accurate"}``, for example.
 
     Float pixels must already be in [0, 1] and require ``scale_max`` (e.g.
     65535 for normalized 16-bit data). Integer pixels are divided by this
@@ -1194,8 +1208,11 @@ def get_correlation_overlap(
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     overlap_list: list[float] = []
