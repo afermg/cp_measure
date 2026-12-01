@@ -239,6 +239,16 @@ class TestMakeFeaturizer:
         assert config["channels"] == []
         assert config["sizeshape"] is True
 
+    @pytest.mark.parametrize("feature", ["intensity", "correlation_pearson"])
+    def test_empty_channels_rejects_channel_dependent_features(
+        self, feature, image_2d_2ch, mask_2d
+    ):
+        config = make_featurizer_config(
+            [], **{**ALL_OFF, "sizeshape": True, feature: True}
+        )
+        with pytest.raises(ValueError, match="only valid for shape-only"):
+            featurize(*_as_single_image_batch(image_2d_2ch, mask_2d), config)
+
     def test_empty_objects_raises(self):
         with pytest.raises(ValueError, match="non-empty"):
             make_featurizer_config(
