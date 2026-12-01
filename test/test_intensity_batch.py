@@ -92,3 +92,32 @@ def test_non_finite_pixels_match_numpy(depth):
             np.testing.assert_allclose(
                 got[key], expected[key], rtol=1e-12, atol=1e-12, err_msg=key
             )
+
+
+@pytest.mark.parametrize("shape", ["2d", "singleton_z", "3d"])
+@pytest.mark.parametrize("dtype", [np.float16, np.dtype(">f2")], ids=["f16", "be_f16"])
+def test_float16_pixels_match_numpy(shape, dtype):
+    """Numba has no float16 lowering; float16 inputs widen losslessly to float64."""
+    from cp_measure.core.measureobjectintensity import get_intensity as reference
+
+    masks, pix = _batch([2])
+    mask, image = masks[0], pix[0]
+    if shape == "singleton_z":
+        mask, image = mask[None], image[None]
+    elif shape == "3d":
+        mask = np.repeat(mask[None], 2, 0)
+        image = image[None] * np.arange(1, 3)[:, None, None]
+    mask = mask[..., ::2]
+    image = image.astype(dtype)[..., ::2]
+    mask.setflags(write=False)
+    image.setflags(write=False)
+
+    expected = reference(mask, image.astype(np.float64))
+    single = get_intensity(mask, image)
+    batch = get_intensity([mask, mask], [image, image])
+    for got in (single, *batch):
+        assert got.keys() == expected.keys()
+        for key in expected:
+            np.testing.assert_allclose(
+                got[key], expected[key], rtol=1e-12, atol=1e-12, err_msg=key
+            )
