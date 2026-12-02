@@ -45,7 +45,7 @@ RESUME = 11  # a bisection step was ambiguous; the wrapper asks the reference fo
 
 # _bisection_steps outcomes, and its state layout (one float64 row per object).
 STEPS_DONE, STEPS_AMBIGUOUS, STEPS_NOT_CONVERGED = 0, 1, 2
-_LEFT, _RIGHT, _MID, _LASTMID, _VALID, _ITERATIONS, _A, _B = range(8)
+_LEFT, _RIGHT, _MID, _LASTMID, _VALID, _ITERATIONS, _A, _B, _CONSTANT = range(9)
 
 
 @njit(cache=True, error_model="numpy")
@@ -174,7 +174,7 @@ def _count_pearson_combt(g1, g2, lo, hi, thr_fi, thr_si, cutoffs, defer):
 def _bisection_state(a, b, scale):
     """The reference's initial bisection window. ``valid`` starts at 1: CellProfiler's
     fallback to thresholds ``(0, b)`` when no candidate is nonnegative."""
-    state = np.empty(8)
+    state = np.zeros(9)
     state[_LEFT] = 1.0
     state[_RIGHT] = float(scale)
     state[_MID] = ((state[_RIGHT] - state[_LEFT]) // (6 / 5)) + state[_LEFT]
@@ -187,31 +187,34 @@ def _bisection_state(a, b, scale):
 
 
 @njit(cache=True, error_model="numpy")
-def _bisection_steps(g1, g2, lo, hi, scale, state, totals, defer):
+def _bisection_steps(
+    g1, g2, lo, hi, scale, state, totals, defer, round1=False, round2=False
+):
     """Run ``bisection_costes``' loop from ``state`` (updated in place).
 
     Returns ``STEPS_DONE``, ``STEPS_NOT_CONVERGED``, or ``STEPS_AMBIGUOUS`` when a
     step's r is too close to 0 (or the subset too near-constant) to decide like
     SciPy; ``state[_MID]`` is then that step's candidate, already counted, for the
-    caller to decide with the reference and resume.
+    caller to decide with the reference and resume. ``round1``/``round2`` round the
+    thresholds to float32 (:func:`_thresholds_at`). A step with a constant
+    background keeps the bounds, as in the reference, and sets ``state[_CONSTANT]``.
     """
     left, right, mid = state[_LEFT], state[_RIGHT], state[_MID]
     lastmid, valid, iterations = state[_LASTMID], state[_VALID], state[_ITERATIONS]
     a, b = state[_A], state[_B]
     grid = None
     if _use_grid(a, hi - lo, scale):
-        grid = _grid_background(g1, g2, lo, hi, a, b, scale, totals)
+        grid = _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1, round2)
     code = STEPS_DONE
     while lastmid != mid:
         iterations += 1
         if iterations > 256:
             code = STEPS_NOT_CONVERGED
             break
-        thr_fi = mid / scale
-        thr_si = a * thr_fi + b
+        thr_fi, thr_si = _thresholds_at(mid, a, b, scale, round1, round2)
         if grid is not None:
             cnt, r = _grid_count_pearson(
-                g1, g2, lo, hi, a, b, scale, mid, grid, totals, defer
+                g1, g2, lo, hi, a, b, scale, mid, grid, totals, defer, round1, round2
             )
         else:
             cnt, r = _direct_count_pearson(
@@ -227,7 +230,8 @@ def _bisection_steps(g1, g2, lo, hi, scale, state, totals, defer):
         elif r >= 0:
             right = mid + 1
             valid = mid
-        # A constant subset (NaN) leaves the bounds unchanged, as in the reference.
+        else:  # a constant subset (NaN) leaves the bounds unchanged
+            state[_CONSTANT] = 1.0
         lastmid = mid
         if right - left > 6:
             mid = ((right - left) // (6 / 5)) + left
@@ -703,7 +707,7 @@ def costes_faster(g1, g2, offsets, scale, defer, chunk):
     stops at the first ``OUT_OF_RANGE`` object, where the reference raises.
     """
     c1, c2, status, buf, keep = _prepare(g1, g2, offsets, scale)
-    states = np.empty((offsets.size - 1, 8))
+    states = np.empty((offsets.size - 1, _CONSTANT + 1))
     for k in range(offsets.size - 1):
         lo, hi = offsets[k], offsets[k + 1]
         st, a, b = _object_regression(g1, g2, lo, hi, chunk)
@@ -851,15 +855,18 @@ def _compat_threshold(value, round32):
     return value
 
 
-@njit(cache=True, error_model="numpy")
-def _grid_background_at(x, y, k, a, b, scale, round1=False, round2=False):
-    """The scan's background test at candidate ``mid = k`` (k integer-valued).
-
-    ``round1``/``round2`` round a channel's threshold to float32 first, as the
-    CellProfiler-compatible search compares float32 channels.
-    """
+@njit(cache=True)
+def _thresholds_at(k, a, b, scale, round1, round2):
+    """Both channels' thresholds at search step ``k``, rounded as configured."""
     t = k / scale
-    return x < _compat_threshold(t, round1) or y < _compat_threshold(a * t + b, round2)
+    return _compat_threshold(t, round1), _compat_threshold(a * t + b, round2)
+
+
+@njit(cache=True, error_model="numpy")
+def _grid_background_at(x, y, k, a, b, scale):
+    """The scan's background test at candidate ``mid = k`` (k integer-valued)."""
+    t = k / scale
+    return x < t or y < a * t + b
 
 
 @njit(cache=True, error_model="numpy")
@@ -900,51 +907,27 @@ def _grid_entry(x, y, a, b, scale, k_lo, k_hi):
 
 
 @njit(cache=True, error_model="numpy")
-def _grid_thresholds(a, b, scale, k_lo, k_hi, round1=False, round2=False):
-    """Both channels' thresholds at every integer step ``k_lo .. k_hi``, computed as
-    :func:`_grid_background_at` computes them (nondecreasing for a > 0)."""
+def _grid_thresholds(a, b, scale, k_lo, k_hi, round1, round2):
+    """:func:`_thresholds_at` at every integer step ``k_lo .. k_hi`` (nondecreasing
+    for a > 0)."""
     n = int(k_hi - k_lo) + 1
     t1 = np.empty(n)
     t2 = np.empty(n)
     for j in range(n):
-        t = (k_lo + j) / scale
-        t1[j] = _compat_threshold(t, round1)
-        t2[j] = _compat_threshold(a * t + b, round2)
+        t1[j], t2[j] = _thresholds_at(k_lo + j, a, b, scale, round1, round2)
     return t1, t2
 
 
 @njit(cache=True)
 def _first_above(v, table, guess):
     """Smallest index j with ``v < table[j]`` (``table.size`` if none) in a
-    nondecreasing table: a short walk from ``guess``, else a bisection."""
+    nondecreasing table. ``guess`` is normally within one of it."""
     n = table.size
-    if not (guess >= 0):  # also catches NaN
-        guess = 0.0
-    j = int(min(guess, float(n)))
-    # Usual case, without data-dependent branches: the answer is j - 1, j or j + 1.
+    j = int(min(guess, float(n))) if guess >= 0 else 0  # also catches NaN
+    # Without data-dependent branches: the answer is j - 1, j or j + 1.
     if 2 <= j and j + 1 < n and table[j - 2] <= v and v < table[j + 1]:
         return j - 1 + (table[j - 1] <= v) + (table[j] <= v)
-    if j < n and v < table[j]:
-        for _ in range(4):
-            if j == 0 or not (v < table[j - 1]):
-                return j
-            j -= 1
-        lo, hi = 0, j
-    else:
-        for _ in range(4):
-            j += 1
-            if j >= n:
-                return n
-            if v < table[j]:
-                return j
-        lo, hi = j + 1, n
-    while lo < hi:  # the answer is in [lo, hi]
-        mid = (lo + hi) // 2
-        if v < table[mid]:
-            hi = mid
-        else:
-            lo = mid + 1
-    return lo
+    return np.searchsorted(table, v, side="right")
 
 
 @njit(cache=True, error_model="numpy")
@@ -1043,9 +1026,7 @@ def _grid_count_pearson(
 ):
     """Use exact grid membership and the fused search rounding policy."""
     acc, ext, _, _, k_lo, k_hi = table
-    t = mid / scale
-    thr_fi = _compat_threshold(t, round1)
-    thr_si = _compat_threshold(a * t + b, round2)
+    thr_fi, thr_si = _thresholds_at(mid, a, b, scale, round1, round2)
     if mid < k_lo or mid > k_hi:
         count, value = _count_pearson_combt(
             g1, g2, lo, hi, thr_fi, thr_si, _SIGN_CUTOFF, defer
@@ -1075,86 +1056,34 @@ def _grid_count_pearson(
     )
 
 
-# costes_compat_image outcomes. COMPAT_DEFER: a step the kernel cannot decide like
-# the reference (r too close to zero, or no convergence); the wrapper runs the
-# reference for the whole image, which also emits its warnings.
-COMPAT_DONE, COMPAT_DEFER = 0, 1
-
-
 @njit(cache=True, nogil=True, error_model="numpy")
 def costes_compat_image(
     f, s, first, second, labels, a, b, scale, count, round1, round2
 ):
-    """CellProfiler 4.2.8's image-wide Faster Costes (``_costes_compat.image_costes``).
+    """CellProfiler 4.2.8's image-wide Faster Costes (``_costes_compat.image_costes``)
+    for the reference's line ``a``/``b``: :func:`_bisection_steps` over the valid
+    pixel pairs ``f``/``s`` (float64), then per-label sums over the flattened image.
 
-    ``f``/``s`` are the image's valid (non-NaN) pixel pairs, widened to float64;
-    ``first``/``second``/``labels`` the flattened image. ``a``/``b`` is the
-    reference's regression line, computed by the wrapper. ``round1``/``round2`` mark
-    float32 channels. The bisection makes the reference's decisions (thresholds,
-    comparisons and convergence). Each step's r comes from the grid buckets
-    (:func:`_grid_count_pearson`) or one pass (:func:`_direct_count_pearson`); both
-    flag a step whose sign they cannot decide like SciPy.
-
-    Returns ``(status, num1, den1, num2, den2, joint, constant)``: per-label float64
-    sums of the above-threshold (``den``) and jointly-above (``num``) pixels,
-    accumulated in raster order as ``scipy.ndimage.sum`` does, whether any pixel is
-    jointly above, and whether a search step met a constant background (the
-    reference warns and keeps its bounds). The wrapper warns and divides, so the
-    reference's warnings are kept.
+    Returns ``(decided, num1, den1, num2, den2, joint, constant)``. ``decided`` is
+    False when a step is too close to zero (or the search did not converge); the
+    wrapper then measures the image with the reference. ``den``/``num`` sum the
+    above-threshold and jointly-above pixels in raster order, as
+    ``scipy.ndimage.sum`` does; ``constant`` reports a constant search background.
     """
     num1 = np.zeros(count)
     den1 = np.zeros(count)
     num2 = np.zeros(count)
     den2 = np.zeros(count)
-    n = f.size  # at least two nonzero pairs (the wrapper checks)
-    totals = _moment_totals(f, s, 0, n)
-    grid = None
-    if _use_grid(a, n, scale):  # exact per-pixel entry steps, O(1) per step
-        grid = _grid_background(f, s, 0, n, a, b, scale, totals, round1, round2)
-    left, right = 1.0, float(scale)
-    mid = ((right - left) // (6 / 5)) + left
-    lastmid, valid = 0.0, 1.0
-    converged = constant = False
-    for _ in range(256):
-        if lastmid == mid:
-            converged = True
-            break
-        if grid is not None:
-            cnt, r = _grid_count_pearson(
-                f, s, 0, n, a, b, scale, mid, grid, totals, True, round1, round2
-            )
-        else:
-            t = mid / scale
-            thr_fi = _compat_threshold(t, round1)
-            thr_si = _compat_threshold(a * t + b, round2)
-            cnt, r = _direct_count_pearson(
-                f, s, 0, n, totals, thr_fi, thr_si, _SIGN_CUTOFF, True
-            )
-        if cnt <= 2:
-            left = mid - 1
-        elif np.isnan(r):  # a constant subset: SciPy warns, the bounds stay
-            constant = True
-        elif np.isinf(r):  # too close to zero (or too near-constant) to decide
-            return COMPAT_DEFER, num1, den1, num2, den2, False, False
-        elif r < 0:
-            left = mid - 1
-        else:
-            right = mid + 1
-            valid = mid
-        lastmid = mid
-        divisor = 6 / 5 if right - left > 6 else 2.0
-        mid = ((right - left) // divisor) + left
-    if not converged:
-        return COMPAT_DEFER, num1, den1, num2, den2, False, False
-    t = (valid - 1) / scale
-    thr1 = _compat_threshold(t, round1)
-    thr2 = _compat_threshold(a * t + b, round2)
+    totals = _moment_totals(f, s, 0, f.size)
+    state = _bisection_state(a, b, scale)
+    if _bisection_steps(f, s, 0, f.size, scale, state, totals, True, round1, round2):
+        return False, num1, den1, num2, den2, False, False
+    thr1, thr2 = _thresholds_at(state[_VALID] - 1, a, b, scale, round1, round2)
     joint = False
     for i in range(labels.size):
-        label = labels[i]
-        if label <= 0:
+        if labels[i] == 0:
             continue
-        k = label - 1
+        k = labels[i] - 1
         x = first[i]
         y = second[i]
         if x >= thr1:
@@ -1165,4 +1094,4 @@ def costes_compat_image(
             num1[k] += x
             num2[k] += y
             joint = True
-    return COMPAT_DONE, num1, den1, num2, den2, joint, constant
+    return True, num1, den1, num2, den2, joint, state[_CONSTANT] == 1.0

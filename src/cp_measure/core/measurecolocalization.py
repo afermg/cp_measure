@@ -1150,14 +1150,14 @@ def _input_precision_pixels(pixels_1, pixels_2, masks, scale_max, mode):
     return prepared[0], prepared[1], masks, scale
 
 
-def _reemit_warnings(recorded, stacklevel: int = 4) -> None:
+def _reemit_warnings(recorded) -> None:
     """Emit each distinct recorded warning once (CellProfiler's search can repeat
-    SciPy's warnings at every step), ``stacklevel`` frames above this helper."""
+    SciPy's warnings at every step)."""
     seen = set()
     for warning in recorded:
         identity = warning.category, str(warning.message)
         if identity not in seen:
-            warnings.warn(str(warning.message), warning.category, stacklevel=stacklevel)
+            warnings.warn(str(warning.message), warning.category, stacklevel=4)
             seen.add(identity)
 
 

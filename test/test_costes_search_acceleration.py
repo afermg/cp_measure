@@ -276,7 +276,11 @@ def test_grid_entry_is_first_background_step(rounded):
             k = K._rounded_grid_entry(x, y, a, b, scale, k_lo, t1, t2)
         else:
             k = K._grid_entry(x, y, a, b, scale, k_lo, k_hi)
-        bg = lambda m: K._grid_background_at(x, y, m, a, b, scale, rounded, rounded)  # noqa: E731
+
+        def bg(m):
+            first, second = K._thresholds_at(m, a, b, scale, rounded, rounded)
+            return x < first or y < second
+
         assert k_lo <= k <= k_hi + 1
         if k <= k_hi:
             assert bg(k)

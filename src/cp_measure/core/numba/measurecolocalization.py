@@ -47,7 +47,6 @@ from cp_measure.core.numba._colocalization import (
     object_set_ranks,
 )
 from cp_measure.core.numba._costes import (
-    COMPAT_DEFER,
     CONSTANT_CHANNEL,
     EMPTY_OBJECT,
     FEW_NONZERO,
@@ -155,6 +154,14 @@ def _object_set_ranks(mask, pixels):
     return ranks, rmax
 
 
+def _kernel_dtype(dtype, precision):
+    """The pixel dtype ``compute`` hands the kernel, without converting pixels."""
+    dtype = dtype.newbyteorder("=")
+    if precision == "float64" and dtype.kind == "f" and dtype.itemsize < 8:
+        return numpy.dtype(numpy.float64)
+    return dtype
+
+
 def _float32_fraction(threshold):
     """The reference's float32 threshold fraction, or ``None``.
 
@@ -209,11 +216,7 @@ def _featurize(
                 promote_float_pixels(p1, precision),
                 promote_float_pixels(p2, precision),
             )
-        if (
-            p1.dtype not in _KERNEL_DTYPES
-            or p2.dtype not in _KERNEL_DTYPES
-            or (object_set and ranks[0] is None)
-        ):
+        if p1.dtype not in _KERNEL_DTYPES or p2.dtype not in _KERNEL_DTYPES:
             return m, p1, p2, None
         compute_pearson = ref is reference.get_correlation_pearson
         res = _run(m, p1, p2, frac, compute_rwc, compute_pearson, frac32, ranks, chunk)
@@ -267,8 +270,7 @@ def _featurize(
         channels = {}
         for (m, p1, p2), pair in zip(items, keys):
             for p, key in zip((p1, p2), pair):
-                # Rank exactly the channels compute sends to the kernel.
-                if promote_float_pixels(native(p), precision).dtype in _KERNEL_DTYPES:
+                if _kernel_dtype(p.dtype, precision) in _KERNEL_DTYPES:
                     channels.setdefault(key, (m, p))
         unique = list(channels)
         rank = _object_set_ranks if object_set else _channel_ranks
@@ -600,39 +602,33 @@ def get_correlation_costes(
     # Single arrays keep their original rank, including singleton Z.
     if not is_batch(masks):
         return finish(compute((pixels_1, pixels_2, masks)))
-    first, _ = each_volume(masks, pixels_1)
-    second, _ = each_volume(masks, pixels_2)
-    items = [
-        (
-            p1 if ndim == 3 else p1[0],
-            p2 if ndim == 3 else p2[0],
-            m if ndim == 3 else m[0],
-        )
-        for (m, p1, ndim), (_, p2, _) in zip(first, second)
-    ]
-    if scale_max is None:
-        reference._costes_scale(items[0][0], items[0][1], scale_max)
+    items = _costes_items(pixels_1, pixels_2, masks, scale_max)
     staged = map_images(compute, items, pixels=sum(m.size for _, _, m in items))
     return [finish(s) for s in staged]
 
 
-def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
-    """CellProfiler-compatible image-wide Faster Costes (``scope="image"``,
-    ``precision="input"``), equal to the NumPy backend's.
+def _costes_items(pixels_1, pixels_2, masks, scale_max):
+    """A batch's ``(pixels_1, pixels_2, labels)`` items, each at its original rank;
+    a missing ``scale_max`` raises here, on the calling thread."""
+    first, _ = each_volume(masks, pixels_1)
+    second, _ = each_volume(masks, pixels_2)
+    items = [
+        tuple(x if ndim == 3 else x[0] for x in (p1, p2, m))
+        for (m, p1, ndim), (_, p2, _) in zip(first, second)
+    ]
+    if scale_max is None:
+        reference._costes_scale(items[0][0], items[0][1], scale_max)
+    return items
 
-    The reference computes the regression line, on the caller's arrays and with the
-    caller's NumPy buffer size, so it is bit-identical (a buffer size changed
-    from the default under NumPy < 2.3 keeps the batch on the calling thread:
-    ``np.setbufsize`` and ``np.errstate`` are not thread-safe there); :func:`costes_compat_image`
-    runs the bisection and the per-object sums without the GIL. An image whose
-    search the kernel cannot decide like the reference (r within rounding of zero, a
-    nearly constant background, a degenerate regression, no objects) runs the
-    reference instead, which also emits its warnings. Images are finished, and
-    their errors raised, in batch order.
+
+def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
+    """CellProfiler-compatible image-wide Faster Costes, one image per thread.
+
+    Images the kernel cannot decide like the reference go to the reference, which
+    also emits its warnings. Results, warnings and errors follow batch order.
     """
-    reference_kwargs = dict(scale_max=scale_max, precision="input", scope="image")
-    # Pool threads sum with NumPy's default buffer size, which only matters before
-    # NumPy 2.3 (numpy_sum_chunk() is 0 from then on).
+    # Pool threads sum with NumPy's default buffer size; before NumPy 2.3 a custom
+    # one changes the regression, and np.setbufsize is not thread-safe there.
     serial = numpy_sum_chunk() not in (0, _DEFAULT_BUFSIZE)
 
     def compute(item):
@@ -645,11 +641,12 @@ def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
         if isinstance(sums, Exception):
             raise sums
         if sums is None:
-            return reference.get_correlation_costes(*item, M_FASTER, **reference_kwargs)
+            return reference.get_correlation_costes(
+                *item, M_FASTER, scale_max=scale_max, precision="input", scope="image"
+            )
         num1, den1, num2, den2, joint, constant = sums
-        # The reference's warnings, recorded and emitted as it does: SciPy's for a
-        # constant search background, then 0/0 for an object with no pixel above
-        # threshold.
+        # The reference's warnings: SciPy's for a constant search background, then
+        # 0/0 for an object with no pixel above threshold, each once.
         with warnings.catch_warnings(record=True) as recorded:
             warnings.simplefilter("always", RuntimeWarning)
             if constant:
@@ -658,59 +655,48 @@ def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
                 c1, c2 = num1 / den1, num2 / den2
             else:
                 c1, c2 = numpy.zeros(num1.size), numpy.zeros(num2.size)
-        reference._reemit_warnings(recorded, stacklevel=4)
+        reference._reemit_warnings(recorded)
         return {f"{F_COSTES_FORMAT}_1": c1, f"{F_COSTES_FORMAT}_2": c2}
 
     if not is_batch(masks):
         item = (pixels_1, pixels_2, masks)
         return finish(item, compute(item))
-    first, _ = each_volume(masks, pixels_1)
-    second, _ = each_volume(masks, pixels_2)
-    items = [
-        (
-            p1 if ndim == 3 else p1[0],
-            p2 if ndim == 3 else p2[0],
-            m if ndim == 3 else m[0],
-        )
-        for (m, p1, ndim), (_, p2, _) in zip(first, second)
-    ]
+    items = _costes_items(pixels_1, pixels_2, masks, scale_max)
     staged = map_images(
         compute,
         items,
         max_workers=1 if serial else None,
         pixels=sum(m.size for _, _, m in items),
     )
-    results = []
-    for item, sums in zip(items, staged):
-        results.append(finish(item, sums))
-    return results
+    return [finish(item, sums) for item, sums in zip(items, staged)]
 
 
 def _compat_sums(pixels_1, pixels_2, mask, scale_max):
-    """One image's :func:`costes_compat_image` sums, or ``None`` when the reference
-    must measure it."""
+    """One image's :func:`costes_compat_image` sums, or ``None`` for the reference.
+
+    The reference's own functions fit the line, on the caller's arrays (NumPy can
+    sum byte-swapped arrays in another order), so it is bit-identical.
+    """
     first, second, labels, scale = reference._input_precision_pixels(
         pixels_1, pixels_2, mask, scale_max, M_FASTER
     )
     count = int(labels.max(initial=0))
     if count == 0:
         return None
-    # The regression uses the caller's byte order, as the reference's does: NumPy
-    # can sum byte-swapped arrays in a different order.
     first, second = first.ravel(), second.ravel()
     valid = ~numpy.isnan(first) & ~numpy.isnan(second)
     f, s = (first, second) if valid.all() else (first[valid], second[valid])
-    # The reference warns on a degenerate regression; leave those to it. On valid
-    # pixels only a zero covariance (a division by zero) makes the line warn.
+    # On valid pixels, only a zero covariance (or fewer than two nonzero pairs)
+    # makes the reference's regression warn; leave those images to it.
     if numpy.count_nonzero((f > 0) | (s > 0)) < 2:
         return None
     moments = _regression_moments(f, s)
     if moments[-1] == 0:
         return None
-    a, b = _regression_line(*moments)  # float64, as the reference's search uses
-    status, *sums = costes_compat_image(
-        f.astype(numpy.float64),
-        s.astype(numpy.float64),
+    a, b = _regression_line(*moments)
+    decided, *sums = costes_compat_image(
+        f.astype(numpy.float64, copy=False),
+        s.astype(numpy.float64, copy=False),
         native(first),
         native(second),
         _kernel_labels(labels).ravel(),
@@ -721,4 +707,4 @@ def _compat_sums(pixels_1, pixels_2, mask, scale_max):
         first.dtype.itemsize == 4,
         second.dtype.itemsize == 4,
     )
-    return None if status == COMPAT_DEFER else sums
+    return sums if decided else None

@@ -270,15 +270,10 @@ def channel_ranks(masks, pixels):
 
 @njit(cache=True, nogil=True)
 def object_set_ranks(masks, pixels):
-    """CellProfiler's object-set RWC ranks of one channel, grouped as
-    :func:`coloc_image` groups it, in one GIL-free call.
-
-    Dense ranks over all foreground pixels (the reference's ``numpy.unique``
-    inverse), aligned with the grouped pixels. Every object's max rank is the
-    object set's, so :func:`coloc_per_object` weights with the shared rank count.
-    Returns ``(ranks, rmax, finite)``; ``finite`` is False if any foreground
-    pixel is NaN or infinite (the reference rejects those).
-    """
+    """One channel's dense ranks over the whole foreground (the reference's
+    ``numpy.unique`` inverse), grouped as :func:`coloc_image` groups pixels, with the
+    object set's max rank for every object. ``finite`` is False if a foreground
+    pixel is not. Returns ``(ranks, rmax, finite)``."""
     g, _, offsets = group_pairs(masks, pixels, pixels)
     n = offsets.size - 1
     for v in g:
@@ -293,20 +288,17 @@ def object_set_ranks(masks, pixels):
 
 @njit(cache=True, nogil=True)
 def _dense_rank_radix(vals):
-    """:func:`_dense_rank` of finite values in O(n): an LSD radix sort, 16 bits per
-    pass, of order-preserving integer keys of the float bits.
-
-    Equal keys are equal values (``-0.0`` is folded into ``0.0``), so ranks match
-    the comparison sort's. A pass whose digit is the same for every key is skipped:
-    float32 values widened to float64 leave the low mantissa digits all zero.
-    """
+    """:func:`_dense_rank` of finite values by an LSD radix sort, 16 bits per pass, of
+    order-preserving integer keys (``-0.0`` folded into ``0.0``). Passes whose digit
+    is constant are skipped, e.g. the zero low bits of widened float32 values."""
     m = vals.size
     keys = (vals + 0.0).view(np.uint64)  # a copy; + 0.0 folds -0.0 into 0.0
     sign = np.uint64(1) << np.uint64(63)
     for i in range(m):
         keys[i] = ~keys[i] if keys[i] & sign else keys[i] | sign
     order = np.arange(m)
-    scratch = np.empty(m, np.int64)
+    next_keys = np.empty(m, np.uint64)
+    next_order = np.empty(m, np.int64)
     counts = np.empty(1 << 16, np.int64)
     for shift in range(0, 64, 16):
         counts[:] = 0
@@ -316,20 +308,18 @@ def _dense_rank_radix(vals):
             continue
         total = 0
         for d in range(1 << 16):
-            c = counts[d]
-            counts[d] = total
-            total += c
-        for i in range(m):
-            j = order[i]
-            d = (keys[j] >> np.uint64(shift)) & np.uint64(0xFFFF)
-            scratch[counts[d]] = j
+            counts[d], total = total, total + counts[d]
+        for i in range(m):  # keys move with their indices: sequential reads
+            d = (keys[i] >> np.uint64(shift)) & np.uint64(0xFFFF)
+            next_keys[counts[d]] = keys[i]
+            next_order[counts[d]] = order[i]
             counts[d] += 1
-        order, scratch = scratch, order
+        keys, next_keys = next_keys, keys
+        order, next_order = next_order, order
     ranks = np.empty(m, np.int64)
     r = 0
     ranks[order[0]] = 0
     for j in range(1, m):
-        if keys[order[j]] != keys[order[j - 1]]:
-            r += 1
+        r += keys[j] != keys[j - 1]
         ranks[order[j]] = r
     return ranks, r

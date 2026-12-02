@@ -241,13 +241,11 @@ The compatibility arithmetic has these rules:
 - Return the same values and warnings from NumPy and Numba, including for
   batches and volumes. `scipy_ties` has no effect in this mode, because the
   compatibility search always makes the historical Pearson decisions.
-- Numba runs the image-scope Faster search compiled, one image per thread. It
-  measures an image with the serial reference instead when:
-  - a step's Pearson r is within rounding error of zero;
-  - a step's background subset is nearly constant;
-  - the regression is degenerate;
-  - the search does not converge in 256 steps.
-- Object scope and the Fast and Accurate searches use the serial reference.
+- Numba runs the image-scope Faster search compiled, one image per thread, and
+  measures an image with the serial reference when it cannot decide a step like
+  SciPy (r within rounding error of zero, or a nearly constant background) or the
+  regression is degenerate. Object scope and the Fast and Accurate searches use
+  the serial reference.
 - Keep the current feature keys and float64 output arrays. Reference boundary
   outcomes can include zeros for undefined regressions or an empty joint
   threshold mask, and NaNs for individual zero denominators. Do not interpret

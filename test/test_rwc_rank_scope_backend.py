@@ -123,33 +123,23 @@ def test_scope_validation_and_nonfinite_foreground():
         get_correlation_rwc(a, b, labels[None], rank_scope="object_set")
 
 
-@pytest.mark.parametrize("byte_order", ["=", ">"])
-def test_object_set_does_not_fall_back_to_reference(monkeypatch, byte_order):
+@pytest.mark.parametrize("dtype", ["<f4", ">f8"])
+def test_object_set_runs_compiled(monkeypatch, dtype):
+    """Above 2**16 foreground pixels (radix ranks), big-endian too, without the
+    reference; ties and -0.0 (ranked with 0.0) included."""
     from cp_measure.core.numba.measurecolocalization import get_correlation_rwc
 
-    a, b, labels = scene()
-    a, b = (v.astype(v.dtype.newbyteorder(byte_order)) for v in (a, b))
-    expected = ref.get_correlation_rwc(a, b, labels, rank_scope="object_set")
+    rng = np.random.default_rng(7)
+    labels = rng.integers(0, 40, (320, 320)).astype(np.int32)
+    first = (rng.integers(0, 3000, labels.shape) / 4095).astype(dtype)
+    second = rng.random(labels.shape).astype(dtype)
+    first[::9, ::7] = -0.0
+    expected = ref.get_correlation_rwc(first, second, labels, rank_scope="object_set")
 
     def forbidden(*args, **kwargs):
         raise AssertionError("object-set ranks must run in the fused kernel")
 
     monkeypatch.setattr(ref, "_rwc_object_set", forbidden)
-    assert same(get_correlation_rwc(a, b, labels, rank_scope="object_set"), expected)
-
-
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_object_set_large_image_matches_reference(dtype):
-    """Object sets above 2**16 pixels take the radix-sort ranks."""
-    from cp_measure.core.numba.measurecolocalization import get_correlation_rwc
-
-    rng = np.random.default_rng(7)
-    labels = rng.integers(0, 40, (320, 320)).astype(np.int32)
-    first = (rng.integers(0, 3000, labels.shape) / 4095).astype(dtype)  # ties
-    second = rng.random(labels.shape).astype(dtype)
-    first[::9, ::7] = -0.0  # ranks equal to 0.0, as NumPy's
-    assert np.count_nonzero(labels) > 1 << 16
     assert same(
-        get_correlation_rwc(first, second, labels, rank_scope="object_set"),
-        ref.get_correlation_rwc(first, second, labels, rank_scope="object_set"),
+        get_correlation_rwc(first, second, labels, rank_scope="object_set"), expected
     )
