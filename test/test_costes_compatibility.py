@@ -21,6 +21,18 @@ def measure(request):
     return get_correlation_costes
 
 
+def skip_compiled(measure, scope="image", precision="input"):
+    """Skip tests that patch the reference's search for the numba backend's
+    compiled CellProfiler path (image-wide, input precision, Faster), which never
+    calls it; :func:`test_compiled_image_fit_matches_reference` covers its parity."""
+    if (
+        measure is not reference.get_correlation_costes
+        and scope == "image"
+        and precision == "input"
+    ):
+        pytest.skip("the compiled image-wide search does not call the reference")
+
+
 @pytest.fixture
 def images():
     random = np.random.default_rng(902)
@@ -36,6 +48,7 @@ def images():
 def test_image_fit_preserves_values_and_includes_background(
     measure, images, monkeypatch, dtype
 ):
+    skip_compiled(measure)
     first, second, labels = images
     if dtype == np.uint16:
         first, second = (
@@ -124,7 +137,7 @@ def test_replaced_compatibility_keyword_is_not_accepted(measure, images):
 
 
 @pytest.mark.parametrize("scope", ["object", "image"])
-def test_compatibility_uses_reference_regardless_of_tie_flag(measure, images, scope):
+def test_compatibility_matches_reference_regardless_of_tie_flag(measure, images, scope):
     expected = reference.get_correlation_costes(
         *images, scale_max=255, precision="input", scope=scope
     )
@@ -146,6 +159,7 @@ def test_boundary_outputs_and_arrays(measure, images, case, monkeypatch):
     elif case == "nan":
         first[:] = np.nan
     else:
+        skip_compiled(measure)
         labels[labels == 2] = 3
         monkeypatch.setattr(compat, "_thresholds", lambda *args: (0.0, 0.0))
     with warnings.catch_warnings():
@@ -213,6 +227,8 @@ def test_background_changes_only_image_scope(measure, images, precision):
 
 @pytest.mark.parametrize("scope", ["object", "image"])
 def test_warnings_are_deduplicated_per_image(measure, images, monkeypatch, scope):
+    skip_compiled(measure, scope)
+
     def warned(*args):
         for repeat in range(2):
             warnings.warn("same reason", RuntimeWarning)
@@ -289,7 +305,10 @@ def test_scope_and_arithmetic_are_independent(
         else [np.count_nonzero(labels == label) for label in (1, 2)]
     )
     assert calls == expected_sizes
-    if precision == "input" or scope == "image":
+    if (precision == "input" or scope == "image") and not (
+        measure is not reference.get_correlation_costes
+        and (scope, precision) == ("image", "input")
+    ):
         actual = measure(*images, scale_max=255, precision=precision, scope=scope)
         for key in result:
             np.testing.assert_array_equal(actual[key], result[key])
@@ -345,3 +364,162 @@ def test_native_image_boundaries(measure, images, case):
         else:
             assert np.isnan(values).all()
             assert len(recorded) == 1
+
+
+def _compiled_scenes(shape=(24, 32)):
+    random = np.random.default_rng(31)
+    labels = random.integers(0, 5, shape).astype(np.int32)
+    labels[labels == 2] = 0  # an absent label: 0/0 and its warning
+    smooth = random.random(shape)
+    smooth = np.cumsum(np.cumsum(smooth, 0), 1)
+    smooth /= smooth.max()
+    noise = random.random(shape)
+    with_nan = noise.copy()
+    with_nan[::5, ::3] = np.nan
+    # Pre-masked: both channels 0 outside square objects, as after CellProfiler's
+    # MaskImage; the search meets a constant (all-zero) background.
+    blocks = np.zeros(shape, np.int32)
+    for number, (y, x) in enumerate(np.ndindex(shape[0] // 12, shape[1] // 12), 1):
+        blocks[12 * y : 12 * y + 8, 12 * x : 12 * x + 8] = number
+    inside = blocks > 0
+    bright = 0.05 + 0.9 * random.random(shape)
+    dimmer = np.clip(bright + random.normal(0, 0.05, shape), 0.05, 1)
+    return {
+        "correlated": (smooth, 0.7 * smooth + 0.3 * noise, labels),
+        "anticorrelated": (smooth, 1 - smooth, labels),
+        "independent": (noise, random.random(shape), labels),
+        "dim": (noise * 0.01, random.random(shape) * 0.01, labels),
+        "integer grid": (random.integers(0, 9, shape) / 255, noise, labels),
+        "pre-masked": (inside * bright, inside * dimmer, blocks),
+        "nan pixels": (with_nan, smooth, labels),
+        "all nan": (np.full(shape, np.nan), smooth, labels),
+        "constant": (np.full(shape, 0.5), smooth, labels),
+        "zero": (np.zeros(shape), np.zeros(shape), labels),
+        "no objects": (smooth, noise, np.zeros_like(labels)),
+        "volume": (
+            np.stack([smooth, noise]),
+            np.stack([noise, smooth]),
+            np.stack([labels, labels]),
+        ),
+    }
+
+
+def _run_costes(measure, *args, **kwargs):
+    """The result and the warnings, in order, of one Costes call."""
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        result = measure(*args, **kwargs)
+    return result, [(w.category.__name__, str(w.message)) for w in recorded]
+
+
+def _assert_same_costes(actual, expected):
+    for got, want in zip(
+        *(r if isinstance(r, list) else [r] for r in (actual, expected))
+    ):
+        for key in want:
+            assert got[key].dtype == np.float64
+            np.testing.assert_array_equal(got[key], want[key])
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@pytest.mark.parametrize("threaded", [False, True])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.uint16])
+@pytest.mark.parametrize("scene", list(_compiled_scenes()))
+def test_compiled_image_fit_matches_reference(dtype, scene, threaded, monkeypatch):
+    from cp_measure.core.numba.measurecolocalization import get_correlation_costes
+    from cp_measure.primitives import parallel
+
+    if threaded:  # run batch items on pool threads even for small images
+        monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)
+    first, second, labels = _compiled_scenes()[scene]
+    if dtype == np.uint16:
+        if np.isnan(first).any():
+            pytest.skip("integer images have no NaN")
+        first, second = (
+            np.rint(array * 4095).astype(dtype) for array in (first, second)
+        )
+    else:
+        first, second = first.astype(dtype), second.astype(dtype)
+    for array in (first, second, labels):
+        array.setflags(write=False)
+    kwargs = dict(
+        scale_max=4095 if dtype == np.uint16 else 65535,
+        precision="input",
+        scope="image",
+    )
+    for args in (
+        (first, second, labels),
+        ([first, second], [second, first], [labels, labels]),
+    ):
+        expected = _run_costes(reference.get_correlation_costes, *args, **kwargs)
+        actual = _run_costes(get_correlation_costes, *args, **kwargs)
+        assert actual[1] == expected[1]
+        _assert_same_costes(actual[0], expected[0])
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@pytest.mark.parametrize("scene", ["correlated", "pre-masked"])
+def test_compiled_image_fit_does_not_fall_back_to_reference(monkeypatch, scene):
+    from cp_measure.core.numba.measurecolocalization import get_correlation_costes
+
+    first, second, labels = _compiled_scenes()[scene]
+    first, second = first.astype(np.float32), second.astype(np.float32)
+    kwargs = dict(scale_max=65535, precision="input", scope="image")
+    expected = _run_costes(
+        reference.get_correlation_costes, first, second, labels, **kwargs
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the compiled search must not replay the reference")
+
+    monkeypatch.setattr(compat, "_thresholds", forbidden)
+    actual = _run_costes(get_correlation_costes, first, second, labels, **kwargs)
+    assert actual[1] == expected[1]
+    _assert_same_costes(actual[0], expected[0])
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@pytest.mark.parametrize("case", ["big-endian", "buffer size"])
+def test_compiled_image_fit_uses_the_callers_arithmetic(case, monkeypatch):
+    """Byte order (NumPy >= 2.3) and the caller's ``np.setbufsize`` (NumPy < 2.3)
+    change how NumPy sums the regression; this scene's results depend on it."""
+    from cp_measure.core.numba.measurecolocalization import get_correlation_costes
+    from cp_measure.primitives import parallel
+
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)  # pool threads
+    random = np.random.default_rng(1)
+    first = random.random((1024, 1024))
+    second = np.clip(0.6 * first + 0.4 * random.random(first.shape), 0, 1)
+    first, second = first.astype(np.float32), second.astype(np.float32)
+    labels = random.integers(0, 100, first.shape).astype(np.int32)
+    if case == "big-endian":
+        first, second = (a.astype(a.dtype.newbyteorder(">")) for a in (first, second))
+    args = ([first, second], [second, first], [labels, labels])
+    kwargs = dict(scale_max=65535, precision="input", scope="image")
+    previous = np.setbufsize(4096 if case == "buffer size" else np.getbufsize())
+    try:
+        expected = _run_costes(reference.get_correlation_costes, *args, **kwargs)
+        actual = _run_costes(get_correlation_costes, *args, **kwargs)
+    finally:
+        np.setbufsize(previous)
+    assert actual[1] == expected[1]
+    _assert_same_costes(actual[0], expected[0])
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+def test_compiled_batch_raises_and_warns_in_batch_order():
+    from cp_measure.core.numba.measurecolocalization import get_correlation_costes
+
+    first, second, labels = _compiled_scenes()["correlated"]
+    invalid = first.copy()
+    invalid[0, 0] = 1.5
+    args = ([first, invalid], [second, second], [labels, labels])
+    kwargs = dict(scale_max=65535, precision="input", scope="image")
+    outcomes = []
+    for measure in (reference.get_correlation_costes, get_correlation_costes):
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always")
+            with pytest.raises(ValueError, match="normalized"):
+                measure(*args, **kwargs)
+        outcomes.append([str(w.message) for w in recorded])
+    assert outcomes[0] == outcomes[1] != []

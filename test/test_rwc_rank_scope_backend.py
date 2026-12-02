@@ -40,11 +40,10 @@ def test_scope_parity_and_immutability(dtype, scope, precision, shape):
     for key in expected:
         assert isinstance(actual[key], np.ndarray)
         assert actual[key].dtype == np.float64
-        tolerance = (
-            1e-6
-            if dtype == np.float32 and precision == "input" and scope == "object"
-            else 1e-12
-        )
+        if scope == "object_set":
+            np.testing.assert_array_equal(actual[key], expected[key])
+            continue
+        tolerance = 1e-6 if dtype == np.float32 and precision == "input" else 1e-12
         np.testing.assert_allclose(
             actual[key], expected[key], rtol=tolerance, atol=1e-12
         )
@@ -122,3 +121,35 @@ def test_scope_validation_and_nonfinite_foreground():
         get_correlation_rwc(a, b, labels, rank_scope="object_set")
     with pytest.raises(ValueError, match="(same|matching) shape"):
         get_correlation_rwc(a, b, labels[None], rank_scope="object_set")
+
+
+@pytest.mark.parametrize("byte_order", ["=", ">"])
+def test_object_set_does_not_fall_back_to_reference(monkeypatch, byte_order):
+    from cp_measure.core.numba.measurecolocalization import get_correlation_rwc
+
+    a, b, labels = scene()
+    a, b = (v.astype(v.dtype.newbyteorder(byte_order)) for v in (a, b))
+    expected = ref.get_correlation_rwc(a, b, labels, rank_scope="object_set")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("object-set ranks must run in the fused kernel")
+
+    monkeypatch.setattr(ref, "_rwc_object_set", forbidden)
+    assert same(get_correlation_rwc(a, b, labels, rank_scope="object_set"), expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_object_set_large_image_matches_reference(dtype):
+    """Object sets above 2**16 pixels take the radix-sort ranks."""
+    from cp_measure.core.numba.measurecolocalization import get_correlation_rwc
+
+    rng = np.random.default_rng(7)
+    labels = rng.integers(0, 40, (320, 320)).astype(np.int32)
+    first = (rng.integers(0, 3000, labels.shape) / 4095).astype(dtype)  # ties
+    second = rng.random(labels.shape).astype(dtype)
+    first[::9, ::7] = -0.0  # ranks equal to 0.0, as NumPy's
+    assert np.count_nonzero(labels) > 1 << 16
+    assert same(
+        get_correlation_rwc(first, second, labels, rank_scope="object_set"),
+        ref.get_correlation_rwc(first, second, labels, rank_scope="object_set"),
+    )

@@ -266,3 +266,70 @@ def channel_ranks(masks, pixels):
     groups it, in one GIL-free call."""
     g, _, offsets = group_pairs(masks, pixels, pixels)
     return dense_ranks_grouped(g, offsets)
+
+
+@njit(cache=True, nogil=True)
+def object_set_ranks(masks, pixels):
+    """CellProfiler's object-set RWC ranks of one channel, grouped as
+    :func:`coloc_image` groups it, in one GIL-free call.
+
+    Dense ranks over all foreground pixels (the reference's ``numpy.unique``
+    inverse), aligned with the grouped pixels. Every object's max rank is the
+    object set's, so :func:`coloc_per_object` weights with the shared rank count.
+    Returns ``(ranks, rmax, finite)``; ``finite`` is False if any foreground
+    pixel is NaN or infinite (the reference rejects those).
+    """
+    g, _, offsets = group_pairs(masks, pixels, pixels)
+    n = offsets.size - 1
+    for v in g:
+        if not np.isfinite(v):
+            return np.zeros(0, np.int64), np.zeros(n, np.int64), False
+    if g.size == 0:
+        return np.zeros(0, np.int64), np.zeros(n, np.int64), True
+    # The radix sort's 2**16-bucket passes only pay off on large object sets.
+    ranks, r = _dense_rank_radix(g) if g.size > 1 << 16 else _dense_rank(g)
+    return ranks, np.full(n, r, np.int64), True
+
+
+@njit(cache=True, nogil=True)
+def _dense_rank_radix(vals):
+    """:func:`_dense_rank` of finite values in O(n): an LSD radix sort, 16 bits per
+    pass, of order-preserving integer keys of the float bits.
+
+    Equal keys are equal values (``-0.0`` is folded into ``0.0``), so ranks match
+    the comparison sort's. A pass whose digit is the same for every key is skipped:
+    float32 values widened to float64 leave the low mantissa digits all zero.
+    """
+    m = vals.size
+    keys = (vals + 0.0).view(np.uint64)  # a copy; + 0.0 folds -0.0 into 0.0
+    sign = np.uint64(1) << np.uint64(63)
+    for i in range(m):
+        keys[i] = ~keys[i] if keys[i] & sign else keys[i] | sign
+    order = np.arange(m)
+    scratch = np.empty(m, np.int64)
+    counts = np.empty(1 << 16, np.int64)
+    for shift in range(0, 64, 16):
+        counts[:] = 0
+        for i in range(m):
+            counts[(keys[i] >> np.uint64(shift)) & np.uint64(0xFFFF)] += 1
+        if counts.max() == m:
+            continue
+        total = 0
+        for d in range(1 << 16):
+            c = counts[d]
+            counts[d] = total
+            total += c
+        for i in range(m):
+            j = order[i]
+            d = (keys[j] >> np.uint64(shift)) & np.uint64(0xFFFF)
+            scratch[counts[d]] = j
+            counts[d] += 1
+        order, scratch = scratch, order
+    ranks = np.empty(m, np.int64)
+    r = 0
+    ranks[order[0]] = 0
+    for j in range(1, m):
+        if keys[order[j]] != keys[order[j - 1]]:
+            r += 1
+        ranks[order[j]] = r
+    return ranks, r

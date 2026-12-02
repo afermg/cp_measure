@@ -839,11 +839,27 @@ def _second_entry(y, a, b, scratch):
     return _key_float(hi, scratch)
 
 
+_FLOAT32_MAX = float(np.finfo(np.float32).max)
+
+
+@njit(cache=True)
+def _compat_threshold(value, round32):
+    """``_costes_compat._threshold_scalar``: a float32 channel compares against the
+    float32-rounded threshold unless it exceeds float32's range."""
+    if round32 and not (np.isfinite(value) and abs(value) > _FLOAT32_MAX):
+        return np.float64(np.float32(value))
+    return value
+
+
 @njit(cache=True, error_model="numpy")
-def _grid_background_at(x, y, k, a, b, scale):
-    """The scan's background test at candidate ``mid = k`` (k integer-valued)."""
+def _grid_background_at(x, y, k, a, b, scale, round1=False, round2=False):
+    """The scan's background test at candidate ``mid = k`` (k integer-valued).
+
+    ``round1``/``round2`` round a channel's threshold to float32 first, as the
+    CellProfiler-compatible search compares float32 channels.
+    """
     t = k / scale
-    return x < t or y < a * t + b
+    return x < _compat_threshold(t, round1) or y < _compat_threshold(a * t + b, round2)
 
 
 @njit(cache=True, error_model="numpy")
@@ -884,7 +900,70 @@ def _grid_entry(x, y, a, b, scale, k_lo, k_hi):
 
 
 @njit(cache=True, error_model="numpy")
-def _grid_background(g1, g2, lo, hi, a, b, scale, totals):
+def _grid_thresholds(a, b, scale, k_lo, k_hi, round1=False, round2=False):
+    """Both channels' thresholds at every integer step ``k_lo .. k_hi``, computed as
+    :func:`_grid_background_at` computes them (nondecreasing for a > 0)."""
+    n = int(k_hi - k_lo) + 1
+    t1 = np.empty(n)
+    t2 = np.empty(n)
+    for j in range(n):
+        t = (k_lo + j) / scale
+        t1[j] = _compat_threshold(t, round1)
+        t2[j] = _compat_threshold(a * t + b, round2)
+    return t1, t2
+
+
+@njit(cache=True)
+def _first_above(v, table, guess):
+    """Smallest index j with ``v < table[j]`` (``table.size`` if none) in a
+    nondecreasing table: a short walk from ``guess``, else a bisection."""
+    n = table.size
+    if not (guess >= 0):  # also catches NaN
+        guess = 0.0
+    j = int(min(guess, float(n)))
+    # Usual case, without data-dependent branches: the answer is j - 1, j or j + 1.
+    if 2 <= j and j + 1 < n and table[j - 2] <= v and v < table[j + 1]:
+        return j - 1 + (table[j - 1] <= v) + (table[j] <= v)
+    if j < n and v < table[j]:
+        for _ in range(4):
+            if j == 0 or not (v < table[j - 1]):
+                return j
+            j -= 1
+        lo, hi = 0, j
+    else:
+        for _ in range(4):
+            j += 1
+            if j >= n:
+                return n
+            if v < table[j]:
+                return j
+        lo, hi = j + 1, n
+    while lo < hi:  # the answer is in [lo, hi]
+        mid = (lo + hi) // 2
+        if v < table[mid]:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+@njit(cache=True, error_model="numpy")
+def _rounded_grid_entry(x, y, a, b, scale, k_lo, t1, t2):
+    """:func:`_grid_entry` for float32-rounded thresholds, using the tables of
+    :func:`_grid_thresholds`: rounding every probe in the scan's test is slower.
+
+    Returns ``k_lo`` if it is already background there and ``k_lo + t1.size`` if it
+    never is in range. Background at k is ``x < t1 or y < t2``, both nondecreasing in
+    k, so the entry is the earlier of the channels' entries. The guesses are
+    normally exact or off by one.
+    """
+    e1 = _first_above(x, t1, np.floor(x * scale) + 1.0 - k_lo)
+    e2 = _first_above(y, t2, np.floor((y - b) / a * scale) + 1.0 - k_lo)
+    return k_lo + min(e1, e2)
+
+
+@njit(cache=True, error_model="numpy")
+def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=False):
     """Cumulative per-grid-step background statistics.
 
     Returns ``(acc, ext, mx, my, k_lo, k_hi)``. Row ``j`` describes the
@@ -902,10 +981,22 @@ def _grid_background(g1, g2, lo, hi, a, b, scale, totals):
     ext[:, 1] = -np.inf
     ext[:, 2] = np.inf
     ext[:, 3] = -np.inf
+    # Two passes: fusing the lookup into the scatter stalls on neighbouring pixels
+    # that land in the same row.
+    rows = np.empty(hi - lo, np.int32)
+    if round1 or round2:
+        t1, t2 = _grid_thresholds(a, b, scale, k_lo, k_hi, round1, round2)
+        for i in range(lo, hi):
+            k = _rounded_grid_entry(g1[i], g2[i], a, b, scale, k_lo, t1, t2)
+            rows[i - lo] = int(k - k_lo)
+    else:
+        for i in range(lo, hi):
+            k = _grid_entry(g1[i], g2[i], a, b, scale, k_lo, k_hi)
+            rows[i - lo] = int(k - k_lo)
     for i in range(lo, hi):
         x = g1[i]
         y = g2[i]
-        j = int(_grid_entry(x, y, a, b, scale, k_lo, k_hi) - k_lo)
+        j = rows[i - lo]
         dx = x - mx
         dy = y - my
         acc[j, 0] += 1.0
@@ -947,11 +1038,14 @@ def _use_grid(a, n, scale):
 
 
 @njit(cache=True, error_model="numpy")
-def _grid_count_pearson(g1, g2, lo, hi, a, b, scale, mid, table, totals, defer):
+def _grid_count_pearson(
+    g1, g2, lo, hi, a, b, scale, mid, table, totals, defer, round1=False, round2=False
+):
     """Use exact grid membership and the fused search rounding policy."""
     acc, ext, _, _, k_lo, k_hi = table
-    thr_fi = mid / scale
-    thr_si = a * thr_fi + b
+    t = mid / scale
+    thr_fi = _compat_threshold(t, round1)
+    thr_si = _compat_threshold(a * t + b, round2)
     if mid < k_lo or mid > k_hi:
         count, value = _count_pearson_combt(
             g1, g2, lo, hi, thr_fi, thr_si, _SIGN_CUTOFF, defer
@@ -979,3 +1073,96 @@ def _grid_count_pearson(g1, g2, lo, hi, a, b, scale, mid, table, totals, defer):
         defer,
         hi - lo + acc.shape[0],
     )
+
+
+# costes_compat_image outcomes. COMPAT_DEFER: a step the kernel cannot decide like
+# the reference (r too close to zero, or no convergence); the wrapper runs the
+# reference for the whole image, which also emits its warnings.
+COMPAT_DONE, COMPAT_DEFER = 0, 1
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def costes_compat_image(
+    f, s, first, second, labels, a, b, scale, count, round1, round2
+):
+    """CellProfiler 4.2.8's image-wide Faster Costes (``_costes_compat.image_costes``).
+
+    ``f``/``s`` are the image's valid (non-NaN) pixel pairs, widened to float64;
+    ``first``/``second``/``labels`` the flattened image. ``a``/``b`` is the
+    reference's regression line, computed by the wrapper. ``round1``/``round2`` mark
+    float32 channels. The bisection makes the reference's decisions (thresholds,
+    comparisons and convergence). Each step's r comes from the grid buckets
+    (:func:`_grid_count_pearson`) or one pass (:func:`_direct_count_pearson`); both
+    flag a step whose sign they cannot decide like SciPy.
+
+    Returns ``(status, num1, den1, num2, den2, joint, constant)``: per-label float64
+    sums of the above-threshold (``den``) and jointly-above (``num``) pixels,
+    accumulated in raster order as ``scipy.ndimage.sum`` does, whether any pixel is
+    jointly above, and whether a search step met a constant background (the
+    reference warns and keeps its bounds). The wrapper warns and divides, so the
+    reference's warnings are kept.
+    """
+    num1 = np.zeros(count)
+    den1 = np.zeros(count)
+    num2 = np.zeros(count)
+    den2 = np.zeros(count)
+    n = f.size  # at least two nonzero pairs (the wrapper checks)
+    totals = _moment_totals(f, s, 0, n)
+    grid = None
+    if _use_grid(a, n, scale):  # exact per-pixel entry steps, O(1) per step
+        grid = _grid_background(f, s, 0, n, a, b, scale, totals, round1, round2)
+    left, right = 1.0, float(scale)
+    mid = ((right - left) // (6 / 5)) + left
+    lastmid, valid = 0.0, 1.0
+    converged = constant = False
+    for _ in range(256):
+        if lastmid == mid:
+            converged = True
+            break
+        if grid is not None:
+            cnt, r = _grid_count_pearson(
+                f, s, 0, n, a, b, scale, mid, grid, totals, True, round1, round2
+            )
+        else:
+            t = mid / scale
+            thr_fi = _compat_threshold(t, round1)
+            thr_si = _compat_threshold(a * t + b, round2)
+            cnt, r = _direct_count_pearson(
+                f, s, 0, n, totals, thr_fi, thr_si, _SIGN_CUTOFF, True
+            )
+        if cnt <= 2:
+            left = mid - 1
+        elif np.isnan(r):  # a constant subset: SciPy warns, the bounds stay
+            constant = True
+        elif np.isinf(r):  # too close to zero (or too near-constant) to decide
+            return COMPAT_DEFER, num1, den1, num2, den2, False, False
+        elif r < 0:
+            left = mid - 1
+        else:
+            right = mid + 1
+            valid = mid
+        lastmid = mid
+        divisor = 6 / 5 if right - left > 6 else 2.0
+        mid = ((right - left) // divisor) + left
+    if not converged:
+        return COMPAT_DEFER, num1, den1, num2, den2, False, False
+    t = (valid - 1) / scale
+    thr1 = _compat_threshold(t, round1)
+    thr2 = _compat_threshold(a * t + b, round2)
+    joint = False
+    for i in range(labels.size):
+        label = labels[i]
+        if label <= 0:
+            continue
+        k = label - 1
+        x = first[i]
+        y = second[i]
+        if x >= thr1:
+            den1[k] += x
+        if y >= thr2:
+            den2[k] += y
+        if x > thr1 and y > thr2:
+            num1[k] += x
+            num2[k] += y
+            joint = True
+    return COMPAT_DONE, num1, den1, num2, den2, joint, constant

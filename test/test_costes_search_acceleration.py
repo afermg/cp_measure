@@ -255,8 +255,10 @@ def _borderline_obj(kind, seed):
 
 
 @requires_numba
-def test_grid_entry_is_first_background_step():
-    """``_grid_entry`` returns the first integer step where the scan's test holds."""
+@pytest.mark.parametrize("rounded", [False, True])
+def test_grid_entry_is_first_background_step(rounded):
+    """The grid entries return the first integer step where the scan's test holds,
+    including with the CellProfiler-compatible float32 threshold rounding."""
     from cp_measure.core.numba import _costes as K
 
     rng = np.random.default_rng(0)
@@ -269,8 +271,12 @@ def test_grid_entry_is_first_background_step():
         a = 10 ** rng.uniform(-6, 6)
         # b ≈ y cancels in (y - b) / a and forces the exact bisection path.
         b = y * (1 + rng.normal(0, 1e-12)) if rng.random() < 0.5 else rng.normal()
-        k = K._grid_entry(x, y, a, b, scale, k_lo, k_hi)
-        bg = lambda m: K._grid_background_at(x, y, m, a, b, scale)  # noqa: E731
+        if rounded:
+            t1, t2 = K._grid_thresholds(a, b, scale, k_lo, k_hi, True, True)
+            k = K._rounded_grid_entry(x, y, a, b, scale, k_lo, t1, t2)
+        else:
+            k = K._grid_entry(x, y, a, b, scale, k_lo, k_hi)
+        bg = lambda m: K._grid_background_at(x, y, m, a, b, scale, rounded, rounded)  # noqa: E731
         assert k_lo <= k <= k_hi + 1
         if k <= k_hi:
             assert bg(k)
@@ -278,6 +284,8 @@ def test_grid_entry_is_first_background_step():
             assert not bg(k - 1)
     # Pixels beyond the padded range land in the "never" row, not past it.
     assert K._grid_entry(1000.0, 1000.0, 1.0, 0.0, 3, k_lo, k_hi) == k_hi + 1
+    t1, t2 = K._grid_thresholds(1.0, 0.0, 3, k_lo, k_hi, True, True)
+    assert K._rounded_grid_entry(1000.0, 1000.0, 1.0, 0.0, 3, k_lo, t1, t2) == k_hi + 1
 
 
 @requires_numba
