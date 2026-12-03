@@ -238,9 +238,16 @@ The compatibility arithmetic has these rules:
   normalized float32/float64 arrays retain their values and dtype; no grid
   canonicalization, epsilon snapping or output rounding is applied. Other float
   precisions are rejected rather than silently treated as a reference format.
-- Use the same serial reference implementation from NumPy and Numba, including
-  for batches and volumes. `scipy_ties` has no effect in this mode: the
-  compatibility search always uses the historical Pearson calculation.
+- Return the same values and warnings from NumPy and Numba, including for
+  batches and volumes. `scipy_ties` has no effect in this mode, because the
+  compatibility search always makes the historical Pearson decisions.
+- Numba runs the image-scope Faster search compiled, one image per thread, and
+  measures an image with the serial reference when it cannot decide a step like
+  SciPy (r within rounding error of zero, or a nearly constant background) or the
+  regression is degenerate. Object scope, the Fast and Accurate searches, and
+  calls whose NumPy error policy does not ignore underflow use the serial
+  reference. Other error policies, e.g. `np.seterr(all="ignore")`, keep the
+  compiled search and apply to its final division as in the reference.
 - Keep the current feature keys and float64 output arrays. Reference boundary
   outcomes can include zeros for undefined regressions or an empty joint
   threshold mask, and NaNs for individual zero denominators. Do not interpret
@@ -385,9 +392,9 @@ checked against the historical boundary behavior. The original CellProfiler
 fixture remains unchanged; the float64 expectation is a separate oracle, not a
 rewritten reference. No separate JIT threshold policy is introduced.
 
-Both backends accept `rank_scope="object_set"`. The Numba wrapper delegates this
-opt-in scope to the NumPy reference per image, including in explicit batches;
-it does not rank across batch items. The default `rank_scope="object"` retains
+Both backends accept `rank_scope="object_set"`, with equal results. Numba ranks
+each channel's foreground once per mask and shares the ranks between the channel
+pairs of a batch; it does not rank across batch items. The default `rank_scope="object"` retains
 its accelerated object-local calculation. Bulk and featurizer calls forward
 the explicit scope without changing the default.
 

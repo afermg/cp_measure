@@ -1036,14 +1036,15 @@ def get_correlation_costes(
 
     ``scope="object"`` fits thresholds independently for each object (default).
     ``scope="image"`` fits once over the whole image, including background.
-    Coefficients remain per-object in either scope. Image scope uses the shared
-    serial reference path on both backends, independent of ``scipy_ties``.
+    Coefficients remain per-object in either scope. Image scope is independent
+    of ``scipy_ties``.
 
     ``precision="input"`` independently selects input-precision regression and
     historical NumPy 1.x / SciPy 1.9 arithmetic. It does not change fitting scope.
     Integer images normalize to float32; float32/64 inputs retain their dtype
-    and values without grid canonicalization. Both backends use this reference
-    path, regardless of ``scipy_ties``. It is not the accelerated object path.
+    and values without grid canonicalization. Both backends return the same
+    values, regardless of ``scipy_ties``; the numba backend compiles only the
+    image-scope Faster search.
     To reproduce the tested CellProfiler 4.2.8 workflow, combine ``scope="image"``
     and ``precision="input"`` with matching normalized float32 inputs and scale.
     Image masks/cropping and bitwise reproducibility across platforms are not
@@ -1120,9 +1121,8 @@ def _image_costes(first, second, masks, scale, mode):
     }
 
 
-def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
-    from cp_measure.core._costes_compat import image_costes
-
+def _input_precision_pixels(pixels_1, pixels_2, masks, scale_max, mode):
+    """Validated ``(first, second, masks, scale)`` for input-precision Costes."""
     first, second = numpy.asarray(pixels_1), numpy.asarray(pixels_2)
     scale = _costes_scale(first, second, scale_max)
     masks = numpy.asarray(masks)
@@ -1147,6 +1147,26 @@ def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
                 "Costes expects normalized pixels in [0, 1]; check scale_max"
             )
         prepared.append(image)
+    return prepared[0], prepared[1], masks, scale
+
+
+def _reemit_warnings(recorded) -> None:
+    """Emit each distinct recorded warning once (CellProfiler's search can repeat
+    SciPy's warnings at every step)."""
+    seen = set()
+    for warning in recorded:
+        identity = warning.category, str(warning.message)
+        if identity not in seen:
+            warnings.warn(str(warning.message), warning.category, stacklevel=4)
+            seen.add(identity)
+
+
+def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
+    from cp_measure.core._costes_compat import image_costes
+
+    *prepared, masks, scale = _input_precision_pixels(
+        pixels_1, pixels_2, masks, scale_max, mode
+    )
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always", RuntimeWarning)
         if scope == "image":
@@ -1184,12 +1204,7 @@ def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
                 if reason is not None:
                     undefined[reason] = undefined.get(reason, 0) + 1
             _warn_undefined_costes(undefined)
-    seen = set()
-    for warning in recorded:
-        identity = warning.category, str(warning.message)
-        if identity not in seen:
-            warnings.warn(str(warning.message), warning.category, stacklevel=3)
-            seen.add(identity)
+    _reemit_warnings(recorded)
     return {
         f"{F_COSTES_FORMAT}_1": first_values,
         f"{F_COSTES_FORMAT}_2": second_values,

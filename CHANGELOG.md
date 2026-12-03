@@ -4,6 +4,17 @@ Notable user-facing changes are documented here.
 
 ## [Unreleased]
 
+- Speed up the numba backend for the colocalization settings that match
+  CellProfiler 4.2.8: Costes with `scope="image"`, `precision="input"` and the
+  default Faster search, and RWC with `rank_scope="object_set"`. The numba
+  backend used to call the serial reference for these settings. It now runs them
+  compiled and in parallel across a batch, with the same values as the NumPy
+  backend. A NumPy error policy that traps underflow keeps the serial reference.
+
+- Speed up the default numba colocalization, with unchanged results: Costes
+  computes the bisection steps above an object's maximum intensity once, and RWC
+  ranks objects of 256 or more pixels with a radix sort.
+
 - Fix `neighbors` (#183, #184): expanded neighbor counts use the expanded
   boundaries, while closest-object IDs and distances use the original centroids.
   Empty masks return empty results, and missing closest distances or undefined

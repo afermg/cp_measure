@@ -22,6 +22,18 @@ from numba import njit
 from cp_measure.primitives._segment_numba import group_pairs, numpy_sum
 
 
+_RADIX_MIN = 256
+_RADIX16_MIN = 1 << 16
+
+
+@njit(cache=True, nogil=True)
+def _has_nan(vals):
+    for v in vals:
+        if np.isnan(v):
+            return True
+    return False
+
+
 @njit(cache=True, nogil=True)
 def _dense_rank(vals):
     """Per-element 0-based dense rank (ties share a rank), plus the max rank.
@@ -31,6 +43,11 @@ def _dense_rank(vals):
     independent of the tie-break order ``argsort`` happens to pick.
     """
     m = vals.shape[0]
+    # Radix sorts beat the comparison sort from a few hundred values on Apple and
+    # x86 cores alike; 16-bit digits only pay off for large blocks. NaN needs the
+    # comparison sort's ordering.
+    if m >= _RADIX_MIN and not _has_nan(vals):
+        return _dense_rank_radix(vals, 16 if m > _RADIX16_MIN else 8)
     ranks = np.empty(m, np.int64)
     order = np.argsort(vals)
     r = 0
@@ -92,8 +109,10 @@ def coloc_per_object(
     with ``frac32`` the float32 fraction. The ``>=`` membership then equals the
     reference's while sums stay float64.
 
-    ``ranks1``/``ranks2``, when given, are :func:`dense_ranks_grouped` of ``g1``/``g2``
-    (the wrapper ranks a channel once when several channel pairs share it).
+    ``ranks1``/``ranks2``, when given, are ``(ranks, rmax)`` of ``g1``/``g2``: from
+    :func:`dense_ranks_grouped` (the wrapper ranks a channel once when several
+    channel pairs share it), or from :func:`object_set_ranks` (object-set ranks,
+    every object's ``rmax`` the set's) for CellProfiler's RWC.
 
     Threshold-derived features default to ``0.0`` for an object with no pixel
     above the combined threshold (matching the reference's initialised values);
@@ -244,17 +263,19 @@ def coloc_image(
     :func:`group_pairs`, in one GIL-free call: the grouped pixels are allocated
     and freed here and never reach Python."""
     g1, g2, offsets = group_pairs(masks, pix1, pix2)
+    n = offsets.size - 1
+    rounding = (round1, round2)
     return coloc_per_object(
         g1,
         g2,
         offsets,
-        offsets.size - 1,
+        n,
         thr_frac,
         compute_rwc,
         numpy_means,
         chunk,
         frac32,
-        (round1, round2),
+        rounding,
         ranks1,
         ranks2,
     )
@@ -266,3 +287,60 @@ def channel_ranks(masks, pixels):
     groups it, in one GIL-free call."""
     g, _, offsets = group_pairs(masks, pixels, pixels)
     return dense_ranks_grouped(g, offsets)
+
+
+@njit(cache=True, nogil=True)
+def object_set_ranks(masks, pixels):
+    """One channel's dense ranks over the whole foreground (the reference's
+    ``numpy.unique`` inverse), grouped as :func:`coloc_image` groups pixels, with the
+    object set's max rank for every object. ``finite`` is False if a foreground
+    pixel is not. Returns ``(ranks, rmax, finite)``."""
+    g, _, offsets = group_pairs(masks, pixels, pixels)
+    n = offsets.size - 1
+    for v in g:
+        if not np.isfinite(v):
+            return np.zeros(0, np.int64), np.zeros(n, np.int64), False
+    if g.size == 0:
+        return np.zeros(0, np.int64), np.zeros(n, np.int64), True
+    ranks, r = _dense_rank(g)
+    return ranks, np.full(n, r, np.int64), True
+
+
+@njit(cache=True, nogil=True)
+def _dense_rank_radix(vals, bits):
+    """:func:`_dense_rank` of non-NaN values by an LSD radix sort, ``bits`` per pass,
+    of order-preserving integer keys (``-0.0`` folded into ``0.0``). Passes whose
+    digit is constant are skipped, e.g. the zero low bits of widened float32."""
+    m = vals.size
+    keys = (vals + 0.0).view(np.uint64)  # a copy; + 0.0 folds -0.0 into 0.0
+    sign = np.uint64(1) << np.uint64(63)
+    for i in range(m):
+        keys[i] = ~keys[i] if keys[i] & sign else keys[i] | sign
+    order = np.arange(m)
+    next_keys = np.empty(m, np.uint64)
+    next_order = np.empty(m, np.int64)
+    digit = np.uint64((1 << bits) - 1)
+    counts = np.empty(1 << bits, np.int64)
+    for shift in range(0, 64, bits):
+        counts[:] = 0
+        for i in range(m):
+            counts[(keys[i] >> np.uint64(shift)) & digit] += 1
+        if counts.max() == m:
+            continue
+        total = 0
+        for d in range(1 << bits):
+            counts[d], total = total, total + counts[d]
+        for i in range(m):  # keys move with their indices: sequential reads
+            d = (keys[i] >> np.uint64(shift)) & digit
+            next_keys[counts[d]] = keys[i]
+            next_order[counts[d]] = order[i]
+            counts[d] += 1
+        keys, next_keys = next_keys, keys
+        order, next_order = next_order, order
+    ranks = np.empty(m, np.int64)
+    r = 0
+    ranks[order[0]] = 0
+    for j in range(1, m):
+        r += keys[j] != keys[j - 1]
+        ranks[order[j]] = r
+    return ranks, r
