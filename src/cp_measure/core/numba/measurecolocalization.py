@@ -42,8 +42,8 @@ from cp_measure.core.measurecolocalization import (
     M_FASTER,
 )
 from cp_measure.core.numba._colocalization import (
-    coloc_per_object,
-    dense_ranks_grouped,
+    channel_ranks,
+    coloc_image,
     object_set_ranks,
 )
 from cp_measure.core.numba._costes import (
@@ -66,12 +66,7 @@ from cp_measure.core.numba._costes import (
     costes_faster_image,
     costes_linear_image,
 )
-from cp_measure.primitives._segment_numba import (
-    group_values,
-    label_offsets,
-    numpy_sum_chunk,
-)
-from cp_measure.primitives import parallel
+from cp_measure.primitives._segment_numba import numpy_sum_chunk
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, is_batch, memory_key, native
 
@@ -86,8 +81,6 @@ _UNDEFINED_REASONS = {
 
 # NumPy's default ufunc buffer size (``numpy.getbufsize()``).
 _DEFAULT_BUFSIZE = 8192
-# Images per usable CPU from which _featurize runs one task per image.
-_TASKS_PER_CPU = 4
 
 # Pixel dtypes the fused kernel reproduces: float64, and float32 (widened exactly; its
 # percentage thresholds keep NumPy's float32 rounding, see coloc_per_object).
@@ -106,6 +99,67 @@ def _kernel_pixels(pixels):
     """Contiguous native float32/float64 pixels, without copying them if they are."""
     dtype = pixels.dtype if pixels.dtype in _KERNEL_DTYPES else numpy.float64
     return numpy.ascontiguousarray(pixels, dtype=dtype)
+
+
+def _run(
+    masks_zyx,
+    pixels_1_zyx,
+    pixels_2_zyx,
+    thr_frac,
+    compute_rwc,
+    compute_pearson=False,
+    frac32=None,
+    ranks=(None, None),
+    chunk=0,
+):
+    """Group one ``(Z, Y, X)`` image triple and run the fused kernel, in one call.
+
+    Returns the nine per-object arrays from ``coloc_per_object`` (empty when the
+    image holds no objects).
+    ``frac32`` is the float32 threshold fraction (:func:`_float32_fraction`), or
+    ``None`` when NumPy keeps float32 thresholds in float64.
+    ``ranks`` are the channels' precomputed RWC ranks (:func:`_channel_ranks`).
+    ``chunk`` is ``numpy_sum_chunk()``, read by the caller on its own thread
+    (``np.setbufsize`` is thread-local, so worker threads would read the default).
+    """
+    # Pearson's means use NumPy's pairwise summation (see coloc_per_object). A
+    # Python float holds the float32 fraction exactly.
+    return coloc_image(
+        _kernel_labels(masks_zyx),
+        _kernel_pixels(pixels_1_zyx),
+        _kernel_pixels(pixels_2_zyx),
+        thr_frac,
+        compute_rwc,
+        compute_pearson,
+        chunk,
+        0.0 if frac32 is None else float(frac32),
+        frac32 is not None and pixels_1_zyx.dtype == numpy.float32,
+        frac32 is not None and pixels_2_zyx.dtype == numpy.float32,
+        *ranks,
+    )
+
+
+def _channel_ranks(mask, pixels):
+    """One channel's RWC ranks over the object blocks of ``mask``, as ``_run``
+    groups them."""
+    return channel_ranks(_kernel_labels(mask), _kernel_pixels(pixels))
+
+
+def _object_set_ranks(mask, pixels):
+    """One channel's object-set RWC ranks (:func:`object_set_ranks`), grouped as
+    ``_run`` groups them. Raises the reference's error for nonfinite pixels."""
+    ranks, rmax, finite = object_set_ranks(_kernel_labels(mask), _kernel_pixels(pixels))
+    if not finite:
+        raise ValueError("object_set ranking requires finite foreground intensities")
+    return ranks, rmax
+
+
+def _kernel_dtype(dtype, precision):
+    """The pixel dtype ``compute`` hands the kernel, without converting pixels."""
+    dtype = dtype.newbyteorder("=")
+    if precision == "float64" and dtype.kind == "f" and dtype.itemsize < 8:
+        return numpy.dtype(numpy.float64)
+    return dtype
 
 
 def _float32_fraction(threshold):
@@ -152,75 +206,21 @@ def _featurize(
     first, unwrap = each_volume(masks, pixels_1)
     second, _ = each_volume(masks, pixels_2)
 
-    compute_pearson = ref is reference.get_correlation_pearson
-    fraction32 = 0.0 if frac32 is None else float(frac32)  # exact for float32
-
-    def channel(labels, offsets, p):
-        """``(pixels, grouped, ranks)`` of one channel: grouped by object
-        (:func:`group_values`), with RWC ranks per object or over the object set.
-        ``grouped`` is None for dtypes the kernel lacks (the pair uses the
-        reference)."""
-        q = native(p)  # big-endian channels would otherwise miss the kernel dtypes
-        if not compute_pearson:
-            q = promote_float_pixels(q, precision)
-        if q.dtype not in _KERNEL_DTYPES:
-            return q, None, None
-        g = group_values(labels, _kernel_pixels(q), offsets)
-        if not compute_rwc:
-            return q, g, None
-        if not object_set:
-            return q, g, dense_ranks_grouped(g, offsets)
-        ranks, rmax, finite = object_set_ranks(g, offsets.size - 1)
-        if not finite:
-            raise ValueError(
-                "object_set ranking requires finite foreground intensities"
+    def compute(item):
+        # One kernel call (the GIL is released): map_images runs batches on threads.
+        (m, p1, p2), ranks = item
+        # big-endian channels would otherwise miss the kernel dtypes
+        p1, p2 = native(p1), native(p2)
+        if ref is not reference.get_correlation_pearson:
+            p1, p2 = (
+                promote_float_pixels(p1, precision),
+                promote_float_pixels(p2, precision),
             )
-        return q, g, (ranks, rmax)
-
-    def pair(m, offsets, first, second):
-        """One pair's staged result from its two prepared channels."""
-        (q1, g1, r1), (q2, g2, r2) = first, second
-        res = None
-        if g1 is not None and g2 is not None:
-            res = coloc_per_object(
-                g1,
-                g2,
-                offsets,
-                offsets.size - 1,
-                frac,
-                compute_rwc,
-                compute_pearson,
-                chunk,
-                fraction32,
-                (
-                    frac32 is not None and q1.dtype == numpy.float32,
-                    frac32 is not None and q2.dtype == numpy.float32,
-                ),
-                r1,
-                r2,
-            )
-        return m, q1, q2, res
-
-    def layout(m):
-        labels = _kernel_labels(m)
-        return labels, label_offsets(labels)
-
-    def measure(indices):
-        """Every pair of one labels array, on one thread (the kernels release the
-        GIL): each channel is grouped, and ranked, once for all its pairs."""
-        m = items[indices[0]][0]
-        labels, offsets = layout(m)
-        prepared = {}
-        staged = []
-        for index in indices:
-            _, p1, p2 = items[index]
-            for p in (p1, p2):
-                if memory_key(p) not in prepared:
-                    prepared[memory_key(p)] = channel(labels, offsets, p)
-            staged.append(
-                pair(m, offsets, prepared[memory_key(p1)], prepared[memory_key(p2)])
-            )
-        return staged
+        if p1.dtype not in _KERNEL_DTYPES or p2.dtype not in _KERNEL_DTYPES:
+            return m, p1, p2, None
+        compute_pearson = ref is reference.get_correlation_pearson
+        res = _run(m, p1, p2, frac, compute_rwc, compute_pearson, frac32, ranks, chunk)
+        return m, p1, p2, res
 
     # Kwargs the single-object reference accepts (e.g. thr/precision); only used by
     # the per-object fallback, which only overlap needs (see finish).
@@ -256,47 +256,39 @@ def _featurize(
         return arrays
 
     items = [(m, p1, p2) for (m, p1, _), (_, p2, _) in zip(first, second)]
-    images = {}
-    for index, (m, _, _) in enumerate(items):
-        images.setdefault(memory_key(m), []).append(index)
-    pixels = sum(m.size for m, _, _ in items)
-    if len(images) >= _TASKS_PER_CPU * parallel._usable_cpus():
-        # Many images: one task each, so memory stays per image while its pairs
-        # share the grouped channels; the task queue balances the threads.
-        groups = list(images.values())
-        staged = [None] * len(items)
-        for indices, results in zip(groups, map_images(measure, groups, pixels=pixels)):
-            for index, result in zip(indices, results):
-                staged[index] = result
-    else:
-        # Few images: too few tasks to keep every core busy. Lay out each image,
-        # then prepare each (image, channel), then measure each pair, in parallel.
-        firsts = [items[g[0]][0] for g in images.values()]
-        layouts = dict(zip(images, map_images(layout, firsts, pixels=pixels)))
-        keys = {}
-        for m, p1, p2 in items:
-            for p in (p1, p2):
-                keys.setdefault((memory_key(m), memory_key(p)), p)
-        prepared = dict(
+    ranks = [(None, None)] * len(items)
+    # RWC's rank sort dominates it. In a batch of channel pairs each channel recurs
+    # (once per pair it is in), so rank each (mask, channel) once, on threads, and
+    # let every pair read the ranks. Ranks of the exactly widened float64 values
+    # equal those of the input, so they are keyed on the caller's arrays, here on
+    # the calling thread.
+    # Object-set ranks span the image, so the kernel needs them even for one pair.
+    if compute_rwc and (object_set or len(items) > 1):
+        keys = [
+            [(memory_key(m), memory_key(p)) for p in (p1, p2)] for m, p1, p2 in items
+        ]
+        channels = {}
+        for (m, p1, p2), pair in zip(items, keys):
+            for p, key in zip((p1, p2), pair):
+                if _kernel_dtype(p.dtype, precision) in _KERNEL_DTYPES:
+                    channels.setdefault(key, (m, p))
+        unique = list(channels)
+        rank = _object_set_ranks if object_set else _channel_ranks
+        shared = dict(
             zip(
-                keys,
+                unique,
                 map_images(
-                    lambda key: channel(*layouts[key[0]], keys[key]),
-                    list(keys),
-                    pixels=pixels,
+                    lambda k: rank(*channels[k]),
+                    unique,
+                    pixels=sum(channels[k][0].size for k in unique),
                 ),
             )
         )
-
-        def measure_pair(item):
-            m, p1, p2 = item
-            image = memory_key(m)
-            first = prepared[(image, memory_key(p1))]
-            second = prepared[(image, memory_key(p2))]
-            return pair(m, layouts[image][1], first, second)
-
-        staged = map_images(measure_pair, items, pixels=pixels)
-        prepared.clear()  # free the grouped channels before the serial finish
+        found = [tuple(shared.get(key) for key in pair) for pair in keys]
+        ranks = [r if None not in r else (None, None) for r in found]
+    staged = map_images(
+        compute, list(zip(items, ranks)), pixels=sum(m.size for m, _, _ in items)
+    )
     return unwrap([finish(s) for s in staged])
 
 
@@ -466,7 +458,7 @@ def _resume_bisection(g1, g2, lo, hi, scale, state, chunk):
         hi,
         thr1,
         thr2,
-        numpy.empty((4, hi - lo)),
+        numpy.empty((2, hi - lo)),
         chunk,
     )
     if status != SEARCHED:

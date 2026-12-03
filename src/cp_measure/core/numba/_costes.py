@@ -6,8 +6,9 @@ The regression line and coefficient sums use NumPy's pairwise summation
 threshold inclusion (#118). Undefined results return a status per object; the
 wrapper emits the reference's warning, or replays the reference where its
 diagnostics need SciPy. Bisection steps and long linear searches answer from
-moments or sorted prefix sums but make the exact kernel's decisions. No
-fastmath or grid rounding is used. Positive slopes use exact float-entry keys
+moments or sorted prefix sums but make the exact kernel's decisions. Only the
+background moments reassociate their sums (``_background_moments``), within the
+error bound those decisions use; nothing is rounded to the grid. Positive slopes use exact float-entry keys
 and bounded grid buckets from #167; the same rounding guard and SciPy-resume
 protocol serve every path. Long linear searches keep their delayed sort,
 including the guarded negative-slope sweep.
@@ -670,28 +671,31 @@ def _validity(g1, g2, lo, hi):
 def _coefficients(g1, g2, lo, hi, thr1, thr2, buf, chunk):
     """The reference's coefficients for the chosen thresholds: ``(status, c1, c2)``.
 
-    One pass gathers the four masked subsets into the rows of ``buf`` (at least
-    ``4 x (hi - lo)``) in pixel order, so NumPy's pairwise sums of them match.
+    The masked subsets are gathered into the rows of ``buf`` (at least
+    ``2 x (hi - lo)``) in pixel order, so NumPy's pairwise sums of them match: the
+    above-threshold pixels first, then, after the zero-denominator check, the
+    jointly-above ones.
     """
-    n1 = n2 = n12 = 0
+    n1 = n2 = 0
     for i in range(lo, hi):
-        x, y = g1[i], g2[i]
-        if x >= thr1:
-            buf[0, n1] = x
+        if g1[i] >= thr1:
+            buf[0, n1] = g1[i]
             n1 += 1
-        if y >= thr2:
-            buf[1, n2] = y
+        if g2[i] >= thr2:
+            buf[1, n2] = g2[i]
             n2 += 1
-        if x > thr1 and y > thr2:
-            buf[2, n12] = x
-            buf[3, n12] = y
-            n12 += 1
     tot1 = numpy_sum(buf[0, :n1], chunk)
     tot2 = numpy_sum(buf[1, :n2], chunk)
     if tot1 <= 0 or tot2 <= 0:
         return ZERO_DENOMINATOR, np.nan, np.nan
-    c1 = numpy_sum(buf[2, :n12], chunk) / tot1
-    return SEARCHED, c1, numpy_sum(buf[3, :n12], chunk) / tot2
+    n12 = 0
+    for i in range(lo, hi):
+        if g1[i] > thr1 and g2[i] > thr2:
+            buf[0, n12] = g1[i]
+            buf[1, n12] = g2[i]
+            n12 += 1
+    c1 = numpy_sum(buf[0, :n12], chunk) / tot1
+    return SEARCHED, c1, numpy_sum(buf[1, :n12], chunk) / tot2
 
 
 @njit(cache=True)
@@ -708,7 +712,7 @@ def _prepare(g1, g2, offsets, scale):
         np.full(n, np.nan),
         np.full(n, np.nan),
         status,
-        np.empty((4, longest)),
+        np.empty((2, longest)),
     )
 
 

@@ -12,9 +12,8 @@ Notable user-facing changes are documented here.
   backend. A NumPy error policy that traps underflow keeps the serial reference.
 
 - Speed up the default numba colocalization, with unchanged results: Costes
-  computes the bisection steps above an object's maximum intensity once, RWC
-  ranks objects of 256 or more pixels with a radix sort, and batches group each
-  image's channels by object once instead of once per channel pair.
+  computes the bisection steps above an object's maximum intensity once, and RWC
+  ranks objects of 256 or more pixels with a radix sort.
 
 - Fix `neighbors` (#183, #184): expanded neighbor counts use the expanded
   boundaries, while closest-object IDs and distances use the original centroids.

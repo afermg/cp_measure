@@ -18,42 +18,73 @@ def _offsets(masks):
 
 
 @requires_numba
-@pytest.mark.parametrize("label_dtype", [np.int32, np.uint16, np.uint64])
-@pytest.mark.parametrize("pixel_dtype", [np.float32, np.float64])
-def test_group_values_matches_host_grouping(label_dtype, pixel_dtype):
-    """Block bounds per label (missing labels empty) and each block's pixels in
-    raster order, widened to float64 exactly, nonfinite values kept."""
-    from cp_measure.primitives._segment_numba import (
-        group_pairs,
-        group_values,
-        label_offsets,
+def test_flatten_pairs_grouped_blocks():
+    from cp_measure.primitives._segment_numba import flatten_pairs_grouped
+
+    masks = np.array([[0, 1, 1], [2, 2, 0], [2, 0, 1]], np.int64)
+    p1 = np.arange(9, dtype=np.float64).reshape(3, 3)
+    p2 = (np.arange(9, dtype=np.float64) * 10).reshape(3, 3)
+    offsets = _offsets(masks[np.newaxis])
+    g1, g2 = flatten_pairs_grouped(
+        masks[np.newaxis], p1[np.newaxis], p2[np.newaxis], offsets
     )
 
-    masks = np.array([[[0, 1, 1], [4, 4, 0], [4, 0, 1]]], label_dtype)  # 2, 3 missing
-    pixels = np.arange(9, dtype=pixel_dtype).reshape(1, 3, 3) / 7
-    pixels[0, 2, 2] = np.nan
-    pixels[0, 0, 1] = np.inf
-    offsets = label_offsets(masks)
-    np.testing.assert_array_equal(offsets, _offsets(masks.astype(np.int64)))
-    g = group_values(masks, pixels, offsets)
-    assert g.dtype == np.float64
-    expected = np.concatenate([pixels[masks == k] for k in range(1, 5)])
-    np.testing.assert_array_equal(g, expected.astype(np.float64))
-    g1, g2, pair_offsets = group_pairs(masks, pixels, pixels[:, ::-1].copy())
-    np.testing.assert_array_equal(g1, g)
-    np.testing.assert_array_equal(pair_offsets, offsets)
+    assert list(offsets) == [0, 3, 6]  # label 1 has 3 px, label 2 has 3 px
+    # Each object's block is exactly the (channel-aligned) masked pixels.
+    assert sorted(g1[0:3]) == sorted(p1[masks == 1])
+    assert sorted(g2[3:6]) == sorted(p2[masks == 2])
+    # g1/g2 stay co-registered: g2 == g1 * 10 elementwise everywhere.
+    np.testing.assert_array_equal(g2, g1 * 10)
 
 
 @requires_numba
-def test_group_values_without_objects():
-    from cp_measure.primitives._segment_numba import group_values, label_offsets
+def test_flatten_pairs_grouped_keeps_nonfinite():
+    """Reference extracts pixels[mask] with no finiteness filter — match it."""
+    from cp_measure.primitives._segment_numba import flatten_pairs_grouped
 
-    masks = np.zeros((1, 2, 2), np.int32)
-    offsets = label_offsets(masks)
-    assert (
-        list(offsets) == [0]
-        and group_values(masks, np.ones((1, 2, 2)), offsets).size == 0
+    masks = np.array([[1, 1, 1]], np.int64)
+    p1 = np.array([[1.0, np.nan, 3.0]])
+    p2 = np.array([[1.0, 2.0, np.inf]])
+    offsets = _offsets(masks[np.newaxis])
+    g1, g2 = flatten_pairs_grouped(
+        masks[np.newaxis], p1[np.newaxis], p2[np.newaxis], offsets
     )
+    assert offsets[-1] == 3  # all three pixels kept
+    assert np.isnan(g1).sum() == 1 and np.isinf(g2).sum() == 1
+
+
+@requires_numba
+@pytest.mark.parametrize("label_dtype", [np.int32, np.uint16, np.uint64])
+@pytest.mark.parametrize("pixel_dtype", [np.float32, np.float64])
+def test_group_pairs_matches_host_grouping(label_dtype, pixel_dtype):
+    """One kernel call finds the labels, the block bounds and both channels' blocks,
+    reading float32 pixels directly (widened exactly), as the host steps did."""
+    from cp_measure.primitives._segment_numba import (
+        flatten_pairs_grouped,
+        group_pairs,
+    )
+
+    masks = np.array([[[0, 1, 1], [4, 4, 0], [4, 0, 1]]], label_dtype)  # 2, 3 missing
+    p1 = np.arange(9, dtype=pixel_dtype).reshape(1, 3, 3) / 7
+    p2 = p1[:, ::-1].copy()
+    p1[0, 2, 2] = np.nan
+    g1, g2, offsets = group_pairs(masks, p1, p2)
+    expected_offsets = _offsets(masks.astype(np.int64))
+    np.testing.assert_array_equal(offsets, expected_offsets)
+    expected = flatten_pairs_grouped(
+        masks, p1.astype(np.float64), p2.astype(np.float64), expected_offsets
+    )
+    for got, want in zip((g1, g2), expected):
+        assert got.dtype == np.float64
+        np.testing.assert_array_equal(got, want)
+
+
+@requires_numba
+def test_group_pairs_without_objects():
+    from cp_measure.primitives._segment_numba import group_pairs
+
+    g1, g2, offsets = group_pairs(np.zeros((1, 2, 2), np.int32), *np.ones((2, 1, 2, 2)))
+    assert list(offsets) == [0] and g1.size == g2.size == 0
 
 
 @requires_numba
@@ -163,6 +194,13 @@ def test_dense_ranks_match_the_reference_for_every_block_size(nan):
     above; NaN blocks keep the comparison sort. Ties, -0.0 and empty blocks."""
     from cp_measure.core.numba._colocalization import dense_ranks_grouped
 
+    def reference(values):  # measurecolocalization._rwc_pair's ranking
+        order = np.argsort(values)
+        changed = np.r_[False, values[order][1:] != values[order][:-1]]
+        ranks = np.empty(values.size, np.int64)
+        ranks[order] = np.cumsum(changed)
+        return ranks, ranks.max()
+
     rng = np.random.default_rng(3)
     sizes = np.array([70000, 0, 300, 90000, 5, 255, 256, 4096])
     offsets = np.r_[0, np.cumsum(sizes)]
@@ -173,8 +211,8 @@ def test_dense_ranks_match_the_reference_for_every_block_size(nan):
     ranks, rmax = dense_ranks_grouped(g, offsets)
     for k in np.flatnonzero(sizes):
         block = slice(offsets[k], offsets[k + 1])
-        # Each NaN ranks on its own, after the finite values, in the sort's order.
+        expected, top = reference(g[block])
+        # Each NaN ranks on its own; their order among themselves is the sort's.
         finite = ~np.isnan(g[block])
-        expected = scipy.stats.rankdata(g[block][finite], method="dense") - 1
-        np.testing.assert_array_equal(ranks[block][finite], expected)
-        assert rmax[k] == expected.max(initial=-1) + np.count_nonzero(~finite)
+        np.testing.assert_array_equal(ranks[block][finite], expected[finite])
+        assert rmax[k] == top
