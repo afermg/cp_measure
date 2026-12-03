@@ -85,13 +85,6 @@ _UNDEFINED_REASONS = {
 
 # NumPy's default ufunc buffer size (``numpy.getbufsize()``).
 _DEFAULT_BUFSIZE = 8192
-_DEFAULT_NUMPY_ERRSTATE = {
-    "divide": "warn",
-    "over": "warn",
-    "under": "ignore",
-    "invalid": "warn",
-}
-
 # Images per usable CPU from which _featurize runs one task per image.
 _TASKS_PER_CPU = 4
 
@@ -528,7 +521,7 @@ def get_correlation_costes(
     Independently, ``precision="input"`` selects historical input-precision
     arithmetic. Their combination with ``"Faster"`` (the CellProfiler recipe) runs
     compiled, one image per thread (:func:`_compat_image_costes`). Other
-    combinations and non-default NumPy floating-point error policies use the
+    combinations, and NumPy error policies that do not ignore underflow, use the
     shared serial reference path. See the NumPy API for its contract.
     """
     validate_precision(precision)
@@ -538,7 +531,7 @@ def get_correlation_costes(
         precision == "input"
         and scope == "image"
         and fast_costes == M_FASTER
-        and numpy.geterr() == _DEFAULT_NUMPY_ERRSTATE
+        and _compiled_errstate()
     ):
         return _compat_image_costes(pixels_1, pixels_2, masks, scale_max)
     if precision == "input" or scope == "image":
@@ -648,6 +641,16 @@ def _costes_items(pixels_1, pixels_2, masks, scale_max):
     if scale_max is None:
         reference._costes_scale(items[0][0], items[0][1], scale_max)
     return items
+
+
+def _compiled_errstate():
+    """Whether the compiled compatible Costes reproduces the reference under the
+    caller's NumPy error policy. On validated pixels in [0, 1] nothing overflows,
+    and the only division by zero or invalid operation (a zero covariance) is
+    left to the reference; the final division runs on the calling thread, under
+    the caller's policy. Underflow is the one event the compiled search would hide.
+    """
+    return numpy.geterr()["under"] == "ignore"
 
 
 def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):

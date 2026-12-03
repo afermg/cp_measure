@@ -529,3 +529,38 @@ def test_compatible_numba_batch_respects_numpy_errstate(monkeypatch, policy):
             actual = _run_costes(get_correlation_costes, *args, **kwargs)
             assert any("underflow" in message for _, message in expected[1])
             _assert_same_costes(actual, expected)
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@pytest.mark.parametrize(
+    "policy", [{"all": "ignore"}, {"divide": "raise", "invalid": "raise"}]
+)
+def test_compatible_numba_stays_compiled_under_other_errstates(monkeypatch, policy):
+    """Policies that ignore underflow keep the compiled search; the final 0/0 of an
+    absent label follows the policy as in the reference."""
+    from cp_measure.core.numba.measurecolocalization import get_correlation_costes
+
+    first, second, labels = _compiled_scenes()["correlated"]
+    first, second = first.astype(np.float32), second.astype(np.float32)
+    kwargs = dict(scale_max=65535, precision="input", scope="image")
+    with np.errstate(**policy):
+        if "raise" in policy.values():
+            with pytest.raises(FloatingPointError):
+                reference.get_correlation_costes(first, second, labels, **kwargs)
+        else:
+            expected = _run_costes(
+                reference.get_correlation_costes, first, second, labels, **kwargs
+            )
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("the compiled search must not replay the reference")
+
+        monkeypatch.setattr(compat, "_thresholds", forbidden)
+        if "raise" in policy.values():
+            with pytest.raises(FloatingPointError):
+                get_correlation_costes(first, second, labels, **kwargs)
+        else:
+            actual = _run_costes(
+                get_correlation_costes, first, second, labels, **kwargs
+            )
+            _assert_same_costes(actual, expected)

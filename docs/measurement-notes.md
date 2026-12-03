@@ -245,8 +245,9 @@ The compatibility arithmetic has these rules:
   measures an image with the serial reference when it cannot decide a step like
   SciPy (r within rounding error of zero, or a nearly constant background) or the
   regression is degenerate. Object scope, the Fast and Accurate searches, and
-  calls with a non-default NumPy floating-point error policy use the serial
-  reference.
+  calls whose NumPy error policy does not ignore underflow use the serial
+  reference. Other error policies, e.g. `np.seterr(all="ignore")`, keep the
+  compiled search and apply to its final division as in the reference.
 - Keep the current feature keys and float64 output arrays. Reference boundary
   outcomes can include zeros for undefined regressions or an empty joint
   threshold mask, and NaNs for individual zero denominators. Do not interpret
