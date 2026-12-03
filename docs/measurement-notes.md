@@ -244,8 +244,9 @@ The compatibility arithmetic has these rules:
 - Numba runs the image-scope Faster search compiled, one image per thread, and
   measures an image with the serial reference when it cannot decide a step like
   SciPy (r within rounding error of zero, or a nearly constant background) or the
-  regression is degenerate. Object scope and the Fast and Accurate searches use
-  the serial reference.
+  regression is degenerate. Object scope, the Fast and Accurate searches, and
+  calls with a non-default NumPy floating-point error policy use the serial
+  reference.
 - Keep the current feature keys and float64 output arrays. Reference boundary
   outcomes can include zeros for undefined regressions or an empty joint
   threshold mask, and NaNs for individual zero denominators. Do not interpret

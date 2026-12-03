@@ -504,3 +504,28 @@ def test_compiled_batch_raises_and_warns_in_batch_order():
                 measure(*args, **kwargs)
         outcomes.append([str(w.message) for w in recorded])
     assert outcomes[0] == outcomes[1] != []
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@pytest.mark.parametrize("policy", ["raise", "warn"])
+def test_compatible_numba_batch_respects_numpy_errstate(monkeypatch, policy):
+    from cp_measure.core.numba.measurecolocalization import get_correlation_costes
+    from cp_measure.primitives import parallel
+
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)
+    monkeypatch.setattr(parallel, "_usable_cpus", lambda: 2)
+    pixels = np.resize(np.array([1e-21, 2e-21, 5e-20, 1e-19], np.float32), (16, 16))
+    labels = np.ones(pixels.shape, np.int32)
+    args = ([pixels, pixels], [pixels, pixels], [labels, labels])
+    kwargs = {"scale_max": 255, "precision": "input", "scope": "image"}
+
+    with np.errstate(under=policy):
+        if policy == "raise":
+            for measure in (reference.get_correlation_costes, get_correlation_costes):
+                with pytest.raises(FloatingPointError, match="underflow"):
+                    measure(*args, **kwargs)
+        else:
+            expected = _run_costes(reference.get_correlation_costes, *args, **kwargs)
+            actual = _run_costes(get_correlation_costes, *args, **kwargs)
+            assert any("underflow" in message for _, message in expected[1])
+            _assert_same_costes(actual, expected)

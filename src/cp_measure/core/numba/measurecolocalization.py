@@ -81,6 +81,12 @@ _UNDEFINED_REASONS = {
 
 # NumPy's default ufunc buffer size (``numpy.getbufsize()``).
 _DEFAULT_BUFSIZE = 8192
+_DEFAULT_NUMPY_ERRSTATE = {
+    "divide": "warn",
+    "over": "warn",
+    "under": "ignore",
+    "invalid": "warn",
+}
 
 # Pixel dtypes the fused kernel reproduces: float64, and float32 (widened exactly; its
 # percentage thresholds keep NumPy's float32 rounding, see coloc_per_object).
@@ -504,14 +510,19 @@ def get_correlation_costes(
     ``scope="image"`` fits thresholds over the whole image, including background.
     Independently, ``precision="input"`` selects historical input-precision
     arithmetic. Their combination with ``"Faster"`` (the CellProfiler recipe) runs
-    compiled, one image per thread (:func:`_compat_image_costes`); other
-    combinations use the shared serial reference path. See the NumPy API for its
-    contract.
+    compiled, one image per thread (:func:`_compat_image_costes`). Other
+    combinations and non-default NumPy floating-point error policies use the
+    shared serial reference path. See the NumPy API for its contract.
     """
     validate_precision(precision)
     if scope not in ("object", "image"):
         raise ValueError("scope must be 'object' or 'image'")
-    if precision == "input" and scope == "image" and fast_costes == M_FASTER:
+    if (
+        precision == "input"
+        and scope == "image"
+        and fast_costes == M_FASTER
+        and numpy.geterr() == _DEFAULT_NUMPY_ERRSTATE
+    ):
         return _compat_image_costes(pixels_1, pixels_2, masks, scale_max)
     if precision == "input" or scope == "image":
         return reference.get_correlation_costes(
