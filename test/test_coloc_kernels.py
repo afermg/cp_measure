@@ -189,13 +189,20 @@ def _check_numpy_sum_and_var(n):
 
 @requires_numba
 @pytest.mark.parametrize("nan", [False, True])
-def test_dense_ranks_grouped_radix_blocks_match_comparison_sort(nan):
-    """Blocks above 2**16 values rank by radix sort; NaN blocks keep the comparison
-    sort. Ties, -0.0 (ranked with 0.0) and empty blocks included."""
-    from cp_measure.core.numba._colocalization import _dense_rank, dense_ranks_grouped
+def test_dense_ranks_match_the_reference_for_every_block_size(nan):
+    """Comparison sort below 256 values, 8-bit radix up to 2**16, 16-bit radix
+    above; NaN blocks keep the comparison sort. Ties, -0.0 and empty blocks."""
+    from cp_measure.core.numba._colocalization import dense_ranks_grouped
+
+    def reference(values):  # measurecolocalization._rwc_pair's ranking
+        order = np.argsort(values)
+        changed = np.r_[False, values[order][1:] != values[order][:-1]]
+        ranks = np.empty(values.size, np.int64)
+        ranks[order] = np.cumsum(changed)
+        return ranks, ranks.max()
 
     rng = np.random.default_rng(3)
-    sizes = np.array([70000, 0, 300, 90000, 5])
+    sizes = np.array([70000, 0, 300, 90000, 5, 255, 256, 4096])
     offsets = np.r_[0, np.cumsum(sizes)]
     g = np.round(rng.random(offsets[-1]) * 200) / 200
     g[::11] = -0.0
@@ -203,6 +210,9 @@ def test_dense_ranks_grouped_radix_blocks_match_comparison_sort(nan):
         g[::997] = np.nan
     ranks, rmax = dense_ranks_grouped(g, offsets)
     for k in np.flatnonzero(sizes):
-        expected, top = _dense_rank(g[offsets[k] : offsets[k + 1]])
-        np.testing.assert_array_equal(ranks[offsets[k] : offsets[k + 1]], expected)
+        block = slice(offsets[k], offsets[k + 1])
+        expected, top = reference(g[block])
+        # Each NaN ranks on its own; their order among themselves is the sort's.
+        finite = ~np.isnan(g[block])
+        np.testing.assert_array_equal(ranks[block][finite], expected[finite])
         assert rmax[k] == top

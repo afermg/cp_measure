@@ -31,6 +31,11 @@ def _dense_rank(vals):
     independent of the tie-break order ``argsort`` happens to pick.
     """
     m = vals.shape[0]
+    # Radix sorts beat the comparison sort from a few hundred values on Apple and
+    # x86 cores alike; 16-bit digits only pay off for large blocks. NaN needs the
+    # comparison sort's ordering.
+    if m >= 256 and not np.isnan(vals).any():
+        return _dense_rank_radix(vals, 16 if m > 1 << 16 else 8)
     ranks = np.empty(m, np.int64)
     order = np.argsort(vals)
     r = 0
@@ -44,7 +49,7 @@ def _dense_rank(vals):
 
 @njit(cache=True, nogil=True)
 def dense_ranks_grouped(g, offsets):
-    """:func:`_block_rank` of every object block of one grouped channel:
+    """:func:`_dense_rank` of every object block of one grouped channel:
     ``(ranks, rmax)``, ranks aligned with ``g`` and the max rank per object."""
     n = offsets.size - 1
     ranks = np.zeros(g.size, np.int64)
@@ -52,19 +57,10 @@ def dense_ranks_grouped(g, offsets):
     for k in range(n):
         lo, hi = offsets[k], offsets[k + 1]
         if hi > lo:
-            r, m = _block_rank(g[lo:hi])
+            r, m = _dense_rank(g[lo:hi])
             ranks[lo:hi] = r
             rmax[k] = m
     return ranks, rmax
-
-
-@njit(cache=True, nogil=True)
-def _block_rank(vals):
-    """:func:`_dense_rank` of one block: a radix sort for large NaN-free blocks, which
-    beats the comparison sort there; small blocks stay in cache with the latter."""
-    if vals.size > 1 << 16 and not np.isnan(vals).any():
-        return _dense_rank_radix(vals)
-    return _dense_rank(vals)
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -255,26 +251,6 @@ def coloc_image(
     g1, g2, offsets = group_pairs(masks, pix1, pix2)
     n = offsets.size - 1
     rounding = (round1, round2)
-    largest = 0
-    for k in range(n):
-        largest = max(largest, offsets[k + 1] - offsets[k])
-    # Objects large enough for the radix sort are ranked up front; the per-object
-    # loop keeps its in-place comparison sorts (a radix branch there slows it).
-    if compute_rwc and ranks1 is None and largest > 1 << 16:
-        return coloc_per_object(
-            g1,
-            g2,
-            offsets,
-            n,
-            thr_frac,
-            compute_rwc,
-            numpy_means,
-            chunk,
-            frac32,
-            rounding,
-            dense_ranks_grouped(g1, offsets),
-            dense_ranks_grouped(g2, offsets),
-        )
     return coloc_per_object(
         g1,
         g2,
@@ -312,13 +288,13 @@ def object_set_ranks(masks, pixels):
             return np.zeros(0, np.int64), np.zeros(n, np.int64), False
     if g.size == 0:
         return np.zeros(0, np.int64), np.zeros(n, np.int64), True
-    ranks, r = _block_rank(g)
+    ranks, r = _dense_rank(g)
     return ranks, np.full(n, r, np.int64), True
 
 
 @njit(cache=True, nogil=True)
-def _dense_rank_radix(vals):
-    """:func:`_dense_rank` of non-NaN values by an LSD radix sort, 16 bits per pass,
+def _dense_rank_radix(vals, bits):
+    """:func:`_dense_rank` of non-NaN values by an LSD radix sort, ``bits`` per pass,
     of order-preserving integer keys (``-0.0`` folded into ``0.0``). Passes whose
     digit is constant are skipped, e.g. the zero low bits of widened float32."""
     m = vals.size
@@ -329,18 +305,19 @@ def _dense_rank_radix(vals):
     order = np.arange(m)
     next_keys = np.empty(m, np.uint64)
     next_order = np.empty(m, np.int64)
-    counts = np.empty(1 << 16, np.int64)
-    for shift in range(0, 64, 16):
+    digit = np.uint64((1 << bits) - 1)
+    counts = np.empty(1 << bits, np.int64)
+    for shift in range(0, 64, bits):
         counts[:] = 0
         for i in range(m):
-            counts[(keys[i] >> np.uint64(shift)) & np.uint64(0xFFFF)] += 1
+            counts[(keys[i] >> np.uint64(shift)) & digit] += 1
         if counts.max() == m:
             continue
         total = 0
-        for d in range(1 << 16):
+        for d in range(1 << bits):
             counts[d], total = total, total + counts[d]
         for i in range(m):  # keys move with their indices: sequential reads
-            d = (keys[i] >> np.uint64(shift)) & np.uint64(0xFFFF)
+            d = (keys[i] >> np.uint64(shift)) & digit
             next_keys[counts[d]] = keys[i]
             next_order[counts[d]] = order[i]
             counts[d] += 1
