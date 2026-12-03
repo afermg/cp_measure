@@ -88,6 +88,38 @@ def test_group_pairs_without_objects():
 
 
 @requires_numba
+@pytest.mark.parametrize("label_dtype", [np.int32, np.uint16, np.uint64])
+@pytest.mark.parametrize("pixel_dtype", [np.float32, np.float64])
+def test_group_values_matches_host_grouping(label_dtype, pixel_dtype):
+    """Block bounds per label (missing labels empty) and each block's pixels in
+    raster order, widened to float64 exactly, nonfinite values kept."""
+    from cp_measure.primitives._segment_numba import group_values, label_offsets
+
+    masks = np.array([[[0, 1, 1], [4, 4, 0], [4, 0, 1]]], label_dtype)  # 2, 3 missing
+    pixels = np.arange(9, dtype=pixel_dtype).reshape(1, 3, 3) / 7
+    pixels[0, 2, 2] = np.nan
+    pixels[0, 0, 1] = np.inf
+    offsets = label_offsets(masks)
+    np.testing.assert_array_equal(offsets, _offsets(masks.astype(np.int64)))
+    g = group_values(masks, pixels, offsets)
+    assert g.dtype == np.float64
+    expected = np.concatenate([pixels[masks == k] for k in range(1, 5)])
+    np.testing.assert_array_equal(g, expected.astype(np.float64))
+
+
+@requires_numba
+def test_group_values_without_objects():
+    from cp_measure.primitives._segment_numba import group_values, label_offsets
+
+    masks = np.zeros((1, 2, 2), np.int32)
+    offsets = label_offsets(masks)
+    assert (
+        list(offsets) == [0]
+        and group_values(masks, np.ones((1, 2, 2)), offsets).size == 0
+    )
+
+
+@requires_numba
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_dense_rank_matches_scipy(seed):
     """0-based dense rank == scipy.stats.rankdata(method='dense') - 1, with ties."""

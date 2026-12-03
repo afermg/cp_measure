@@ -1,7 +1,7 @@
 """Fused per-object colocalization kernel (single-threaded, cached).
 
 One pass-set over the per-object value blocks produced by
-:func:`cp_measure.primitives._segment_numba.flatten_pairs_grouped` yields every
+:func:`cp_measure.primitives._segment_numba.group_values` yields every
 PR-A colocalization feature — Pearson correlation + slope, Manders M1/M2,
 Overlap + K1/K2, and (optionally) the rank-weighted RWC1/RWC2 — for all objects.
 
@@ -19,7 +19,7 @@ can measure independent images on threads.
 import numpy as np
 from numba import njit
 
-from cp_measure.primitives._segment_numba import group_pairs, numpy_sum
+from cp_measure.primitives._segment_numba import numpy_sum
 
 
 @njit(cache=True, nogil=True)
@@ -230,59 +230,12 @@ def coloc_per_object(
     return corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2
 
 
-@njit(cache=True, nogil=True, error_model="numpy")
-def coloc_image(
-    masks,
-    pix1,
-    pix2,
-    thr_frac,
-    compute_rwc,
-    numpy_means,
-    chunk,
-    frac32,
-    round1,
-    round2,
-    ranks1=None,
-    ranks2=None,
-):
-    """:func:`coloc_per_object` of one ``(Z, Y, X)`` image triple, grouped by
-    :func:`group_pairs`, in one GIL-free call: the grouped pixels are allocated
-    and freed here and never reach Python."""
-    g1, g2, offsets = group_pairs(masks, pix1, pix2)
-    n = offsets.size - 1
-    rounding = (round1, round2)
-    return coloc_per_object(
-        g1,
-        g2,
-        offsets,
-        n,
-        thr_frac,
-        compute_rwc,
-        numpy_means,
-        chunk,
-        frac32,
-        rounding,
-        ranks1,
-        ranks2,
-    )
-
-
 @njit(cache=True, nogil=True)
-def channel_ranks(masks, pixels):
-    """:func:`dense_ranks_grouped` of one channel, grouped as :func:`coloc_image`
-    groups it, in one GIL-free call."""
-    g, _, offsets = group_pairs(masks, pixels, pixels)
-    return dense_ranks_grouped(g, offsets)
-
-
-@njit(cache=True, nogil=True)
-def object_set_ranks(masks, pixels):
-    """One channel's dense ranks over the whole foreground (the reference's
-    ``numpy.unique`` inverse), grouped as :func:`coloc_image` groups pixels, with the
-    object set's max rank for every object. ``finite`` is False if a foreground
-    pixel is not. Returns ``(ranks, rmax, finite)``."""
-    g, _, offsets = group_pairs(masks, pixels, pixels)
-    n = offsets.size - 1
+def object_set_ranks(g, n):
+    """Dense ranks of one grouped channel ``g`` over the whole foreground (the
+    reference's ``numpy.unique`` inverse), with the object set's max rank for each
+    of the ``n`` objects. ``finite`` is False if a value is not. Returns
+    ``(ranks, rmax, finite)``."""
     for v in g:
         if not np.isfinite(v):
             return np.zeros(0, np.int64), np.zeros(n, np.int64), False

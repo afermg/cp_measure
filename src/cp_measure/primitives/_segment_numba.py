@@ -292,14 +292,40 @@ def group_pairs(masks, pix1, pix2):
     Returns ``(g1, g2, offsets)`` for labels ``1..masks.max()``; a missing label
     gets an empty block. Float32 pixels are widened to float64 exactly.
     """
+    offsets = label_offsets(masks)
+    g1, g2 = flatten_pairs_grouped(masks, pix1, pix2, offsets)
+    return g1, g2, offsets
+
+
+@njit(cache=True, nogil=True)
+def label_offsets(masks):
+    """Block bounds of labels ``1..masks.max()`` in grouped order: object ``k`` owns
+    ``[offsets[k] : offsets[k + 1]]`` (empty for a missing label)."""
     n = np.int64(0)
     for v in masks.ravel():
         if v > n:
             n = np.int64(v)
     offsets = np.zeros(n + 1, np.int64)
     offsets[1:] = np.cumsum(label_counts(masks, n))
-    g1, g2 = flatten_pairs_grouped(masks, pix1, pix2, offsets)
-    return g1, g2, offsets
+    return offsets
+
+
+@njit(cache=True, nogil=True)
+def group_values(masks, pixels, offsets):
+    """One channel grouped by object: block ``k`` (see :func:`label_offsets`) holds
+    label ``k + 1``'s pixels in raster order, widened to float64. Nonfinite values
+    are kept, as the reference's ``pixels[mask]`` keeps them."""
+    Z, Y, X = masks.shape
+    g = np.empty(offsets[-1], np.float64)
+    fill = offsets[:-1].copy()
+    for z in range(Z):
+        for y in range(Y):
+            for x in range(X):
+                label = masks[z, y, x]
+                if label > 0:
+                    g[fill[label - 1]] = pixels[z, y, x]
+                    fill[label - 1] += 1
+    return g
 
 
 # NumPy reduces a contiguous float64 array with a pairwise sum (``pairwise_sum`` in
