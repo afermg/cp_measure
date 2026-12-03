@@ -6,9 +6,8 @@ The regression line and coefficient sums use NumPy's pairwise summation
 threshold inclusion (#118). Undefined results return a status per object; the
 wrapper emits the reference's warning, or replays the reference where its
 diagnostics need SciPy. Bisection steps and long linear searches answer from
-moments or sorted prefix sums but make the exact kernel's decisions. Only the
-background moments reassociate their sums (``_background_moments``), within the
-error bound those decisions use; nothing is rounded to the grid. Positive slopes use exact float-entry keys
+moments or sorted prefix sums but make the exact kernel's decisions. No
+fastmath or grid rounding is used. Positive slopes use exact float-entry keys
 and bounded grid buckets from #167; the same rounding guard and SciPy-resume
 protocol serve every path. Long linear searches keep their delayed sort,
 including the guarded negative-slope sweep.
@@ -491,35 +490,23 @@ def _r_or_exact(
     return m, min(1.0, max(-1.0, r))
 
 
-# Reassociation only: the forward-error bound in _r_or_exact holds for any summation
-# order, and every decision within it goes to the exact pass.
-@njit(cache=True, fastmath={"reassoc"})
-def _background_moments(g1, g2, lo, hi, c1, c2, thr_fi, thr_si):
-    """Count and centred moments of the background subset. Masking instead of
-    branching avoids mispredictions where membership is mixed."""
-    m = 0
-    su = sv = suu = svv = suv = 0.0
-    for i in range(lo, hi):
-        inside = (g1[i] < thr_fi) | (g2[i] < thr_si)
-        w = np.float64(inside)
-        u = (g1[i] - c1) * w
-        v = (g2[i] - c2) * w
-        m += inside
-        su += u
-        sv += v
-        suu += u * u
-        svv += v * v
-        suv += u * v
-    return m, su, sv, suu, svv, suv
-
-
 @njit(cache=True, error_model="numpy")
 def _direct_count_pearson(g1, g2, lo, hi, totals, thr_fi, thr_si, cutoffs, defer):
     """Same ``(count, r)`` decisions as :func:`_count_pearson_combt` in one pass over
     the object (the exact kernel takes four), via :func:`_r_or_exact`."""
-    m, su, sv, suu, svv, suv = _background_moments(
-        g1, g2, lo, hi, totals[7], totals[8], thr_fi, thr_si
-    )
+    c1, c2 = totals[7], totals[8]
+    m = 0
+    su = sv = suu = svv = suv = 0.0
+    for i in range(lo, hi):
+        if g1[i] < thr_fi or g2[i] < thr_si:
+            u = g1[i] - c1
+            v = g2[i] - c2
+            m += 1
+            su += u
+            sv += v
+            suu += u * u
+            svv += v * v
+            suv += u * v
     return _r_or_exact(
         g1,
         g2,
