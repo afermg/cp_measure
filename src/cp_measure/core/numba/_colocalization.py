@@ -44,41 +44,27 @@ def _dense_rank(vals):
 
 @njit(cache=True, nogil=True)
 def dense_ranks_grouped(g, offsets):
-    """:func:`_dense_rank` of every object block of one grouped channel:
-    ``(ranks, rmax)``, ranks aligned with ``g`` and the max rank per object.
-
-    Large channels sort once by radix (:func:`_radix_order`), then regroup stably
-    by object, so each block comes out sorted. NaN keeps the per-block sorts, which
-    order it differently.
-    """
+    """:func:`_block_rank` of every object block of one grouped channel:
+    ``(ranks, rmax)``, ranks aligned with ``g`` and the max rank per object."""
     n = offsets.size - 1
     ranks = np.zeros(g.size, np.int64)
     rmax = np.zeros(n, np.int64)
-    if g.size > 1 << 16 and not np.isnan(g).any():
-        order = _radix_order(g)[0]
-        block = np.empty(g.size, np.int64)
-        for k in range(n):
-            block[offsets[k] : offsets[k + 1]] = k
-        fill = offsets[:-1].copy()
-        grouped = np.empty(g.size, np.int64)
-        for i in order:
-            grouped[fill[block[i]]] = i
-            fill[block[i]] += 1
-        for k in range(n):
-            r = 0
-            for j in range(offsets[k], offsets[k + 1]):
-                if j > offsets[k] and g[grouped[j]] != g[grouped[j - 1]]:
-                    r += 1
-                ranks[grouped[j]] = r
-            rmax[k] = r
-        return ranks, rmax
     for k in range(n):
         lo, hi = offsets[k], offsets[k + 1]
         if hi > lo:
-            r, m = _dense_rank(g[lo:hi])
+            r, m = _block_rank(g[lo:hi])
             ranks[lo:hi] = r
             rmax[k] = m
     return ranks, rmax
+
+
+@njit(cache=True, nogil=True)
+def _block_rank(vals):
+    """:func:`_dense_rank` of one block: a radix sort for large NaN-free blocks, which
+    beats the comparison sort there; small blocks stay in cache with the latter."""
+    if vals.size > 1 << 16 and not np.isnan(vals).any():
+        return _dense_rank_radix(vals)
+    return _dense_rank(vals)
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -267,17 +253,39 @@ def coloc_image(
     :func:`group_pairs`, in one GIL-free call: the grouped pixels are allocated
     and freed here and never reach Python."""
     g1, g2, offsets = group_pairs(masks, pix1, pix2)
+    n = offsets.size - 1
+    rounding = (round1, round2)
+    largest = 0
+    for k in range(n):
+        largest = max(largest, offsets[k + 1] - offsets[k])
+    # Objects large enough for the radix sort are ranked up front; the per-object
+    # loop keeps its in-place comparison sorts (a radix branch there slows it).
+    if compute_rwc and ranks1 is None and largest > 1 << 16:
+        return coloc_per_object(
+            g1,
+            g2,
+            offsets,
+            n,
+            thr_frac,
+            compute_rwc,
+            numpy_means,
+            chunk,
+            frac32,
+            rounding,
+            dense_ranks_grouped(g1, offsets),
+            dense_ranks_grouped(g2, offsets),
+        )
     return coloc_per_object(
         g1,
         g2,
         offsets,
-        offsets.size - 1,
+        n,
         thr_frac,
         compute_rwc,
         numpy_means,
         chunk,
         frac32,
-        (round1, round2),
+        rounding,
         ranks1,
         ranks2,
     )
@@ -304,17 +312,15 @@ def object_set_ranks(masks, pixels):
             return np.zeros(0, np.int64), np.zeros(n, np.int64), False
     if g.size == 0:
         return np.zeros(0, np.int64), np.zeros(n, np.int64), True
-    # The radix sort's 2**16-bucket passes only pay off on large object sets.
-    ranks, r = _dense_rank_radix(g) if g.size > 1 << 16 else _dense_rank(g)
+    ranks, r = _block_rank(g)
     return ranks, np.full(n, r, np.int64), True
 
 
 @njit(cache=True, nogil=True)
-def _radix_order(vals):
-    """The order that sorts non-NaN ``vals``, by an LSD radix sort (16 bits per pass)
-    of order-preserving integer keys, ``-0.0`` folded into ``0.0``; and the sorted
-    keys. Passes whose digit is constant are skipped, e.g. the zero low bits of
-    widened float32 values."""
+def _dense_rank_radix(vals):
+    """:func:`_dense_rank` of non-NaN values by an LSD radix sort, 16 bits per pass,
+    of order-preserving integer keys (``-0.0`` folded into ``0.0``). Passes whose
+    digit is constant are skipped, e.g. the zero low bits of widened float32."""
     m = vals.size
     keys = (vals + 0.0).view(np.uint64)  # a copy; + 0.0 folds -0.0 into 0.0
     sign = np.uint64(1) << np.uint64(63)
@@ -340,17 +346,10 @@ def _radix_order(vals):
             counts[d] += 1
         keys, next_keys = next_keys, keys
         order, next_order = next_order, order
-    return order, keys
-
-
-@njit(cache=True, nogil=True)
-def _dense_rank_radix(vals):
-    """:func:`_dense_rank` of finite values, sorted by :func:`_radix_order`."""
-    order, keys = _radix_order(vals)
-    ranks = np.empty(vals.size, np.int64)
+    ranks = np.empty(m, np.int64)
     r = 0
     ranks[order[0]] = 0
-    for j in range(1, vals.size):
+    for j in range(1, m):
         r += keys[j] != keys[j - 1]
         ranks[order[j]] = r
     return ranks, r
