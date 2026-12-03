@@ -16,7 +16,12 @@ including the guarded negative-slope sweep.
 import numpy as np
 from numba import njit
 
-from cp_measure.primitives._segment_numba import group_pairs, numpy_sum, numpy_var
+from cp_measure.primitives._segment_numba import (
+    group_pairs,
+    numpy_mean_var,
+    numpy_sum,
+    numpy_var,
+)
 
 # The values of r each check branches on. A check must defer to the reference when
 # r is within rounding of one of ITS decision points, and only those: bisection
@@ -70,10 +75,8 @@ def _regression_ab(g1, g2, lo, hi, chunk):
             sz[m] = g2[i]
             zz[m] = g1[i] + g2[i]
             m += 1
-    xvar = numpy_var(fz, chunk)
-    yvar = numpy_var(sz, chunk)
-    xmean = numpy_sum(fz, chunk) / m
-    ymean = numpy_sum(sz, chunk) / m
+    xmean, xvar = numpy_mean_var(fz, chunk)
+    ymean, yvar = numpy_mean_var(sz, chunk)
     zvar = numpy_var(zz, chunk)
     covar = 0.5 * (zvar - (xvar + yvar))
     if abs(covar) <= 8 * np.finfo(np.float64).eps * max(xvar, yvar):
@@ -205,6 +208,12 @@ def _bisection_steps(
     grid = None
     if _use_grid(a, hi - lo, scale):
         grid = _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1, round2)
+    # Above a channel's maximum every pixel is background: the same subset, so the
+    # same (count, r), at each such step (most early steps of the direct search).
+    top1 = top2 = np.inf
+    if grid is None:
+        top1, top2 = g1[lo:hi].max(), g2[lo:hi].max()
+    whole = (-1, np.nan)
     code = STEPS_DONE
     while lastmid != mid:
         iterations += 1
@@ -216,6 +225,12 @@ def _bisection_steps(
             cnt, r = _grid_count_pearson(
                 g1, g2, lo, hi, a, b, scale, mid, grid, totals, defer, round1, round2
             )
+        elif thr_fi > top1 or thr_si > top2:
+            if whole[0] < 0:
+                whole = _direct_count_pearson(
+                    g1, g2, lo, hi, totals, thr_fi, thr_si, _SIGN_CUTOFF, defer
+                )
+            cnt, r = whole
         else:
             cnt, r = _direct_count_pearson(
                 g1, g2, lo, hi, totals, thr_fi, thr_si, _SIGN_CUTOFF, defer
@@ -461,23 +476,35 @@ def _r_or_exact(
     return m, min(1.0, max(-1.0, r))
 
 
+# Reassociation only: the forward-error bound in _r_or_exact holds for any summation
+# order, and every decision within it goes to the exact pass.
+@njit(cache=True, fastmath={"reassoc"})
+def _background_moments(g1, g2, lo, hi, c1, c2, thr_fi, thr_si):
+    """Count and centred moments of the background subset. Masking instead of
+    branching avoids mispredictions where membership is mixed."""
+    m = 0
+    su = sv = suu = svv = suv = 0.0
+    for i in range(lo, hi):
+        inside = (g1[i] < thr_fi) | (g2[i] < thr_si)
+        w = np.float64(inside)
+        u = (g1[i] - c1) * w
+        v = (g2[i] - c2) * w
+        m += inside
+        su += u
+        sv += v
+        suu += u * u
+        svv += v * v
+        suv += u * v
+    return m, su, sv, suu, svv, suv
+
+
 @njit(cache=True, error_model="numpy")
 def _direct_count_pearson(g1, g2, lo, hi, totals, thr_fi, thr_si, cutoffs, defer):
     """Same ``(count, r)`` decisions as :func:`_count_pearson_combt` in one pass over
     the object (the exact kernel takes four), via :func:`_r_or_exact`."""
-    c1, c2 = totals[7], totals[8]
-    m = 0
-    su = sv = suu = svv = suv = 0.0
-    for i in range(lo, hi):
-        if g1[i] < thr_fi or g2[i] < thr_si:
-            u = g1[i] - c1
-            v = g2[i] - c2
-            m += 1
-            su += u
-            sv += v
-            suu += u * u
-            svv += v * v
-            suv += u * v
+    m, su, sv, suu, svv, suv = _background_moments(
+        g1, g2, lo, hi, totals[7], totals[8], thr_fi, thr_si
+    )
     return _r_or_exact(
         g1,
         g2,
@@ -626,31 +653,31 @@ def _validity(g1, g2, lo, hi):
 
 
 @njit(cache=True)
-def _gather_sum(values, lo, hi, keep, buf, chunk):
-    """``values[lo:hi][keep].sum()`` with NumPy's summation order."""
-    m = 0
-    for i in range(lo, hi):
-        if keep[i - lo]:
-            buf[m] = values[i]
-            m += 1
-    return numpy_sum(buf[:m], chunk)
+def _coefficients(g1, g2, lo, hi, thr1, thr2, buf, chunk):
+    """The reference's coefficients for the chosen thresholds: ``(status, c1, c2)``.
 
-
-@njit(cache=True)
-def _coefficients(g1, g2, lo, hi, thr1, thr2, keep, buf, chunk):
-    """The reference's coefficients for the chosen thresholds: ``(status, c1, c2)``."""
+    One pass gathers the four masked subsets into the rows of ``buf`` (at least
+    ``4 x (hi - lo)``) in pixel order, so NumPy's pairwise sums of them match.
+    """
+    n1 = n2 = n12 = 0
     for i in range(lo, hi):
-        keep[i - lo] = g1[i] >= thr1
-    tot1 = _gather_sum(g1, lo, hi, keep, buf, chunk)
-    for i in range(lo, hi):
-        keep[i - lo] = g2[i] >= thr2
-    tot2 = _gather_sum(g2, lo, hi, keep, buf, chunk)
+        x, y = g1[i], g2[i]
+        if x >= thr1:
+            buf[0, n1] = x
+            n1 += 1
+        if y >= thr2:
+            buf[1, n2] = y
+            n2 += 1
+        if x > thr1 and y > thr2:
+            buf[2, n12] = x
+            buf[3, n12] = y
+            n12 += 1
+    tot1 = numpy_sum(buf[0, :n1], chunk)
+    tot2 = numpy_sum(buf[1, :n2], chunk)
     if tot1 <= 0 or tot2 <= 0:
         return ZERO_DENOMINATOR, np.nan, np.nan
-    for i in range(lo, hi):
-        keep[i - lo] = g1[i] > thr1 and g2[i] > thr2
-    c1 = _gather_sum(g1, lo, hi, keep, buf, chunk) / tot1
-    return SEARCHED, c1, _gather_sum(g2, lo, hi, keep, buf, chunk) / tot2
+    c1 = numpy_sum(buf[2, :n12], chunk) / tot1
+    return SEARCHED, c1, numpy_sum(buf[3, :n12], chunk) / tot2
 
 
 @njit(cache=True)
@@ -667,8 +694,7 @@ def _prepare(g1, g2, offsets, scale):
         np.full(n, np.nan),
         np.full(n, np.nan),
         status,
-        np.empty(longest),
-        np.empty(longest, np.bool_),
+        np.empty((4, longest)),
     )
 
 
@@ -706,7 +732,7 @@ def costes_faster(g1, g2, offsets, scale, defer, chunk):
     a ``RESUME`` object's row of ``states`` holds its paused bisection. The pass
     stops at the first ``OUT_OF_RANGE`` object, where the reference raises.
     """
-    c1, c2, status, buf, keep = _prepare(g1, g2, offsets, scale)
+    c1, c2, status, buf = _prepare(g1, g2, offsets, scale)
     states = np.empty((offsets.size - 1, _CONSTANT + 1))
     for k in range(offsets.size - 1):
         lo, hi = offsets[k], offsets[k + 1]
@@ -722,9 +748,7 @@ def costes_faster(g1, g2, offsets, scale, defer, chunk):
                 st = REPLAY
             else:
                 thr1, thr2 = _bisection_end(scale, state)
-                st, c1[k], c2[k] = _coefficients(
-                    g1, g2, lo, hi, thr1, thr2, keep, buf, chunk
-                )
+                st, c1[k], c2[k] = _coefficients(g1, g2, lo, hi, thr1, thr2, buf, chunk)
         status[k] = st
         if st == OUT_OF_RANGE:
             break
@@ -734,7 +758,7 @@ def costes_faster(g1, g2, offsets, scale, defer, chunk):
 @njit(cache=True, nogil=True, error_model="numpy")
 def costes_linear(g1, g2, offsets, scale, accurate, defer, chunk):
     """:func:`costes_faster` for the Fast and Accurate modes (linear search)."""
-    c1, c2, status, buf, keep = _prepare(g1, g2, offsets, scale)
+    c1, c2, status, buf = _prepare(g1, g2, offsets, scale)
     for k in range(offsets.size - 1):
         lo, hi = offsets[k], offsets[k + 1]
         st, a, b = _object_regression(g1, g2, lo, hi, chunk)
@@ -743,9 +767,7 @@ def costes_linear(g1, g2, offsets, scale, accurate, defer, chunk):
             if st == SEARCHED and not (np.isfinite(thr1) and np.isfinite(thr2)):
                 st = REPLAY
             elif st == SEARCHED:
-                st, c1[k], c2[k] = _coefficients(
-                    g1, g2, lo, hi, thr1, thr2, keep, buf, chunk
-                )
+                st, c1[k], c2[k] = _coefficients(g1, g2, lo, hi, thr1, thr2, buf, chunk)
         status[k] = st
         if st == OUT_OF_RANGE:
             break
