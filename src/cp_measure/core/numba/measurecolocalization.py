@@ -262,8 +262,9 @@ def _featurize(
     # let every pair read the ranks. Ranks of the exactly widened float64 values
     # equal those of the input, so they are keyed on the caller's arrays, here on
     # the calling thread.
-    # Object-set ranks span the image, so the kernel needs them even for one pair.
-    if compute_rwc and (object_set or len(items) > 1):
+    # One pair of a small image ranks inside the kernel: an extra grouping pass
+    # costs more than the radix sort saves below 2**16 pixels.
+    if compute_rwc and (object_set or len(items) > 1 or items[0][0].size > 1 << 16):
         keys = [
             [(memory_key(m), memory_key(p)) for p in (p1, p2)] for m, p1, p2 in items
         ]

@@ -185,3 +185,25 @@ def _check_numpy_sum_and_var(n):
         assert numpy_sum(values, chunk) / n == np.mean(values)
         if n > 1:
             assert numpy_var(values, chunk) == np.var(values, ddof=1)
+
+
+@requires_numba
+@pytest.mark.parametrize("nan", [False, True])
+def test_dense_ranks_grouped_large_channel_matches_per_object_sorts(nan):
+    """Above 2**16 values one radix sort ranks every object; NaN keeps per-object
+    sorts. Ties, -0.0 (ranked with 0.0) and empty objects included."""
+    from cp_measure.core.numba._colocalization import _dense_rank, dense_ranks_grouped
+
+    rng = np.random.default_rng(3)
+    sizes = rng.multinomial(1 << 17, np.ones(300) / 300)
+    sizes[::50] = 0
+    offsets = np.r_[0, np.cumsum(sizes)]
+    g = np.round(rng.random(offsets[-1]) * 200) / 200
+    g[::11] = -0.0
+    if nan:
+        g[::997] = np.nan
+    ranks, rmax = dense_ranks_grouped(g, offsets)
+    for k in np.flatnonzero(sizes):
+        expected, top = _dense_rank(g[offsets[k] : offsets[k + 1]])
+        np.testing.assert_array_equal(ranks[offsets[k] : offsets[k + 1]], expected)
+        assert rmax[k] == top
