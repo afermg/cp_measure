@@ -252,49 +252,15 @@ def label_counts(masks, n):
 
 
 @njit(cache=True, nogil=True)
-def flatten_pairs_grouped(masks, pix1, pix2, offsets):
-    """Flatten two co-registered ``(Z, Y, X)`` channels to per-object blocks.
-
-    Returns ``(g1, g2)`` where object ``k`` owns the contiguous slices
-    ``g1[offsets[k] : offsets[k + 1]]`` and ``g2[...]``. Both channels are
-    gathered at every ``masks > 0`` pixel in one raster scan, so ``g1`` and
-    ``g2`` stay aligned. Unlike :func:`flatten_numba`, non-finite pixels are
-    KEPT — this mirrors the colocalization reference's ``pixels[mask]``
-    extraction, which applies no finiteness filter.
-
-    A SINGLE scatter scan: ``offsets`` (the CSR block bounds, length ``n + 1``)
-    is precomputed from a ``bincount``, so the count scan this kernel used to do
-    is gone. Labels are the contiguous ``1..N`` cp_measure guarantees (see
-    :mod:`cp_measure._sanitize`), so the segment index is ``label - 1`` — no
-    lookup table. ``masks`` must be C-contiguous integer.
-    """
-    Z, Y, X = masks.shape
-    g1 = np.empty(offsets[-1], np.float64)
-    g2 = np.empty(offsets[-1], np.float64)
-    fill = offsets[:-1].copy()
-    for z in range(Z):
-        for y in range(Y):
-            for x in range(X):
-                L = masks[z, y, x]
-                if L > 0:
-                    k = L - 1
-                    p = fill[k]
-                    g1[p] = pix1[z, y, x]
-                    g2[p] = pix2[z, y, x]
-                    fill[k] = p + 1
-    return g1, g2
-
-
-@njit(cache=True, nogil=True)
 def group_pairs(masks, pix1, pix2):
-    """:func:`flatten_pairs_grouped` with its block bounds, in one GIL-free call.
-
-    Returns ``(g1, g2, offsets)`` for labels ``1..masks.max()``; a missing label
-    gets an empty block. Float32 pixels are widened to float64 exactly.
-    """
+    """Two channels grouped by object (:func:`group_values`) with their block bounds:
+    ``(g1, g2, offsets)``, in one GIL-free call."""
     offsets = label_offsets(masks)
-    g1, g2 = flatten_pairs_grouped(masks, pix1, pix2, offsets)
-    return g1, g2, offsets
+    return (
+        group_values(masks, pix1, offsets),
+        group_values(masks, pix2, offsets),
+        offsets,
+    )
 
 
 @njit(cache=True, nogil=True)

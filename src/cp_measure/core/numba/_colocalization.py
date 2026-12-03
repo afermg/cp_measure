@@ -22,6 +22,18 @@ from numba import njit
 from cp_measure.primitives._segment_numba import numpy_sum
 
 
+_RADIX_MIN = 256
+_RADIX16_MIN = 1 << 16
+
+
+@njit(cache=True, nogil=True)
+def _has_nan(vals):
+    for v in vals:
+        if np.isnan(v):
+            return True
+    return False
+
+
 @njit(cache=True, nogil=True)
 def _dense_rank(vals):
     """Per-element 0-based dense rank (ties share a rank), plus the max rank.
@@ -34,8 +46,8 @@ def _dense_rank(vals):
     # Radix sorts beat the comparison sort from a few hundred values on Apple and
     # x86 cores alike; 16-bit digits only pay off for large blocks. NaN needs the
     # comparison sort's ordering.
-    if m >= 256 and not np.isnan(vals).any():
-        return _dense_rank_radix(vals, 16 if m > 1 << 16 else 8)
+    if m >= _RADIX_MIN and not _has_nan(vals):
+        return _dense_rank_radix(vals, 16 if m > _RADIX16_MIN else 8)
     ranks = np.empty(m, np.int64)
     order = np.argsort(vals)
     r = 0

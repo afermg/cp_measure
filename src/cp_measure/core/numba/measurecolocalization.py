@@ -71,7 +71,8 @@ from cp_measure.primitives._segment_numba import (
     label_offsets,
     numpy_sum_chunk,
 )
-from cp_measure.primitives.parallel import _usable_cpus, map_images
+from cp_measure.primitives import parallel
+from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, is_batch, memory_key, native
 
 # The reference's warning text for each undefined Costes status.
@@ -105,20 +106,6 @@ def _kernel_pixels(pixels):
     """Contiguous native float32/float64 pixels, without copying them if they are."""
     dtype = pixels.dtype if pixels.dtype in _KERNEL_DTYPES else numpy.float64
     return numpy.ascontiguousarray(pixels, dtype=dtype)
-
-
-def _channel(labels, pixels, offsets, rwc, object_set):
-    """One kernel-dtype channel grouped by object (:func:`group_values`), and its RWC
-    ranks when ``rwc``: per object, or over the object set."""
-    g = group_values(labels, _kernel_pixels(pixels), offsets)
-    if not rwc:
-        return g, None
-    if not object_set:
-        return g, dense_ranks_grouped(g, offsets)
-    ranks, rmax, finite = object_set_ranks(g, offsets.size - 1)
-    if not finite:
-        raise ValueError("object_set ranking requires finite foreground intensities")
-    return g, (ranks, rmax)
 
 
 def _float32_fraction(threshold):
@@ -169,7 +156,8 @@ def _featurize(
     fraction32 = 0.0 if frac32 is None else float(frac32)  # exact for float32
 
     def channel(labels, offsets, p):
-        """``(kernel pixels, grouped, ranks)`` of one channel of a labels array;
+        """``(pixels, grouped, ranks)`` of one channel: grouped by object
+        (:func:`group_values`), with RWC ranks per object or over the object set.
         ``grouped`` is None for dtypes the kernel lacks (the pair uses the
         reference)."""
         q = native(p)  # big-endian channels would otherwise miss the kernel dtypes
@@ -177,9 +165,19 @@ def _featurize(
             q = promote_float_pixels(q, precision)
         if q.dtype not in _KERNEL_DTYPES:
             return q, None, None
-        return (q, *_channel(labels, q, offsets, compute_rwc, object_set))
+        g = group_values(labels, _kernel_pixels(q), offsets)
+        if not compute_rwc:
+            return q, g, None
+        if not object_set:
+            return q, g, dense_ranks_grouped(g, offsets)
+        ranks, rmax, finite = object_set_ranks(g, offsets.size - 1)
+        if not finite:
+            raise ValueError(
+                "object_set ranking requires finite foreground intensities"
+            )
+        return q, g, (ranks, rmax)
 
-    def pair(index, offsets, first, second):
+    def pair(m, offsets, first, second):
         """One pair's staged result from its two prepared channels."""
         (q1, g1, r1), (q2, g2, r2) = first, second
         res = None
@@ -201,13 +199,17 @@ def _featurize(
                 r1,
                 r2,
             )
-        return items[index][0], q1, q2, res
+        return m, q1, q2, res
+
+    def layout(m):
+        labels = _kernel_labels(m)
+        return labels, label_offsets(labels)
 
     def measure(indices):
         """Every pair of one labels array, on one thread (the kernels release the
         GIL): each channel is grouped, and ranked, once for all its pairs."""
-        labels = _kernel_labels(items[indices[0]][0])
-        offsets = label_offsets(labels)
+        m = items[indices[0]][0]
+        labels, offsets = layout(m)
         prepared = {}
         staged = []
         for index in indices:
@@ -215,8 +217,9 @@ def _featurize(
             for p in (p1, p2):
                 if memory_key(p) not in prepared:
                     prepared[memory_key(p)] = channel(labels, offsets, p)
-            first, second = prepared[memory_key(p1)], prepared[memory_key(p2)]
-            staged.append(pair(index, offsets, first, second))
+            staged.append(
+                pair(m, offsets, prepared[memory_key(p1)], prepared[memory_key(p2)])
+            )
         return staged
 
     # Kwargs the single-object reference accepts (e.g. thr/precision); only used by
@@ -256,57 +259,44 @@ def _featurize(
     images = {}
     for index, (m, _, _) in enumerate(items):
         images.setdefault(memory_key(m), []).append(index)
-    if len(images) >= _TASKS_PER_CPU * _usable_cpus():
-        # Many images: one task each, largest first (cost ~ foreground x pairs), so
-        # memory stays per image while its pairs share the grouped channels.
-        groups = sorted(
-            images.values(),
-            key=lambda g: numpy.count_nonzero(items[g[0]][0]) * len(g),
-            reverse=True,
-        )
-        done = map_images(
-            measure, groups, pixels=sum(items[g[0]][0].size * len(g) for g in groups)
-        )
+    pixels = sum(m.size for m, _, _ in items)
+    if len(images) >= _TASKS_PER_CPU * parallel._usable_cpus():
+        # Many images: one task each, so memory stays per image while its pairs
+        # share the grouped channels; the task queue balances the threads.
+        groups = list(images.values())
         staged = [None] * len(items)
-        for indices, results in zip(groups, done):
+        for indices, results in zip(groups, map_images(measure, groups, pixels=pixels)):
             for index, result in zip(indices, results):
                 staged[index] = result
     else:
-        # Few images: too few tasks to keep every core busy. Prepare every
-        # (image, channel) once in parallel, then measure every pair in parallel.
+        # Few images: too few tasks to keep every core busy. Lay out each image,
+        # then prepare each (image, channel), then measure each pair, in parallel.
+        firsts = [items[g[0]][0] for g in images.values()]
+        layouts = dict(zip(images, map_images(layout, firsts, pixels=pixels)))
         keys = {}
         for m, p1, p2 in items:
             for p in (p1, p2):
-                keys.setdefault((memory_key(m), memory_key(p)), (m, p))
-
-        def prepare(key):
-            m, p = keys[key]
-            labels = _kernel_labels(m)
-            offsets = label_offsets(labels)
-            return offsets, channel(labels, offsets, p)
-
-        unique = list(keys)
+                keys.setdefault((memory_key(m), memory_key(p)), p)
         prepared = dict(
             zip(
-                unique,
+                keys,
                 map_images(
-                    prepare, unique, pixels=sum(keys[k][0].size for k in unique)
+                    lambda key: channel(*layouts[key[0]], keys[key]),
+                    list(keys),
+                    pixels=pixels,
                 ),
             )
         )
 
-        def measure_pair(index):
-            m, p1, p2 = items[index]
-            offsets, first = prepared[(memory_key(m), memory_key(p1))]
-            return pair(
-                index, offsets, first, prepared[(memory_key(m), memory_key(p2))][1]
-            )
+        def measure_pair(item):
+            m, p1, p2 = item
+            image = memory_key(m)
+            first = prepared[(image, memory_key(p1))]
+            second = prepared[(image, memory_key(p2))]
+            return pair(m, layouts[image][1], first, second)
 
-        staged = map_images(
-            measure_pair,
-            list(range(len(items))),
-            pixels=sum(m.size for m, _, _ in items),
-        )
+        staged = map_images(measure_pair, items, pixels=pixels)
+        prepared.clear()  # free the grouped channels before the serial finish
     return unwrap([finish(s) for s in staged])
 
 
@@ -531,7 +521,10 @@ def get_correlation_costes(
         precision == "input"
         and scope == "image"
         and fast_costes == M_FASTER
-        and _compiled_errstate()
+        # On validated pixels in [0, 1] the compiled search can only hide an
+        # underflow: a zero covariance (division) is left to the reference, and the
+        # final division runs under the caller's error policy.
+        and numpy.geterr()["under"] == "ignore"
     ):
         return _compat_image_costes(pixels_1, pixels_2, masks, scale_max)
     if precision == "input" or scope == "image":
@@ -641,16 +634,6 @@ def _costes_items(pixels_1, pixels_2, masks, scale_max):
     if scale_max is None:
         reference._costes_scale(items[0][0], items[0][1], scale_max)
     return items
-
-
-def _compiled_errstate():
-    """Whether the compiled compatible Costes reproduces the reference under the
-    caller's NumPy error policy. On validated pixels in [0, 1] nothing overflows,
-    and the only division by zero or invalid operation (a zero covariance) is
-    left to the reference; the final division runs on the calling thread, under
-    the caller's policy. Underflow is the one event the compiled search would hide.
-    """
-    return numpy.geterr()["under"] == "ignore"
 
 
 def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):

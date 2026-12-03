@@ -226,9 +226,23 @@ def _bisection_steps(
                 g1, g2, lo, hi, a, b, scale, mid, grid, totals, defer, round1, round2
             )
         elif thr_fi > top1 or thr_si > top2:
-            if whole[0] < 0:
-                whole = _direct_count_pearson(
-                    g1, g2, lo, hi, totals, thr_fi, thr_si, _SIGN_CUTOFF, defer
+            if whole[0] < 0:  # its moments are the object's totals
+                whole = _r_or_exact(
+                    g1,
+                    g2,
+                    lo,
+                    hi,
+                    thr_fi,
+                    thr_si,
+                    totals,
+                    hi - lo,
+                    totals[0],
+                    totals[1],
+                    totals[2],
+                    totals[3],
+                    totals[4],
+                    _SIGN_CUTOFF,
+                    defer,
                 )
             cnt, r = whole
         else:
