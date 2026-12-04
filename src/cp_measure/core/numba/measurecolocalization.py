@@ -387,7 +387,7 @@ def get_correlation_rwc(
     )
 
 
-def featurize_pairs(
+def _featurize_pairs(
     pixels_1,
     pixels_2,
     masks,
@@ -426,6 +426,8 @@ def featurize_pairs(
 
     def reference_pair(m, p1, p2):
         # Dtypes the kernel cannot handle go to the whole-image references.
+        p1 = promote_float_pixels(native(p1), precision)
+        p2 = promote_float_pixels(native(p2), precision)
         out = {}
         if pearson:
             out["pearson"] = reference.get_correlation_pearson(p1, p2, m)
@@ -467,9 +469,6 @@ def featurize_pairs(
             m, c1, c2 = items[i]
             p1 = promote_float_pixels(native(c1), precision)
             p2 = promote_float_pixels(native(c2), precision)
-            if p1.dtype not in _KERNEL_DTYPES or p2.dtype not in _KERNEL_DTYPES:
-                out.append(reference_pair(m, p1, p2))
-                continue
             (g1, r1), (g2, r2) = (
                 channel(p1, memory_key(c1)),
                 channel(p2, memory_key(c2)),
@@ -481,7 +480,7 @@ def featurize_pairs(
                 n,
                 frac,
                 rwc,
-                True,  # Pearson's means use NumPy's pairwise summation
+                pearson,  # Pearson's means use NumPy's pairwise summation
                 chunk,
                 0.0 if frac32 is None else float(frac32),
                 (
@@ -514,18 +513,28 @@ def featurize_pairs(
             out.append(features)
         return out
 
-    # One task per mask (each mask recurs once per channel pair).
-    groups = {}
+    # One task per mask (each mask recurs once per channel pair). The reference
+    # fallback holds the GIL and reads the caller's NumPy state (errstate, buffer
+    # size), so it runs afterwards on the calling thread, as in ``_featurize``.
+    kernel = [
+        _kernel_dtype(p1.dtype, precision) in _KERNEL_DTYPES
+        and _kernel_dtype(p2.dtype, precision) in _KERNEL_DTYPES
+        for _, p1, p2 in items
+    ]
+    by_mask: dict[tuple, list[int]] = {}
     for i, (m, _, _) in enumerate(items):
-        groups.setdefault(memory_key(m), []).append(i)
-    groups = list(groups.values())
-    results = [None] * len(items)
-    for group, outs in zip(
-        groups,
-        map_images(compute_mask, groups, pixels=sum(m.size for m, _, _ in items)),
-    ):
-        for i, features in zip(group, outs):
+        if kernel[i]:
+            by_mask.setdefault(memory_key(m), []).append(i)
+    groups = list(by_mask.values())
+    results: list = [None] * len(items)
+    pixels = sum(items[i][0].size for group in groups for i in group)
+    outs = map_images(compute_mask, groups, pixels=pixels)
+    for group, out in zip(groups, outs):
+        for i, features in zip(group, out):
             results[i] = features
+    for i, (m, p1, p2) in enumerate(items):
+        if not kernel[i]:
+            results[i] = reference_pair(m, p1, p2)
     return results
 
 
