@@ -450,9 +450,13 @@ SciPy as a dependency nor disables unrelated exceptional-case reference fallback
 
 The fused searches share #167's exact positive-slope entry calculation: a
 pixel joins the sorted background at the first representable threshold that
-satisfies the original strict comparisons. Bisection uses bounded grid buckets
-for objects with at least 32768 pixels when the acquisition scale is small
-enough relative to the object's size, otherwise its one-pass moment scan.
+satisfies the original strict comparisons. For positive slopes, Bisection
+answers its steps from a grid over each object's own entry steps (binned so it
+has at most one row per pixel) for objects with at least 64 pixels and an
+acquisition scale up to 2**20; other objects use its one-pass moment scan. The
+float32-rounded thresholds of the image-wide CellProfiler recipe need
+full-scale tables, so there the grid needs at least 32768 pixels and an
+acquisition scale small enough relative to the object's size.
 Sorting ordinary objects slowed Faster mode relative to the fused scan in
 matched tests, so that #167 dispatch is deliberately not carried over.
 Long linear searches retain

@@ -31,7 +31,11 @@ def test_sorted_and_grid_preserve_fused_boundary_policy(kind, seed, defer):
     assert slope > 0
     table = kernel._sweep_prep(first, second, slope, intercept)
     grid = kernel._grid_background(first, second, 0, size, slope, intercept, 255)
-    for step in np.arange(grid[2] - 3, grid[3] + 4):
+    # The entry steps and just past them, plus steps outside the padded range,
+    # which the exact kernel answers.
+    pad = kernel._GRID_PAD
+    steps = np.r_[grid[2] - 3 : grid[3] + 4, -pad - 2 : -pad + 1, 255 + pad : 258 + pad]
+    for step in steps:
         threshold = step / 255
         other = slope * threshold + intercept
         expected_count, expected = kernel._count_pearson_combt(
@@ -133,6 +137,7 @@ def test_bisection_paths_preserve_scan_state(monkeypatch, scale, size, seed, def
     for path in ("scan", "grid"):
         with monkeypatch.context() as patch:
             patch.setattr(kernel, "_use_grid", lambda *args: path == "grid")
+            patch.setattr(kernel, "_use_local_grid", lambda *args: False)
             if path == "scan":
                 patch.setattr(
                     kernel,
