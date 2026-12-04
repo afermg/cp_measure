@@ -117,37 +117,151 @@ def coloc_per_object(
     channel pairs share it), or from :func:`object_set_ranks` (object-set ranks,
     every object's ``rmax`` the set's) for CellProfiler's RWC.
 
-    The work is :func:`channel_stats` of each channel, then :func:`pair_moments`;
-    the featurizer's fused path computes each channel's stats once for all pairs.
+    The featurizer's fused path computes the same values from :func:`channel_stats`
+    (once per channel) and :func:`pair_moments`; this two-pass form is faster for a
+    single pair.
 
     Threshold-derived features default to ``0.0`` for an object with no pixel
     above the combined threshold (matching the reference's initialised values);
     Pearson is threshold-free and is always computed (``NaN`` when undefined).
     """
-    stats1 = channel_stats(
-        g1, offsets, thr_frac, numpy_means, chunk, frac32, round32[0]
-    )
-    stats2 = channel_stats(
-        g2, offsets, thr_frac, numpy_means, chunk, frac32, round32[1]
-    )
-    if ranks1 is None:
-        ranks1 = _ranks_if(compute_rwc, g1, offsets)
-    if ranks2 is None:
-        ranks2 = _ranks_if(compute_rwc, g2, offsets)
-    return pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2)
+    corr = np.zeros(n)
+    slope = np.zeros(n)
+    m1 = np.zeros(n)
+    m2 = np.zeros(n)
+    overlap = np.zeros(n)
+    k1 = np.zeros(n)
+    k2 = np.zeros(n)
+    rwc1 = np.zeros(n)
+    rwc2 = np.zeros(n)
+    corr_rev = np.zeros(n)
+    slope_rev = np.zeros(n)
 
+    for k in range(n):
+        lo = offsets[k]
+        hi = offsets[k + 1]
+        cnt = hi - lo
+        if cnt == 0:
+            # Current main retains missing label slots as zero for every feature.
+            continue
 
-@njit(cache=True, nogil=True)
-def _ranks_if(compute_rwc, g, offsets):
-    """:func:`dense_ranks_grouped` of ``g``, or empty ranks when RWC is off."""
-    if compute_rwc:
-        return dense_ranks_grouped(g, offsets, np.zeros(g.size, np.int64))
-    return np.zeros(0, np.int64), np.zeros(offsets.size - 1, np.int64)
+        # Pass 1: means + per-channel maxima.
+        s1 = 0.0
+        s2 = 0.0
+        mx1 = -np.inf
+        mx2 = -np.inf
+        for i in range(lo, hi):
+            v1 = g1[i]
+            v2 = g2[i]
+            s1 += v1
+            s2 += v2
+            if np.isnan(v1) or v1 > mx1:
+                mx1 = v1
+            if np.isnan(v2) or v2 > mx2:
+                mx2 = v2
+        if numpy_means:
+            mean1 = numpy_sum(g1[lo:hi], chunk) / cnt
+            mean2 = numpy_sum(g2[lo:hi], chunk) / cnt
+        else:
+            mean1 = s1 / cnt
+            mean2 = s2 / cnt
+
+        # The maxima of float32 values are exact in float32.
+        if round32[0]:
+            tff = np.float64(np.float32(frac32) * np.float32(mx1))
+        else:
+            tff = thr_frac * mx1
+        if round32[1]:
+            tss = np.float64(np.float32(frac32) * np.float32(mx2))
+        else:
+            tss = thr_frac * mx2
+
+        # Per-pixel RWC weights need the object's dense ranks up front.
+        if compute_rwc:
+            if ranks1 is None:
+                r1, r1max = _dense_rank(g1[lo:hi])
+                r2, r2max = _dense_rank(g2[lo:hi])
+            else:
+                r1, r1max = ranks1[0][lo:hi], ranks1[1][k]
+                r2, r2max = ranks2[0][lo:hi], ranks2[1][k]
+            rmax = r1max if r1max > r2max else r2max
+            R = rmax + 1
+
+        # Pass 2: the centred second moments (Pearson r + slope) and the
+        # threshold-gated accumulations are INDEPENDENT given pass 1's means and
+        # maxima, so they share one sweep over the block (each accumulator's
+        # add-order is unchanged -> bit-identical to two separate passes).
+        c11 = 0.0
+        c22 = 0.0
+        c12 = 0.0
+        tot_fi = 0.0
+        tot_si = 0.0
+        sum_fi_c = 0.0
+        sum_si_c = 0.0
+        sum_fi2_c = 0.0
+        sum_si2_c = 0.0
+        sum_fisi_c = 0.0
+        sum_fiw_c = 0.0
+        sum_siw_c = 0.0
+        n_comb = 0
+        for i in range(lo, hi):
+            v1 = g1[i]
+            v2 = g2[i]
+            d1 = v1 - mean1
+            d2 = v2 - mean2
+            c11 += d1 * d1
+            c22 += d2 * d2
+            c12 += d1 * d2
+            above1 = v1 >= tff
+            above2 = v2 >= tss
+            if above1:
+                tot_fi += v1
+            if above2:
+                tot_si += v2
+            if above1 and above2:
+                n_comb += 1
+                sum_fi_c += v1
+                sum_si_c += v2
+                sum_fi2_c += v1 * v1
+                sum_si2_c += v2 * v2
+                sum_fisi_c += v1 * v2
+                if compute_rwc:
+                    j = i - lo
+                    diff = r1[j] - r2[j]
+                    if diff < 0:
+                        diff = -diff
+                    w = (R - diff) / R
+                    sum_fiw_c += v1 * w
+                    sum_siw_c += v2 * w
+        # corrcoef normalizes sequentially and clips finite rounding excursions.
+        value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
+        corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
+        slope[k] = c12 / c11
+        # The channels swapped: the same sums, divided in the swapped order, so
+        # bit-identical to measuring (g2, g1).
+        value = (c12 / np.sqrt(c22)) / np.sqrt(c11)
+        corr_rev[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
+        slope_rev[k] = c12 / c22
+
+        if n_comb > 0:
+            m1[k] = sum_fi_c / tot_fi
+            m2[k] = sum_si_c / tot_si
+            # Match the reference without multiplying the squared sums: that
+            # product can over/underflow despite a representable overlap.
+            overlap[k] = (sum_fisi_c / np.sqrt(sum_fi2_c)) / np.sqrt(sum_si2_c)
+            k1[k] = sum_fisi_c / sum_fi2_c
+            k2[k] = sum_fisi_c / sum_si2_c
+            if compute_rwc:
+                rwc1[k] = sum_fiw_c / tot_fi
+                rwc2[k] = sum_siw_c / tot_si
+
+    return corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2, corr_rev, slope_rev
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
 def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
-    """The per-object terms of :func:`coloc_per_object` that need one channel only:
+    """The featurizer's fused path: the per-object terms of :func:`coloc_per_object`
+    that need one channel only, computed once per channel:
     ``(mean, threshold, centred sum of squares, sum above threshold)``, each
     length ``n``, with :func:`coloc_per_object`'s arithmetic and add order."""
     n = offsets.size - 1
