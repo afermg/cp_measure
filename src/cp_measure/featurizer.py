@@ -824,7 +824,10 @@ def _fused_correlation(
         if not set(params) <= allowed:
             continue
         thr = params.pop("thr", 15)
-        if kwargs.setdefault("thr", thr) != thr:
+        # Same type too: under NumPy 2 a NumPy scalar ``thr`` rounds differently
+        # from an equal Python number (see _float32_fraction).
+        shared = kwargs.setdefault("thr", thr)
+        if type(shared) is not type(thr) or shared != thr:
             continue
         families.add(name)
         kwargs.update(params)
