@@ -272,3 +272,14 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
     assert fused[1] == separate[1]
     assert fused[2] == separate[2]
     np.testing.assert_array_equal(fused[0], separate[0])
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+def test_fused_numba_correlations_reject_invalid_rank_scope(monkeypatch):
+    # The fused call must raise like the public RWC, not fall back to "object".
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
+    image, masks = inputs(False)
+    cfg = config(correlation_rwc_params={"rank_scope": "bogus"})
+    with pytest.raises(ValueError, match="rank_scope"):
+        featurize(image.astype(np.float32), masks, cfg)
