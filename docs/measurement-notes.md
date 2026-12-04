@@ -64,6 +64,10 @@ Both raw functions require contiguous labels. The featurizer and default bulk wr
 
 Larger batches expose more parallel work but retain more intermediate results and worker scratch, especially with many channel pairs. Split large workloads into smaller calls to limit peak memory, passing explicit `image_ids` to preserve provenance. The batch layout alone does not establish a speedup over the current `main` implementation; the original PR's whole-stack timings used an older baseline.
 
+## Featurizer Costes pair mode
+
+Since 0.4.2, `featurize` fits Costes once per unordered channel pair, oriented by channel order (image axis 1), and keeps both coefficients from that fit. The 0.4.1 featurizer also fitted the reverse order, which added extra coefficients. Pass `costes_pair_mode="ordered"` to `make_featurizer_config` to keep them. Other correlation measurements are unchanged.
+
 ## Numba intensity batches
 
 The direct Numba `get_intensity` function accepts matching 2D or 3D images and returns one feature dictionary. Matching `(B, Z, Y, X)` arrays or lists/tuples of equally shaped 2D/3D images return a list of dictionaries. A 3D array is one image, never an implicit batch. Empty or ragged batches and mismatched input ranks/shapes are rejected; masks are not broadcast or repeated.

@@ -1,0 +1,15 @@
+# Sections for GitHub's generated release notes, by PR label.
+changelog:
+  exclude:
+    labels: [duplicate, invalid, wontfix]
+  categories:
+    - title: New features
+      labels: [enhancement]
+    - title: Bug fixes
+      labels: [bug]
+    - title: Performance
+      labels: [numba, numpy, benchmark]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ["*"]
