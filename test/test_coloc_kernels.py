@@ -208,7 +208,7 @@ def test_dense_ranks_match_the_reference_for_every_block_size(nan):
     g[::11] = -0.0
     if nan:
         g[::997] = np.nan
-    ranks, rmax = dense_ranks_grouped(g, offsets)
+    ranks, rmax = dense_ranks_grouped(g, offsets, np.zeros(g.size, np.int32))
     for k in np.flatnonzero(sizes):
         block = slice(offsets[k], offsets[k + 1])
         expected, top = reference(g[block])
