@@ -411,6 +411,8 @@ def featurize_pairs(
     ``"rwc"`` (the enabled ones) to their features, equal to the public functions'.
     """
     validate_precision(precision)
+    if rank_scope not in ("object", "object_set"):
+        raise ValueError("rank_scope must be 'object' or 'object_set'")
     frac = (float(thr) if precision == "float64" else thr) / 100.0
     frac32 = _float32_fraction(thr)
     chunk = numpy_sum_chunk()  # on the calling thread: np.setbufsize is per thread
