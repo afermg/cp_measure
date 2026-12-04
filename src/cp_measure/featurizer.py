@@ -754,7 +754,7 @@ def _collect_correlation_features(
 ) -> list[_CorrelationFeature]:
     """Collect enabled correlation feature functions.
 
-    The third element selects one execution per unordered pair (combinations)
+    The fourth element selects one execution per unordered pair (combinations)
     or both channel orders (permutations). Costes is order-sensitive even when
     configured to run once per pair. Configs without a mode use the new default.
     """
@@ -805,13 +805,13 @@ def _fused_correlation(
     The numba call groups each mask once and runs one kernel pass per unordered
     channel pair for all three families (Pearson's other channel order comes from
     the same sums). Manders and RWC share that pass only with the same threshold, at
-    the default ``precision="input"``; RWC otherwise runs on its own.
+    the default ``precision="input"``; a family that cannot share it runs on its own.
     """
     from cp_measure import _ACCELERATOR
 
     if _ACCELERATOR != "numba":
         return None
-    from cp_measure.core.numba.measurecolocalization import featurize_pairs
+    from cp_measure.core.numba.measurecolocalization import _featurize_pairs
 
     enabled = {name: params for name, _, params, _ in corr_feats}
     families, kwargs = set(), {}
@@ -836,4 +836,4 @@ def _fused_correlation(
     kwargs.update(
         {name: name in families for name in ("pearson", "manders_fold", "rwc")}
     )
-    return featurize_pairs, kwargs, frozenset(families)
+    return _featurize_pairs, kwargs, frozenset(families)

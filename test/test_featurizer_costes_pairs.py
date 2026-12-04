@@ -10,6 +10,7 @@ from cp_measure import bulk, featurizer
 from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.featurizer import featurize, make_featurizer_config
+from cp_measure.primitives import parallel
 
 from conftest import ALL_OFF
 
@@ -254,6 +255,7 @@ def test_empty_fov_and_auto_names(monkeypatch, accelerator):
     [
         {},
         {"correlation_rwc_params": {"thr": 13, "rank_scope": "object_set"}},
+        {"correlation_rwc_params": {"rank_scope": "object_set"}},
         {"correlation_manders_fold_params": {"precision": "float64"}},
         {"correlation_pearson": False},
     ],
@@ -280,6 +282,24 @@ def test_fused_numba_correlations_reject_invalid_rank_scope(monkeypatch):
     monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
     monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
     image, masks = inputs(False)
-    cfg = config(correlation_rwc_params={"rank_scope": "bogus"})
+    cfg = config(
+        correlation_costes=False, correlation_rwc_params={"rank_scope": "bogus"}
+    )
     with pytest.raises(ValueError, match="rank_scope"):
         featurize(image.astype(np.float32), masks, cfg)
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+def test_fused_numba_reference_fallback_keeps_caller_errstate(monkeypatch):
+    # Integer pixels take the NumPy reference, which must run on the calling thread
+    # (the GIL-bound fallback ran serially there before fusing; errstate is per
+    # thread). A constant object makes Pearson divide 0 by 0.
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)  # use worker threads
+    image, masks = inputs(False)
+    image[:, :, 1:6, 1:6] = 9
+    masks[1, 1] = masks[1, 0]  # two images per mask type, one task each
+    cfg = config(correlation_costes=False)
+    with np.errstate(invalid="raise"), pytest.raises(FloatingPointError):
+        featurize(image, masks, cfg)
