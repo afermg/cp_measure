@@ -30,12 +30,14 @@ def _obj(seed, n=200):
 def test_regression_ab_equals_reference_bitwise(seed, n):
     """The kernel's regression line equals the reference's NumPy expression bit for
     bit (#118: the line decides which pixels count), past NumPy's 8192 chunking."""
-    from cp_measure.core.numba._costes import _regression_ab
+    from cp_measure.core.numba._costes import SEARCHED, _object_regression
 
     fi, si = _obj(seed, n=n)
     fi[::7] = 0.0  # some pixels drop out of the nonzero subset
     si[::7] = 0.0
-    a, b = _regression_ab(fi, si, 0, fi.size, numpy_sum_chunk())
+    buf = np.empty((2, fi.size))
+    status, a, b = _object_regression(fi, si, 0, fi.size, numpy_sum_chunk(), buf)
+    assert status == SEARCHED
     # The reference's expression (bisection_costes / linear_costes).
     nz = (fi > 0) | (si > 0)
     fz, sz = fi[nz], si[nz]
