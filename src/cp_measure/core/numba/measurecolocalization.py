@@ -12,7 +12,8 @@ A zero channel yields NaN for overlap and its K coefficient, not a division erro
 The public feature schema, label slots and per-object RWC scope are unchanged.
 Overlap remains a direct API, not an extra default bulk feature. Costes keeps
 NumPy's scale preparation and measures all objects in one compiled pass whose
-sums reproduce NumPy's; no combined featurizer dispatch is introduced here.
+sums reproduce NumPy's. There is no public combined dispatch; only the featurizer
+fuses the families, through the private :func:`_featurize_pairs`.
 """
 
 import inspect
@@ -66,7 +67,9 @@ from cp_measure.core.numba._costes import (
     _bisection_steps,
     _coefficients,
     _moment_totals,
+    canonicalize_grouped,
     costes_compat_image,
+    costes_faster_grouped,
     costes_faster_image,
     costes_linear_image,
 )
@@ -399,6 +402,7 @@ def _featurize_pairs(
     thr: int = 15,
     precision: Precision = "input",
     rank_scope: str = "object",
+    costes: dict | None = None,
 ) -> list[dict[str, dict[str, NDArray[numpy.float64]]]]:
     """Featurizer-only: Pearson, Manders fold and RWC of a batch of channel pairs.
 
@@ -410,6 +414,10 @@ def _featurize_pairs(
     them only when they agree). Returns, per entry, a dict mapping ``"pearson"``,
     ``"pearson_swapped"`` (the pair in the other order), ``"manders_fold"`` and
     ``"rwc"`` (the enabled ones) to their features, equal to the public functions'.
+    ``costes`` (the keyword arguments of :func:`get_correlation_costes`, at its
+    default Faster search, object scope and float64 precision) adds ``"costes"``:
+    each channel is canonicalized once after the other families, and each pair
+    runs the Costes search on the shared grouped pixels.
     """
     validate_precision(precision)
     if rank_scope not in ("object", "object_set"):
@@ -427,9 +435,11 @@ def _featurize_pairs(
 
     def reference_pair(m, p1, p2):
         # Dtypes the kernel cannot handle go to the whole-image references.
+        out = {}
+        if costes is not None:
+            out["costes"] = get_correlation_costes(p1, p2, m, **costes)
         p1 = promote_float_pixels(native(p1), precision)
         p2 = promote_float_pixels(native(p2), precision)
-        out = {}
         if pearson:
             out["pearson"] = reference.get_correlation_pearson(p1, p2, m)
             out["pearson_swapped"] = reference.get_correlation_pearson(p2, p1, m)
@@ -490,8 +500,11 @@ def _featurize_pairs(
                 channel(p1, memory_key(c1)),
                 channel(p2, memory_key(c2)),
             )
-            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2)
             features = {}
+            out.append(features)
+            if not (pearson or manders_fold or rwc):
+                continue
+            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2)
             if pearson:
                 features["pearson"] = {
                     F_CORRELATION_FORMAT: res[0],
@@ -511,7 +524,34 @@ def _featurize_pairs(
                     f"{F_RWC_FORMAT}_1": res[7],
                     f"{F_RWC_FORMAT}_2": res[8],
                 }
-            out.append(features)
+        if costes is not None:
+            # Costes snaps encoded levels (canonicalization), so it runs after the
+            # other families: in place when the pairs share one scale, else on copies.
+            in_place = len({scales[i] for i in group}) == 1
+            canonical = {}
+            for i, features in zip(group, out):
+                _, c1, c2 = items[i]
+                pair = []
+                for c in (c1, c2):
+                    key = (memory_key(c), scales[i])
+                    if key not in canonical:
+                        g = grouped[key[0]][0]
+                        canonical[key] = g if in_place else g.copy()
+                        canonicalize_grouped(canonical[key], scales[i])
+                    pair.append(canonical[key])
+                c_1, c_2, status, states, g1, g2 = costes_faster_grouped(
+                    *pair, offsets, float(scales[i]), scipy_ties, chunk
+                )
+                features["costes"] = (
+                    g1,
+                    g2,
+                    offsets,
+                    c_1,
+                    c_2,
+                    status,
+                    states,
+                    scales[i],
+                )
         return out
 
     # One task per mask (each mask recurs once per channel pair). The reference
@@ -520,8 +560,22 @@ def _featurize_pairs(
     kernel = [
         _kernel_dtype(p1.dtype, precision) in _KERNEL_DTYPES
         and _kernel_dtype(p2.dtype, precision) in _KERNEL_DTYPES
+        # Costes divides other dtypes by the scale first: its own call does that.
+        and (
+            costes is None
+            or (p1.dtype in _KERNEL_DTYPES and p2.dtype in _KERNEL_DTYPES)
+        )
         for _, p1, p2 in items
     ]
+    scales = {}
+    if costes is not None:
+        scipy_ties = costes.get("scipy_ties", False)
+        # Checked on the calling thread, before any work, as the Costes call does.
+        scales = {
+            i: reference._costes_scale(p1, p2, costes.get("scale_max"))
+            for i, (_, p1, p2) in enumerate(items)
+            if kernel[i]
+        }
     by_mask: dict[tuple, list[int]] = {}
     for i, (m, _, _) in enumerate(items):
         if kernel[i]:
@@ -533,9 +587,12 @@ def _featurize_pairs(
     for group, out in zip(groups, outs):
         for i, features in zip(group, out):
             results[i] = features
+    # Replays, errors and warnings in item order, as separate calls emit them.
     for i, (m, p1, p2) in enumerate(items):
         if not kernel[i]:
             results[i] = reference_pair(m, p1, p2)
+        elif costes is not None:
+            results[i]["costes"] = _finish_costes(results[i]["costes"], M_FASTER, chunk)
     return results
 
 
@@ -728,52 +785,17 @@ def get_correlation_costes(
             )
         return g1, g2, offsets, c1, c2, status, states, scale
 
-    def finish(staged):
-        g1, g2, offsets, c1, c2, status, states, scale = staged
-        # Replays, errors and warnings on the calling thread, in image and object
-        # order, as the reference emits them. Only flagged objects need Python.
-        flagged = numpy.flatnonzero(status)
-        codes = status[flagged]
-        undefined = []  # (first object, reason, number of objects)
-        replays = (codes == RESUME) | (codes == REPLAY)
-        for k, code in zip(flagged[replays].tolist(), codes[replays].tolist()):
-            lo, hi = offsets[k], offsets[k + 1]
-            if code == RESUME:
-                c1[k], c2[k], reason = _resume_bisection(
-                    g1, g2, lo, hi, scale, states[k], chunk
-                )
-            else:
-                c1[k], c2[k], reason = reference._costes_pair(
-                    g1[lo:hi], g2[lo:hi], scale, fast_costes
-                )
-            if reason is not None:
-                undefined.append((k, reason, 1))
-        # The kernel stops at the first out-of-range object, so it is the last one.
-        if codes.size and codes[-1] == OUT_OF_RANGE:
-            raise ValueError(
-                "Costes expects normalized pixels in [0, 1]; check scale_max"
-            )
-        found, first, count = numpy.unique(
-            codes[~replays], return_index=True, return_counts=True
-        )
-        others = flagged[~replays]
-        for code, i, n in zip(found.tolist(), first.tolist(), count.tolist()):
-            undefined.append((others[i], _UNDEFINED_REASONS[code], n))
-        counts = {}  # in the order the reasons first occur, as the reference
-        for _, reason, n in sorted(undefined, key=lambda entry: entry[0]):
-            counts[reason] = counts.get(reason, 0) + n
-        reference._warn_undefined_costes(counts)
-        return {f"{F_COSTES_FORMAT}_1": c1, f"{F_COSTES_FORMAT}_2": c2}
-
     # Single arrays keep their original rank, including singleton Z.
     if not is_batch(masks):
-        return finish(compute(((pixels_1, pixels_2, masks), _NO_OFFSETS)))
+        return _finish_costes(
+            compute(((pixels_1, pixels_2, masks), _NO_OFFSETS)), fast_costes, chunk
+        )
     items = _costes_items(pixels_1, pixels_2, masks, scale_max)
     offsets = _mask_offsets([m for _, _, m in items])
     staged = map_images(
         compute, list(zip(items, offsets)), pixels=sum(m.size for _, _, m in items)
     )
-    return [finish(s) for s in staged]
+    return [_finish_costes(s, fast_costes, chunk) for s in staged]
 
 
 # Tells the kernels to compute a mask's object offsets themselves.
@@ -808,6 +830,43 @@ def _mask_offsets(masks):
         )
     )
     return [found[memory_key(m)] for m in masks]
+
+
+def _finish_costes(staged, fast_costes, chunk):
+    """One image's Costes result from its kernel output: replays, errors and
+    warnings on the calling thread, in object order, as the reference emits them."""
+    g1, g2, offsets, c1, c2, status, states, scale = staged
+    # Only flagged objects need Python.
+    flagged = numpy.flatnonzero(status)
+    codes = status[flagged]
+    undefined = []  # (first object, reason, number of objects)
+    replays = (codes == RESUME) | (codes == REPLAY)
+    for k, code in zip(flagged[replays].tolist(), codes[replays].tolist()):
+        lo, hi = offsets[k], offsets[k + 1]
+        if code == RESUME:
+            c1[k], c2[k], reason = _resume_bisection(
+                g1, g2, lo, hi, scale, states[k], chunk
+            )
+        else:
+            c1[k], c2[k], reason = reference._costes_pair(
+                g1[lo:hi], g2[lo:hi], scale, fast_costes
+            )
+        if reason is not None:
+            undefined.append((k, reason, 1))
+    # The kernel stops at the first out-of-range object, so it is the last one.
+    if codes.size and codes[-1] == OUT_OF_RANGE:
+        raise ValueError("Costes expects normalized pixels in [0, 1]; check scale_max")
+    found, first, count = numpy.unique(
+        codes[~replays], return_index=True, return_counts=True
+    )
+    others = flagged[~replays]
+    for code, i, n in zip(found.tolist(), first.tolist(), count.tolist()):
+        undefined.append((others[i], _UNDEFINED_REASONS[code], n))
+    counts = {}  # in the order the reasons first occur, as the reference
+    for _, reason, n in sorted(undefined, key=lambda entry: entry[0]):
+        counts[reason] = counts.get(reason, 0) + n
+    reference._warn_undefined_costes(counts)
+    return {f"{F_COSTES_FORMAT}_1": c1, f"{F_COSTES_FORMAT}_2": c2}
 
 
 def _costes_items(pixels_1, pixels_2, masks, scale_max):

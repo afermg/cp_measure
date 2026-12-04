@@ -258,16 +258,21 @@ def test_empty_fov_and_auto_names(monkeypatch, accelerator):
         {"correlation_rwc_params": {"rank_scope": "object_set"}},
         {"correlation_manders_fold_params": {"precision": "float64"}},
         {"correlation_pearson": False},
+        {"correlation_costes": False},
+        {"costes_pair_mode": "ordered"},
+        {"correlation_costes_params": {"scale_max": 255, "scipy_ties": True}},
     ],
 )
 def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, options):
-    # Pearson, Manders and RWC share one numba pass per pair; families whose
+    # Pearson, Manders, RWC and Costes share one numba call per mask; families whose
     # parameters differ run on their own. Either way the output is bit-identical.
     monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
     monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
     image, masks = inputs(False)
-    image = image.astype(dtype)
-    cfg = config(correlation_costes=False, **options)
+    if dtype is not np.uint8:
+        image = (image / 255).astype(dtype)  # Costes needs pixels in [0, 1]
+    options = {"correlation_costes_params": {"scale_max": 255}, **options}
+    cfg = config(**options)
     fused = featurize(image, masks, cfg)
     monkeypatch.setattr(featurizer, "_fused_correlation", lambda *_: None)
     separate = featurize(image, masks, cfg)
