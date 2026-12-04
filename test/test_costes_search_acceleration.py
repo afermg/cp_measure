@@ -30,18 +30,15 @@ def test_sorted_and_grid_preserve_fused_boundary_policy(kind, seed, defer):
     slope, intercept = kernel._regression_ab(first, second, 0, size, numpy_sum_chunk())
     assert slope > 0
     table = kernel._sweep_prep(first, second, slope, intercept)
-    totals = table[0]
-    grid = kernel._grid_background(
-        first, second, 0, size, slope, intercept, 255, totals
-    )
-    for step in np.arange(grid[3] - 3, grid[4] + 4):
+    grid = kernel._grid_background(first, second, 0, size, slope, intercept, 255)
+    for step in np.arange(grid[2] - 3, grid[3] + 4):
         threshold = step / 255
         other = slope * threshold + intercept
         expected_count, expected = kernel._count_pearson_combt(
             first, second, 0, size, threshold, other, kernel._SIGN_CUTOFF, defer
         )
         count, actual = kernel._grid_count_pearson(
-            first, second, 0, size, slope, intercept, 255, step, grid, totals, defer
+            first, second, 0, size, slope, intercept, 255, step, grid, defer
         )
         assert count == expected_count
         if count <= 2:

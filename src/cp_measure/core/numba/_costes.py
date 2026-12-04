@@ -17,7 +17,8 @@ import numpy as np
 from numba import njit
 
 from cp_measure.primitives._segment_numba import (
-    group_pairs,
+    flatten_pairs_grouped,
+    group_offsets,
     numpy_mean_var,
     numpy_sum,
     numpy_var,
@@ -206,10 +207,12 @@ def _bisection_steps(
     lastmid, valid, iterations = state[_LASTMID], state[_VALID], state[_ITERATIONS]
     a, b = state[_A], state[_B]
     grid = None
-    if _use_grid(a, hi - lo, scale):
-        grid = _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1, round2)
-    elif _use_local_grid(a, hi - lo, scale, round1, round2):
-        grid = _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1, round2)
+    if _use_grid(a, hi - lo, scale) or _use_local_grid(
+        a, hi - lo, scale, round1, round2
+    ):
+        grid = _grid_background(g1, g2, lo, hi, a, b, scale, round1, round2)
+    elif totals.size == 0:  # the caller left the object's totals to the search
+        totals = _moment_totals(g1, g2, lo, hi)
     # Above a channel's maximum every pixel is background: the same subset, so the
     # same (count, r), at each such step (most early steps of the direct search).
     top1 = top2 = np.inf
@@ -225,7 +228,7 @@ def _bisection_steps(
         thr_fi, thr_si = _thresholds_at(mid, a, b, scale, round1, round2)
         if grid is not None:
             cnt, r = _grid_count_pearson(
-                g1, g2, lo, hi, a, b, scale, mid, grid, totals, defer, round1, round2
+                g1, g2, lo, hi, a, b, scale, mid, grid, defer, round1, round2
             )
         elif thr_fi > top1 or thr_si > top2:
             if whole[0] < 0:  # its moments are the object's totals
@@ -632,23 +635,27 @@ def _canonicalize(g, scale):
 
 @njit(cache=True)
 def _validity(g1, g2, lo, hi):
-    """The reference's ``_invalid_costes_reason`` checks, in its order, as a status."""
+    """The reference's ``_invalid_costes_reason`` checks, in its order, as a status,
+    in one pass: a non-finite pixel anywhere wins over an out-of-range one."""
     if hi - lo < 3:
         return FEW_OR_NONFINITE
-    for i in range(lo, hi):
-        if not (np.isfinite(g1[i]) and np.isfinite(g2[i])):
-            return FEW_OR_NONFINITE
-    for i in range(lo, hi):
-        if g1[i] < 0 or g2[i] < 0 or g1[i] > 1 or g2[i] > 1:
-            return OUT_OF_RANGE
+    out_of_range = False
     m = 0
     min1 = min2 = np.inf
     max1 = max2 = -np.inf
     for i in range(lo, hi):
-        if g1[i] > 0 or g2[i] > 0:
+        x = g1[i]
+        y = g2[i]
+        if not (np.isfinite(x) and np.isfinite(y)):
+            return FEW_OR_NONFINITE
+        if x < 0 or y < 0 or x > 1 or y > 1:
+            out_of_range = True
+        if x > 0 or y > 0:
             m += 1
-            min1, max1 = min(min1, g1[i]), max(max1, g1[i])
-            min2, max2 = min(min2, g2[i]), max(max2, g2[i])
+            min1, max1 = min(min1, x), max(max1, x)
+            min2, max2 = min(min2, y), max(max2, y)
+    if out_of_range:
+        return OUT_OF_RANGE
     if m < 3:
         return FEW_NONZERO
     if min1 == max1 or min2 == max2:
@@ -746,8 +753,7 @@ def costes_faster(g1, g2, offsets, scale, defer, chunk):
         st, a, b = _object_regression(g1, g2, lo, hi, chunk)
         if st == SEARCHED:
             state = _bisection_state(a, b, scale)
-            totals = _moment_totals(g1, g2, lo, hi)
-            code = _bisection_steps(g1, g2, lo, hi, scale, state, totals, defer)
+            code = _bisection_steps(g1, g2, lo, hi, scale, state, _NO_TOTALS, defer)
             if code == STEPS_AMBIGUOUS:
                 st = RESUME
                 states[k] = state
@@ -794,23 +800,33 @@ def _for_replay(g1, g2, status):
     return np.empty(0), np.empty(0)
 
 
+@njit(cache=True)
+def _grouped(masks, pix1, pix2, offsets):
+    """Both channels grouped by object; ``offsets`` empty computes the mask's."""
+    if offsets.size == 0:
+        offsets = group_offsets(masks)
+    g1, g2 = flatten_pairs_grouped(masks, pix1, pix2, offsets)
+    return g1, g2, offsets
+
+
 @njit(cache=True, nogil=True, error_model="numpy")
-def costes_faster_image(masks, pix1, pix2, scale, defer, chunk):
+def costes_faster_image(masks, pix1, pix2, offsets, scale, defer, chunk):
     """:func:`costes_faster` of one ``(Z, Y, X)`` image triple, grouped by
-    ``group_pairs``. Returns ``(c1, c2, status, states, g1, g2, offsets)``, with
-    ``g1``/``g2`` empty unless an object needs the reference (see
+    ``flatten_pairs_grouped`` with the mask's ``offsets`` (:func:`group_offsets`;
+    empty to compute them here). Returns ``(c1, c2, status, states, g1, g2,
+    offsets)``, with ``g1``/``g2`` empty unless an object needs the reference (see
     :func:`_for_replay`)."""
-    g1, g2, offsets = group_pairs(masks, pix1, pix2)
+    g1, g2, offsets = _grouped(masks, pix1, pix2, offsets)
     c1, c2, status, states = costes_faster(g1, g2, offsets, scale, defer, chunk)
     g1, g2 = _for_replay(g1, g2, status)
     return c1, c2, status, states, g1, g2, offsets
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def costes_linear_image(masks, pix1, pix2, scale, accurate, defer, chunk):
+def costes_linear_image(masks, pix1, pix2, offsets, scale, accurate, defer, chunk):
     """:func:`costes_faster_image` for the Fast and Accurate modes; returns
     ``(c1, c2, status, g1, g2, offsets)``."""
-    g1, g2, offsets = group_pairs(masks, pix1, pix2)
+    g1, g2, offsets = _grouped(masks, pix1, pix2, offsets)
     c1, c2, status = costes_linear(g1, g2, offsets, scale, accurate, defer, chunk)
     g1, g2 = _for_replay(g1, g2, status)
     return c1, c2, status, g1, g2, offsets
@@ -823,6 +839,8 @@ _GRID_MAX_SCALE = 1 << 20
 _GRID_STEPS_PER_PIXEL = 2
 _GRID_MIN_PIXELS = 1 << 15
 _LOCAL_GRID_MIN_PIXELS = 64
+# Lets _bisection_steps compute an object's totals only when it needs them.
+_NO_TOTALS = np.zeros(0)
 _MAGNITUDE = np.int64(0x7FFFFFFFFFFFFFFF)
 _SIGN = np.int64(-0x8000000000000000)
 
@@ -976,16 +994,16 @@ def _rounded_grid_entry(x, y, a, b, scale, k_lo, t1, t2):
 
 
 @njit(cache=True, error_model="numpy")
-def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=False):
+def _grid_background(g1, g2, lo, hi, a, b, scale, round1=False, round2=False):
     """Cumulative per-grid-step background statistics.
 
-    Returns ``(acc, mx, my, first, last, bins)``. Row ``j`` of ``acc`` holds the count
-    and sums of dx, dy, dx², dy², dx·dy (shifted by object means ``mx``/``my``) of
-    the pixels in bins ``0..j``; ``bins`` holds the pixels grouped by bin.
+    Returns ``(acc, totals, first, last, bins)``. Row ``j`` of ``acc`` holds the
+    count and sums of dx, dy, dx², dy², dx·dy (shifted by the object means) of the
+    pixels in bins ``0..j``; ``totals`` is :func:`_moment_totals` of the object, and
+    ``bins`` holds the pixels grouped by bin.
     """
     k_lo = 1.0 - _GRID_PAD
     k_hi = float(scale) + _GRID_PAD
-    mx, my = totals[7], totals[8]
     # Two passes: fusing the lookup into the scatter stalls on neighbouring pixels
     # that land in the same row.
     rows = np.empty(hi - lo, np.int32)
@@ -998,6 +1016,10 @@ def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=F
         for i in range(lo, hi):
             k = _grid_entry(g1[i], g2[i], a, b, scale, k_lo, k_hi)
             rows[i - lo] = int(k - k_lo)
+    # The object's centres, then its totals (_moment_totals' layout) from the bin
+    # pass below, which already visits every pixel's centred moments.
+    mx = g1[lo:hi].mean()
+    my = g2[lo:hi].mean()
     # Steps run from the first entry to the last (k_hi + 1: never background in
     # range); steps outside them are answered by the first or last bin. Bins of
     # `width` steps keep the table near one row per pixel; the pixels are grouped by
@@ -1026,7 +1048,7 @@ def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=F
         steps[fill[j]] = rows[i]
         fill[j] += 1
     acc = np.empty((nb, 6), dtype=np.float64)
-    su = sv = suu = svv = suv = 0.0
+    su = sv = suu = svv = suv = au = av = 0.0
     for j in range(nb):
         for i in range(starts[j], starts[j + 1]):
             dx = xs[i] - mx
@@ -1036,6 +1058,8 @@ def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=F
             suu += dx * dx
             svv += dy * dy
             suv += dx * dy
+            au += abs(dx)
+            av += abs(dy)
         acc[j, 0] = starts[j + 1]
         acc[j, 1] = su
         acc[j, 2] = sv
@@ -1043,7 +1067,8 @@ def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=F
         acc[j, 4] = svv
         acc[j, 5] = suv
     bins = (xs, ys, steps, starts, width)
-    return acc, mx, my, k_lo + first, k_lo + last, bins
+    totals = np.array([su, sv, suu, svv, suv, au, av, mx, my])
+    return acc, totals, k_lo + first, k_lo + last, bins
 
 
 @njit(cache=True)
@@ -1078,10 +1103,11 @@ def _use_grid(a, n, scale):
 
 @njit(cache=True, error_model="numpy")
 def _grid_count_pearson(
-    g1, g2, lo, hi, a, b, scale, mid, table, totals, defer, round1=False, round2=False
+    g1, g2, lo, hi, a, b, scale, mid, table, defer, round1=False, round2=False
 ):
     """Use exact grid membership and the fused search rounding policy."""
-    acc, mx, my, first, last, bins = table
+    acc, totals, first, last, bins = table
+    mx, my = totals[7], totals[8]
     xs, ys, steps, starts, width = bins
     thr_fi, thr_si = _thresholds_at(mid, a, b, scale, round1, round2)
     if mid < 1.0 - _GRID_PAD or mid > float(scale) + _GRID_PAD:

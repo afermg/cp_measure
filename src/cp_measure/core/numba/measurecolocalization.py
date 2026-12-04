@@ -66,7 +66,7 @@ from cp_measure.core.numba._costes import (
     costes_faster_image,
     costes_linear_image,
 )
-from cp_measure.primitives._segment_numba import numpy_sum_chunk
+from cp_measure.primitives._segment_numba import group_offsets, numpy_sum_chunk
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, is_batch, memory_key, native
 
@@ -538,7 +538,7 @@ def get_correlation_costes(
     def compute(item):
         # Per-image preparation and kernel work (the kernel releases the GIL):
         # map_images runs batches on threads, with no whole-batch float64 copy.
-        p1, p2, mask = item
+        (p1, p2, mask), offsets = item
         first, second = numpy.asarray(p1), numpy.asarray(p2)
         scale = reference._costes_scale(first, second, scale_max)
         # The kernel widens float32/float64 pixels itself; others convert here.
@@ -560,12 +560,12 @@ def get_correlation_costes(
         states = None
         if fast_costes == M_FASTER:
             c1, c2, status, states, g1, g2, offsets = costes_faster_image(
-                *zyx, float(scale), scipy_ties, chunk
+                *zyx, offsets, float(scale), scipy_ties, chunk
             )
         else:
             accurate = fast_costes == M_ACCURATE
             c1, c2, status, g1, g2, offsets = costes_linear_image(
-                *zyx, float(scale), accurate, scipy_ties, chunk
+                *zyx, offsets, float(scale), accurate, scipy_ties, chunk
             )
         return g1, g2, offsets, c1, c2, status, states, scale
 
@@ -608,10 +608,47 @@ def get_correlation_costes(
 
     # Single arrays keep their original rank, including singleton Z.
     if not is_batch(masks):
-        return finish(compute((pixels_1, pixels_2, masks)))
+        return finish(compute(((pixels_1, pixels_2, masks), _NO_OFFSETS)))
     items = _costes_items(pixels_1, pixels_2, masks, scale_max)
-    staged = map_images(compute, items, pixels=sum(m.size for _, _, m in items))
+    offsets = _mask_offsets([m for _, _, m in items])
+    staged = map_images(
+        compute, list(zip(items, offsets)), pixels=sum(m.size for _, _, m in items)
+    )
     return [finish(s) for s in staged]
+
+
+# Tells the kernels to compute a mask's object offsets themselves.
+_NO_OFFSETS = numpy.empty(0, numpy.int64)
+
+
+def _mask_offsets(masks):
+    """Object offsets (:func:`group_offsets`) of each mask in a batch, computed once
+    per mask: the featurizer passes the same mask view for every channel pair, and
+    the label pass is a large share of grouping a pair. Masks the kernels reject get
+    ``_NO_OFFSETS``, so the per-image checks raise for them as before."""
+    distinct = {}
+    for m in masks:
+        distinct.setdefault(memory_key(m), m)
+
+    def offsets(mask):
+        labels = numpy.asarray(mask)
+        if labels.dtype.kind not in "iu" or labels.ndim not in (2, 3):
+            return _NO_OFFSETS
+        return group_offsets(
+            _kernel_labels(labels if labels.ndim == 3 else labels[None])
+        )
+
+    found = dict(
+        zip(
+            distinct,
+            map_images(
+                offsets,
+                list(distinct.values()),
+                pixels=sum(m.size for m in distinct.values()),
+            ),
+        )
+    )
+    return [found[memory_key(m)] for m in masks]
 
 
 def _costes_items(pixels_1, pixels_2, masks, scale_max):
