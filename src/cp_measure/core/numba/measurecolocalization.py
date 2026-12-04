@@ -121,7 +121,7 @@ def _run(
 ):
     """Group one ``(Z, Y, X)`` image triple and run the fused kernel, in one call.
 
-    Returns the nine per-object arrays from ``coloc_per_object`` (empty when the
+    Returns the eleven per-object arrays from ``coloc_per_object`` (empty when the
     image holds no objects).
     ``frac32`` is the float32 threshold fraction (:func:`_float32_fraction`), or
     ``None`` when NumPy keeps float32 thresholds in float64.
