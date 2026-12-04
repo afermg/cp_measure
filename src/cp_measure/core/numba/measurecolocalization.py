@@ -458,7 +458,7 @@ def _resume_bisection(g1, g2, lo, hi, scale, state, chunk):
         hi,
         thr1,
         thr2,
-        numpy.empty((2, hi - lo)),
+        numpy.empty((4, hi - lo)),
         chunk,
     )
     if status != SEARCHED:
