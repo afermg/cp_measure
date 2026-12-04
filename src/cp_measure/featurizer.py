@@ -724,13 +724,16 @@ def _collect_correlation_features(
 def _fused_correlation(
     config: dict, corr_feats: list[_CorrelationFeature]
 ) -> _FusedCorrelation | None:
-    """Pearson, Manders fold and RWC in one numba call per mask type, when it gives
-    the same results as their separate calls, else ``None``.
+    """Pearson, Manders fold, RWC and Costes in one numba call per mask type, when it
+    gives the same results as their separate calls, else ``None``.
 
     The numba call groups each mask once and runs one kernel pass per unordered
-    channel pair for all three families (Pearson's other channel order comes from
-    the same sums). Manders and RWC share that pass only with the same threshold, at
-    the default ``precision="input"``; a family that cannot share it runs on its own.
+    channel pair for Pearson, Manders and RWC (Pearson's other channel order comes
+    from the same sums), then Costes on the same grouped pixels. Manders and RWC
+    share that pass only with the same threshold, at the default
+    ``precision="input"``; Costes only once per unordered pair, at its default
+    Faster search, object scope and float64 precision. A family that cannot share
+    the call runs on its own.
     """
     from cp_measure import _ACCELERATOR
 
@@ -756,6 +759,19 @@ def _fused_correlation(
             continue
         families.add(name)
         kwargs.update(params)
+    costes = enabled.get("costes")
+    once = {name: flag for name, _, _, flag in corr_feats}
+    if (
+        costes is not None
+        and once["costes"]
+        and set(costes)
+        <= {"fast_costes", "thr", "scale_max", "scipy_ties", "precision", "scope"}
+        and costes.get("fast_costes", "Faster") == "Faster"
+        and costes.get("precision", "float64") == "float64"
+        and costes.get("scope", "object") == "object"
+    ):
+        families.add("costes")
+        kwargs["costes"] = dict(costes)
     if not families:
         return None
     kwargs.update(
