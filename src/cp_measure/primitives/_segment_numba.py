@@ -299,6 +299,20 @@ def group_offsets(masks):
 
 
 @njit(cache=True, nogil=True)
+def gather_grouped(masks, pixels, offsets):
+    """One channel's foreground pixels in :func:`flatten_pairs_grouped`'s layout,
+    widened to float64 exactly."""
+    g = np.empty(offsets[-1], np.float64)
+    fill = offsets[:-1].copy()
+    flat = pixels.ravel()
+    for i, L in enumerate(masks.ravel()):
+        if L > 0:
+            g[fill[L - 1]] = flat[i]
+            fill[L - 1] += 1
+    return g
+
+
+@njit(cache=True, nogil=True)
 def group_pairs(masks, pix1, pix2):
     """:func:`flatten_pairs_grouped` with its block bounds, in one GIL-free call.
 

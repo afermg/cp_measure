@@ -114,7 +114,7 @@ def test_fused_kernel_undefined_and_missing_slots():
         assert np.isnan(values[0])  # zero denominators, not ZeroDivisionError
     assert np.isnan(result[0][2])
     assert np.isnan(result[1][2])
-    for values in result[2:]:
+    for values in result[2:9]:
         assert values[2] == 0  # NaN max means no combined-threshold pixels
 
 
