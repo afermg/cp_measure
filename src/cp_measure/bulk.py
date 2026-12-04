@@ -6,6 +6,7 @@ match the original names. This may change in the future.
 from functools import partial
 from typing import Callable
 
+from cp_measure._centrosome import require_centrosome
 from cp_measure._sanitize import sanitize as _sanitize
 from cp_measure.core import (
     measurecolocalization,
@@ -188,6 +189,7 @@ def get_correlation_measurements(sanitize: bool = True) -> dict[str, Callable]:
 
 
 def get_multimask_measurements() -> dict[str, Callable]:
+    require_centrosome("", "Multimask measurements")
     from cp_measure.multimask.measureobjectneighbors import measureobjectneighbors
     from cp_measure.multimask.measureobjectoverlap import measureobjectoverlap
 

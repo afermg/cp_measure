@@ -3,8 +3,9 @@ Utilities reused in multiple measurements.
 """
 
 import numpy
-from centrosome import zernike
 from numpy.typing import NDArray
+
+from cp_measure._centrosome import require_centrosome
 
 
 def _ensure_np_array(value):
@@ -64,7 +65,7 @@ _UNIT_DISK_EDGE = 1.0 + 1e-9
 
 def _zernike_coords(
     masks: NDArray[numpy.integer],
-    enclosing_circle=zernike.minimum_enclosing_circle,
+    enclosing_circle=None,
 ) -> tuple[
     NDArray[numpy.integer],
     NDArray[numpy.bool_],
@@ -85,6 +86,10 @@ def _zernike_coords(
     # plain arange. masks.max() raises on a size-0 array, so guard it.
     n = 0 if masks.size == 0 else int(masks.max())
     lut = numpy.arange(-1, n)  # lut[0] = -1 (background); lut[label] = label - 1
+    if enclosing_circle is None:
+        enclosing_circle = require_centrosome(
+            "zernike", "Zernike coordinates"
+        ).minimum_enclosing_circle
     centers, radii = enclosing_circle(masks, numpy.arange(1, n + 1))
     radii = numpy.asarray(radii, dtype=float)
     if n == 0:  # before the lut gather, which needs integer labels
@@ -149,6 +154,7 @@ def _zernike_scores(
         return real_sums, imag_sums, radii, numpy.zeros(0)
     counts = numpy.bincount(seg, minlength=n).astype(float)
 
+    zernike = require_centrosome("zernike", "Zernike scores")
     coeffs = zernike.construct_zernike_lookuptable(zernike_indexes)
     unit_disk_edge = 1.0 if legacy_boundary else _UNIT_DISK_EDGE
     r_square = xm * xm + ym * ym
