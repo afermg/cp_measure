@@ -141,11 +141,13 @@ def coloc_per_object(
         s2 = 0.0
         mx1 = -np.inf
         mx2 = -np.inf
+        varies1 = False
         for i in range(lo, hi):
             v1 = g1[i]
             v2 = g2[i]
             s1 += v1
             s2 += v2
+            varies1 = varies1 or v1 != g1[lo]
             if np.isnan(v1) or v1 > mx1:
                 mx1 = v1
             if np.isnan(v2) or v2 > mx2:
@@ -224,10 +226,14 @@ def coloc_per_object(
                     w = (R - diff) / R
                     sum_fiw_c += v1 * w
                     sum_siw_c += v2 * w
-        # corrcoef normalizes sequentially and clips finite rounding excursions.
-        value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
-        corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
-        slope[k] = c12 / c11
+        if not varies1 or c11 == 0:
+            corr[k] = np.nan
+            slope[k] = np.nan
+        else:
+            # corrcoef normalizes sequentially and clips finite rounding excursions.
+            value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
+            corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
+            slope[k] = c12 / c11
 
         if n_comb > 0:
             m1[k] = sum_fi_c / tot_fi
