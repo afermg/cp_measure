@@ -44,10 +44,11 @@ from cp_measure.core.measurecolocalization import (
 from cp_measure.core.numba._colocalization import (
     channel_ranks,
     coloc_image,
-    coloc_per_object,
+    channel_stats,
     dense_ranks_grouped,
     object_set_ranks,
     object_set_ranks_grouped,
+    pair_moments,
 )
 from cp_measure.core.numba._costes import (
     CONSTANT_CHANNEL,
@@ -446,12 +447,26 @@ def _featurize_pairs(
         labels = _kernel_labels(items[group[0]][0])
         offsets = group_offsets(labels)
         n = offsets.size - 1
-        grouped = {}  # caller channel -> (gathered values, ranks or None)
+        # Per-object ranks are below each object's pixel count: int32 halves them.
+        rank_dtype = (
+            numpy.int32 if numpy.diff(offsets).max(initial=0) < 2**31 else numpy.int64
+        )
+        no_ranks = numpy.zeros(0, rank_dtype), numpy.zeros(n, numpy.int64)
+        grouped = {}  # caller channel -> (gathered values, stats, ranks)
 
         def channel(p, key):
             if key not in grouped:
                 g = gather_grouped(labels, _kernel_pixels(p), offsets)
-                ranks = None
+                stats = channel_stats(
+                    g,
+                    offsets,
+                    frac,
+                    pearson,  # Pearson's means use NumPy's pairwise summation
+                    chunk,
+                    0.0 if frac32 is None else float(frac32),
+                    frac32 is not None and p.dtype == numpy.float32,
+                )
+                ranks = no_ranks
                 if rwc and object_set:
                     *ranks, finite = object_set_ranks_grouped(g, n)
                     if not finite:
@@ -460,8 +475,10 @@ def _featurize_pairs(
                         )
                     ranks = tuple(ranks)
                 elif rwc:
-                    ranks = dense_ranks_grouped(g, offsets)
-                grouped[key] = g, ranks
+                    ranks = dense_ranks_grouped(
+                        g, offsets, numpy.zeros(g.size, rank_dtype)
+                    )
+                grouped[key] = g, stats, ranks
             return grouped[key]
 
         out = []
@@ -469,27 +486,11 @@ def _featurize_pairs(
             m, c1, c2 = items[i]
             p1 = promote_float_pixels(native(c1), precision)
             p2 = promote_float_pixels(native(c2), precision)
-            (g1, r1), (g2, r2) = (
+            (g1, s1, r1), (g2, s2, r2) = (
                 channel(p1, memory_key(c1)),
                 channel(p2, memory_key(c2)),
             )
-            res = coloc_per_object(
-                g1,
-                g2,
-                offsets,
-                n,
-                frac,
-                rwc,
-                pearson,  # Pearson's means use NumPy's pairwise summation
-                chunk,
-                0.0 if frac32 is None else float(frac32),
-                (
-                    frac32 is not None and p1.dtype == numpy.float32,
-                    frac32 is not None and p2.dtype == numpy.float32,
-                ),
-                r1,
-                r2,
-            )
+            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2)
             features = {}
             if pearson:
                 features["pearson"] = {
