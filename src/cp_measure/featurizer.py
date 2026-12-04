@@ -464,6 +464,11 @@ def featurize(
     shape_feats = _collect_shape_features(config, core_funcs)
     channel_feats = _collect_channel_features(config, core_funcs)
     corr_feats = _collect_correlation_features(config, corr_funcs, len(channels))
+    if not (shape_feats or (channels and channel_feats) or corr_feats):
+        raise ValueError(
+            "no features can be computed for this input; enable a supported "
+            "shape or per-channel feature, or provide at least 2 channels for correlation"
+        )
 
     # Empty mask stacks are skipped before the hot path.
     labelled = [bool(masks[b].any()) for b in range(batch_size)]
