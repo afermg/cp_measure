@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import cp_measure
-from cp_measure import bulk
+from cp_measure import bulk, featurizer
 from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.featurizer import featurize, make_featurizer_config
@@ -70,6 +70,8 @@ def test_execution_and_direct_values(
     monkeypatch, accelerator, mode, scope, precision, is_3d
 ):
     monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
+    # The per-family call plan; the fused numba path has its own test.
+    monkeypatch.setattr(featurizer, "_fused_correlation", lambda *_: None)
     funcs = bulk.get_correlation_measurements(sanitize=False)
     calls = {name: [] for name in KEYS}
 
@@ -243,3 +245,30 @@ def test_empty_fov_and_auto_names(monkeypatch, accelerator):
     assert values.shape == (2, 30)
     assert "Correlation_Slope__ch2__ch0" in columns
     assert "Correlation_Costes_2__ch2__ch0" not in columns
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.float64])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"correlation_rwc_params": {"thr": 13, "rank_scope": "object_set"}},
+        {"correlation_manders_fold_params": {"precision": "float64"}},
+        {"correlation_pearson": False},
+    ],
+)
+def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, options):
+    # Pearson, Manders and RWC share one numba pass per pair; families whose
+    # parameters differ run on their own. Either way the output is bit-identical.
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
+    image, masks = inputs(False)
+    image = image.astype(dtype)
+    cfg = config(correlation_costes=False, **options)
+    fused = featurize(image, masks, cfg)
+    monkeypatch.setattr(featurizer, "_fused_correlation", lambda *_: None)
+    separate = featurize(image, masks, cfg)
+    assert fused[1] == separate[1]
+    assert fused[2] == separate[2]
+    np.testing.assert_array_equal(fused[0], separate[0])
