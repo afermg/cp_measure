@@ -34,7 +34,7 @@ def test_sorted_and_grid_preserve_fused_boundary_policy(kind, seed, defer):
     grid = kernel._grid_background(
         first, second, 0, size, slope, intercept, 255, totals
     )
-    for step in np.arange(grid[4] - 3, grid[5] + 4):
+    for step in np.arange(grid[3] - 3, grid[4] + 4):
         threshold = step / 255
         other = slope * threshold + intercept
         expected_count, expected = kernel._count_pearson_combt(

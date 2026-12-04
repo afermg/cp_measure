@@ -208,6 +208,8 @@ def _bisection_steps(
     grid = None
     if _use_grid(a, hi - lo, scale):
         grid = _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1, round2)
+    elif _use_local_grid(a, hi - lo, scale, round1, round2):
+        grid = _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1, round2)
     # Above a channel's maximum every pixel is background: the same subset, so the
     # same (count, r), at each such step (most early steps of the direct search).
     top1 = top2 = np.inf
@@ -820,6 +822,7 @@ _GRID_PAD = 258
 _GRID_MAX_SCALE = 1 << 20
 _GRID_STEPS_PER_PIXEL = 2
 _GRID_MIN_PIXELS = 1 << 15
+_LOCAL_GRID_MIN_PIXELS = 64
 _MAGNITUDE = np.int64(0x7FFFFFFFFFFFFFFF)
 _SIGN = np.int64(-0x8000000000000000)
 
@@ -976,21 +979,13 @@ def _rounded_grid_entry(x, y, a, b, scale, k_lo, t1, t2):
 def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=False):
     """Cumulative per-grid-step background statistics.
 
-    Returns ``(acc, ext, mx, my, k_lo, k_hi)``. Row ``j`` describes the
-    background at ``mid = k_lo + j``: ``acc[j]`` holds count and sums of
-    dx, dy, dx², dy², dx·dy (shifted by object means ``mx``/``my``);
-    ``ext[j]`` holds min/max of x and y.
+    Returns ``(acc, mx, my, first, last, bins)``. Row ``j`` of ``acc`` holds the count
+    and sums of dx, dy, dx², dy², dx·dy (shifted by object means ``mx``/``my``) of
+    the pixels in bins ``0..j``; ``bins`` holds the pixels grouped by bin.
     """
     k_lo = 1.0 - _GRID_PAD
     k_hi = float(scale) + _GRID_PAD
-    nb = int(k_hi - k_lo) + 2  # last row: never background in range
     mx, my = totals[7], totals[8]
-    acc = np.zeros((nb, 6), dtype=np.float64)
-    ext = np.empty((nb, 4), dtype=np.float64)
-    ext[:, 0] = np.inf
-    ext[:, 1] = -np.inf
-    ext[:, 2] = np.inf
-    ext[:, 3] = -np.inf
     # Two passes: fusing the lookup into the scatter stalls on neighbouring pixels
     # that land in the same row.
     rows = np.empty(hi - lo, np.int32)
@@ -1003,30 +998,52 @@ def _grid_background(g1, g2, lo, hi, a, b, scale, totals, round1=False, round2=F
         for i in range(lo, hi):
             k = _grid_entry(g1[i], g2[i], a, b, scale, k_lo, k_hi)
             rows[i - lo] = int(k - k_lo)
-    for i in range(lo, hi):
-        x = g1[i]
-        y = g2[i]
-        j = rows[i - lo]
-        dx = x - mx
-        dy = y - my
-        acc[j, 0] += 1.0
-        acc[j, 1] += dx
-        acc[j, 2] += dy
-        acc[j, 3] += dx * dx
-        acc[j, 4] += dy * dy
-        acc[j, 5] += dx * dy
-        ext[j, 0] = min(ext[j, 0], x)
-        ext[j, 1] = max(ext[j, 1], x)
-        ext[j, 2] = min(ext[j, 2], y)
-        ext[j, 3] = max(ext[j, 3], y)
-    for j in range(1, nb):
-        for c in range(6):
-            acc[j, c] += acc[j - 1, c]
-        ext[j, 0] = min(ext[j, 0], ext[j - 1, 0])
-        ext[j, 1] = max(ext[j, 1], ext[j - 1, 1])
-        ext[j, 2] = min(ext[j, 2], ext[j - 1, 2])
-        ext[j, 3] = max(ext[j, 3], ext[j - 1, 3])
-    return acc, ext, mx, my, k_lo, k_hi
+    # Steps run from the first entry to the last (k_hi + 1: never background in
+    # range); steps outside them are answered by the first or last bin. Bins of
+    # `width` steps keep the table near one row per pixel; the pixels are grouped by
+    # bin so a step inside a bin adds that bin's pixels that have already entered.
+    first, last = rows.min(), rows.max()
+    n = hi - lo
+    shift = 0  # bins of 2**shift steps, at least as many pixels as bins
+    while ((last - first) >> shift) + 1 > max(1, n):
+        shift += 1
+    width = 1 << shift
+    nb = ((last - first) >> shift) + 1
+    starts = np.zeros(nb + 1, np.int64)
+    for i in range(n):
+        rows[i] -= first  # from here on: entry step relative to the first one
+        starts[(rows[i] >> shift) + 1] += 1
+    for j in range(nb):
+        starts[j + 1] += starts[j]
+    fill = starts[:-1].copy()
+    xs = np.empty(n)
+    ys = np.empty(n)
+    steps = np.empty(n, np.int32)
+    for i in range(n):
+        j = rows[i] >> shift
+        xs[fill[j]] = g1[lo + i]
+        ys[fill[j]] = g2[lo + i]
+        steps[fill[j]] = rows[i]
+        fill[j] += 1
+    acc = np.empty((nb, 6), dtype=np.float64)
+    su = sv = suu = svv = suv = 0.0
+    for j in range(nb):
+        for i in range(starts[j], starts[j + 1]):
+            dx = xs[i] - mx
+            dy = ys[i] - my
+            su += dx
+            sv += dy
+            suu += dx * dx
+            svv += dy * dy
+            suv += dx * dy
+        acc[j, 0] = starts[j + 1]
+        acc[j, 1] = su
+        acc[j, 2] = sv
+        acc[j, 3] = suu
+        acc[j, 4] = svv
+        acc[j, 5] = suv
+    bins = (xs, ys, steps, starts, width)
+    return acc, mx, my, k_lo + first, k_lo + last, bins
 
 
 @njit(cache=True)
@@ -1034,6 +1051,18 @@ def _use_sorted(a, n):
     """Sorted searches need a > 0, enough pixels to amortize the sort, and
     bounded scratch memory."""
     return a > 0 and _SORTED_MIN_PIXELS <= n <= _SORTED_MAX_PIXELS
+
+
+@njit(cache=True)
+def _use_local_grid(a, n, scale, round1, round2):
+    """Smaller objects use binned grids over their own entry steps (a > 0, bounded
+    scale for int32 steps). Rounded thresholds need full-scale tables."""
+    return (
+        a > 0
+        and n >= _LOCAL_GRID_MIN_PIXELS
+        and scale <= _GRID_MAX_SCALE
+        and not (round1 or round2)
+    )
 
 
 @njit(cache=True)
@@ -1052,16 +1081,36 @@ def _grid_count_pearson(
     g1, g2, lo, hi, a, b, scale, mid, table, totals, defer, round1=False, round2=False
 ):
     """Use exact grid membership and the fused search rounding policy."""
-    acc, ext, _, _, k_lo, k_hi = table
+    acc, mx, my, first, last, bins = table
+    xs, ys, steps, starts, width = bins
     thr_fi, thr_si = _thresholds_at(mid, a, b, scale, round1, round2)
-    if mid < k_lo or mid > k_hi:
+    if mid < 1.0 - _GRID_PAD or mid > float(scale) + _GRID_PAD:
         count, value = _count_pearson_combt(
             g1, g2, lo, hi, thr_fi, thr_si, _SIGN_CUTOFF, defer
         )
         return count, np.nan if count <= 2 else value
-    index = int(mid - k_lo)
-    count = int(acc[index, 0])
-    if count <= 2 or ext[index, 0] == ext[index, 1] or ext[index, 2] == ext[index, 3]:
+    if mid < first:  # no pixel has entered the background yet
+        return 0, np.nan
+    step = int(min(mid, last) - first)
+    j = step // width
+    # Whole bins before j, then the pixels of bin j that have entered by `step`.
+    # Constant subsets need no extremes: _r_or_exact sends them to the exact pass.
+    sums = np.zeros(6)
+    if j > 0:
+        for c in range(6):
+            sums[c] = acc[j - 1, c]
+    for i in range(starts[j], starts[j + 1]):
+        if steps[i] <= step:
+            dx = xs[i] - mx
+            dy = ys[i] - my
+            sums[0] += 1.0
+            sums[1] += dx
+            sums[2] += dy
+            sums[3] += dx * dx
+            sums[4] += dy * dy
+            sums[5] += dx * dy
+    count = int(sums[0])
+    if count <= 2:
         return count, np.nan
     return _r_or_exact(
         g1,
@@ -1072,11 +1121,11 @@ def _grid_count_pearson(
         thr_si,
         totals,
         count,
-        acc[index, 1],
-        acc[index, 2],
-        acc[index, 3],
-        acc[index, 4],
-        acc[index, 5],
+        sums[1],
+        sums[2],
+        sums[3],
+        sums[4],
+        sums[5],
         _SIGN_CUTOFF,
         defer,
         hi - lo + acc.shape[0],
