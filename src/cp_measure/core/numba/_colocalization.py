@@ -96,8 +96,9 @@ def coloc_per_object(
     ``[offsets[k] : offsets[k + 1]]``. ``thr_frac`` is the threshold as a
     fraction of each object's per-channel max (reference ``thr/100``). The rank
     sort for RWC is gated by ``compute_rwc`` so the three rank-free features skip
-    it. Returns nine length-``n`` arrays:
-    ``(corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2)``.
+    it. Returns eleven length-``n`` arrays:
+    ``(corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2, corr_rev, slope_rev)``,
+    the last two Pearson's r and slope with the channels swapped.
 
     With ``numpy_means`` (the public Pearson wrapper) the object means use NumPy's
     pairwise summation (``chunk`` is ``numpy_sum_chunk()``), so they equal
@@ -127,6 +128,8 @@ def coloc_per_object(
     k2 = np.zeros(n)
     rwc1 = np.zeros(n)
     rwc2 = np.zeros(n)
+    corr_rev = np.zeros(n)
+    slope_rev = np.zeros(n)
 
     for k in range(n):
         lo = offsets[k]
@@ -228,6 +231,11 @@ def coloc_per_object(
         value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
         corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
         slope[k] = c12 / c11
+        # The channels swapped: the same sums, divided in the swapped order, so
+        # bit-identical to measuring (g2, g1).
+        value = (c12 / np.sqrt(c22)) / np.sqrt(c11)
+        corr_rev[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
+        slope_rev[k] = c12 / c22
 
         if n_comb > 0:
             m1[k] = sum_fi_c / tot_fi
@@ -241,7 +249,7 @@ def coloc_per_object(
                 rwc1[k] = sum_fiw_c / tot_fi
                 rwc2[k] = sum_siw_c / tot_si
 
-    return corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2
+    return corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2, corr_rev, slope_rev
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -296,7 +304,12 @@ def object_set_ranks(masks, pixels):
     object set's max rank for every object. ``finite`` is False if a foreground
     pixel is not. Returns ``(ranks, rmax, finite)``."""
     g, _, offsets = group_pairs(masks, pixels, pixels)
-    n = offsets.size - 1
+    return object_set_ranks_grouped(g, offsets.size - 1)
+
+
+@njit(cache=True, nogil=True)
+def object_set_ranks_grouped(g, n):
+    """:func:`object_set_ranks` of one channel already grouped over ``n`` objects."""
     for v in g:
         if not np.isfinite(v):
             return np.zeros(0, np.int64), np.zeros(n, np.int64), False

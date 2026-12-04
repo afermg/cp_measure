@@ -44,7 +44,10 @@ from cp_measure.core.measurecolocalization import (
 from cp_measure.core.numba._colocalization import (
     channel_ranks,
     coloc_image,
+    coloc_per_object,
+    dense_ranks_grouped,
     object_set_ranks,
+    object_set_ranks_grouped,
 )
 from cp_measure.core.numba._costes import (
     CONSTANT_CHANNEL,
@@ -66,7 +69,11 @@ from cp_measure.core.numba._costes import (
     costes_faster_image,
     costes_linear_image,
 )
-from cp_measure.primitives._segment_numba import group_offsets, numpy_sum_chunk
+from cp_measure.primitives._segment_numba import (
+    gather_grouped,
+    group_offsets,
+    numpy_sum_chunk,
+)
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, is_batch, memory_key, native
 
@@ -378,6 +385,146 @@ def get_correlation_rwc(
         precision=precision,
         rank_scope=rank_scope,
     )
+
+
+def featurize_pairs(
+    pixels_1,
+    pixels_2,
+    masks,
+    *,
+    pearson: bool,
+    manders_fold: bool,
+    rwc: bool,
+    thr: int = 15,
+    precision: Precision = "input",
+    rank_scope: str = "object",
+) -> list[dict[str, dict[str, NDArray[numpy.float64]]]]:
+    """Featurizer-only: Pearson, Manders fold and RWC of a batch of channel pairs.
+
+    The batch is ``(B, Z, Y, X)`` arrays or lists of ``(Z, Y, X)`` images, as the
+    featurizer passes them: one entry per (image, unordered channel pair). Each mask
+    is grouped by object once and each of its channels gathered (and ranked) once;
+    each pair then runs the fused kernel once for all enabled families. ``thr``,
+    ``precision`` and ``rank_scope`` are Manders' and RWC's (the featurizer fuses
+    them only when they agree). Returns, per entry, a dict mapping ``"pearson"``,
+    ``"pearson_swapped"`` (the pair in the other order), ``"manders_fold"`` and
+    ``"rwc"`` (the enabled ones) to their features, equal to the public functions'.
+    """
+    validate_precision(precision)
+    frac = (float(thr) if precision == "float64" else thr) / 100.0
+    frac32 = _float32_fraction(thr)
+    chunk = numpy_sum_chunk()  # on the calling thread: np.setbufsize is per thread
+    object_set = rank_scope == "object_set"
+    items = [
+        (m, p1, p2)
+        for (m, p1, _), (_, p2, _) in zip(
+            each_volume(masks, pixels_1)[0], each_volume(masks, pixels_2)[0]
+        )
+    ]
+
+    def reference_pair(m, p1, p2):
+        # Dtypes the kernel cannot handle go to the whole-image references.
+        out = {}
+        if pearson:
+            out["pearson"] = reference.get_correlation_pearson(p1, p2, m)
+            out["pearson_swapped"] = reference.get_correlation_pearson(p2, p1, m)
+        if manders_fold:
+            out["manders_fold"] = reference.get_correlation_manders_fold(
+                p1, p2, m, thr=thr, precision=precision
+            )
+        if rwc:
+            out["rwc"] = reference.get_correlation_rwc(
+                p1, p2, m, thr=thr, precision=precision, rank_scope=rank_scope
+            )
+        return out
+
+    def compute_mask(group):
+        labels = _kernel_labels(items[group[0]][0])
+        offsets = group_offsets(labels)
+        n = offsets.size - 1
+        grouped = {}  # caller channel -> (gathered values, ranks or None)
+
+        def channel(p, key):
+            if key not in grouped:
+                g = gather_grouped(labels, _kernel_pixels(p), offsets)
+                ranks = None
+                if rwc and object_set:
+                    *ranks, finite = object_set_ranks_grouped(g, n)
+                    if not finite:
+                        raise ValueError(
+                            "object_set ranking requires finite foreground intensities"
+                        )
+                    ranks = tuple(ranks)
+                elif rwc:
+                    ranks = dense_ranks_grouped(g, offsets)
+                grouped[key] = g, ranks
+            return grouped[key]
+
+        out = []
+        for i in group:
+            m, c1, c2 = items[i]
+            p1 = promote_float_pixels(native(c1), precision)
+            p2 = promote_float_pixels(native(c2), precision)
+            if p1.dtype not in _KERNEL_DTYPES or p2.dtype not in _KERNEL_DTYPES:
+                out.append(reference_pair(m, p1, p2))
+                continue
+            (g1, r1), (g2, r2) = (
+                channel(p1, memory_key(c1)),
+                channel(p2, memory_key(c2)),
+            )
+            res = coloc_per_object(
+                g1,
+                g2,
+                offsets,
+                n,
+                frac,
+                rwc,
+                True,  # Pearson's means use NumPy's pairwise summation
+                chunk,
+                0.0 if frac32 is None else float(frac32),
+                (
+                    frac32 is not None and p1.dtype == numpy.float32,
+                    frac32 is not None and p2.dtype == numpy.float32,
+                ),
+                r1,
+                r2,
+            )
+            features = {}
+            if pearson:
+                features["pearson"] = {
+                    F_CORRELATION_FORMAT: res[0],
+                    F_SLOPE_FORMAT: res[1],
+                }
+                features["pearson_swapped"] = {
+                    F_CORRELATION_FORMAT: res[9],
+                    F_SLOPE_FORMAT: res[10],
+                }
+            if manders_fold:
+                features["manders_fold"] = {
+                    f"{F_MANDERS_FORMAT}_1": res[2],
+                    f"{F_MANDERS_FORMAT}_2": res[3],
+                }
+            if rwc:
+                features["rwc"] = {
+                    f"{F_RWC_FORMAT}_1": res[7],
+                    f"{F_RWC_FORMAT}_2": res[8],
+                }
+            out.append(features)
+        return out
+
+    # One task per mask (each mask recurs once per channel pair).
+    groups = {}
+    for i, (m, _, _) in enumerate(items):
+        groups.setdefault(memory_key(m), []).append(i)
+    groups = list(groups.values())
+    results = [None] * len(items)
+    for group, outs in zip(
+        groups,
+        map_images(compute_mask, groups, pixels=sum(m.size for m, _, _ in items)),
+    ):
+        for i, features in zip(group, outs):
+            results[i] = features
+    return results
 
 
 def get_correlation_overlap(
