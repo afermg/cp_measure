@@ -37,7 +37,7 @@ _Measurement = Callable[..., list[dict[str, np.ndarray]]]  # batch in, one dict 
 _Feature = tuple[_Measurement, dict]  # measurement function, keyword arguments
 # (family name, function, kwargs, once-per-pair flag)
 _CorrelationFeature = tuple[str, _Measurement, dict, bool]
-# Pearson, Manders fold and RWC measured together: (function, kwargs, family names)
+# Correlation families measured together: (function, kwargs, family names)
 _FusedCorrelation = tuple[Callable, dict, frozenset[str]]
 _CHANNEL_FEATURE_NAMES = (
     "intensity",

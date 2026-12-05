@@ -46,8 +46,7 @@ def _dense_rank(vals):
     """
     m = vals.shape[0]
     # Radix sorts beat the comparison sort from a few hundred values on Apple and
-    # x86 cores alike; 16-bit digits only pay off for large blocks. NaN needs the
-    # comparison sort's ordering.
+    # x86 cores alike. NaN needs the comparison sort's ordering.
     if m >= _RADIX_MIN and not _has_nan(vals):
         return _dense_rank_radix(vals)
     ranks = np.empty(m, np.int64)
@@ -98,9 +97,8 @@ def coloc_per_object(
     ``[offsets[k] : offsets[k + 1]]``. ``thr_frac`` is the threshold as a
     fraction of each object's per-channel max (reference ``thr/100``). The rank
     sort for RWC is gated by ``compute_rwc`` so the three rank-free features skip
-    it. Returns eleven length-``n`` arrays:
-    ``(corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2, corr_rev, slope_rev)``,
-    the last two Pearson's r and slope with the channels swapped.
+    it. Returns nine length-``n`` arrays:
+    ``(corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2)``.
 
     With ``numpy_means`` (the public Pearson wrapper) the object means use NumPy's
     pairwise summation (``chunk`` is ``numpy_sum_chunk()``), so they equal
@@ -134,8 +132,6 @@ def coloc_per_object(
     k2 = np.zeros(n)
     rwc1 = np.zeros(n)
     rwc2 = np.zeros(n)
-    corr_rev = np.zeros(n)
-    slope_rev = np.zeros(n)
 
     for k in range(n):
         lo = offsets[k]
@@ -237,11 +233,6 @@ def coloc_per_object(
         value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
         corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
         slope[k] = c12 / c11
-        # The channels swapped: the same sums, divided in the swapped order, so
-        # bit-identical to measuring (g2, g1).
-        value = (c12 / np.sqrt(c22)) / np.sqrt(c11)
-        corr_rev[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
-        slope_rev[k] = c12 / c22
 
         if n_comb > 0:
             m1[k] = sum_fi_c / tot_fi
@@ -255,7 +246,7 @@ def coloc_per_object(
                 rwc1[k] = sum_fiw_c / tot_fi
                 rwc2[k] = sum_siw_c / tot_si
 
-    return corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2, corr_rev, slope_rev
+    return corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -305,9 +296,9 @@ def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
 
 @njit(cache=True, nogil=True, error_model="numpy")
 def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
-    """:func:`coloc_per_object`'s eleven arrays from both channels'
-    :func:`channel_stats` and one pass over the pair: the cross moment and the sums
-    over pixels above both thresholds."""
+    """:func:`coloc_per_object`'s nine arrays, then Pearson's r and slope with the
+    channels swapped, from both channels' :func:`channel_stats` and one pass over the
+    pair: the cross moment and the sums over pixels above both thresholds."""
     n = offsets.size - 1
     mean1, thr1, css1, above1 = stats1
     mean2, thr2, css2, above2 = stats2
