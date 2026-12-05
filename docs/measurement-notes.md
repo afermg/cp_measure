@@ -303,9 +303,10 @@ with older releases; see [#22](https://github.com/afermg/cp_measure/issues/22).
 
 See the `get_radial_zernikes` docstrings for input shapes and phase conventions.
 The Numba backend evaluates the Zernike basis for blocks of pixels, with the azimuthal
-powers by recurrence, so its radial sums equal the NumPy backend's to rounding but not
-bit for bit (and differ in the last bits from releases before this change; shape
-`zernike` is unchanged). A moment whose real part is zero by symmetry, as for a
+powers by recurrence, and sums each object's pixels in vectorized runs, so its shape
+and radial sums equal the NumPy backend's to rounding but not bit for bit (they also
+differ in the last bits from releases before this change, and can differ in the last
+bits between CPU types). A moment whose real part is zero by symmetry, as for a
 mirror-symmetric object of constant intensity, can then report a phase of `pi` where
 the other gives `-pi`, so compare phases modulo `2*pi`. With the Numba
 backend, `featurize` measures shape `zernike` as one more weight row of ones in the
