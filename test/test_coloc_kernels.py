@@ -191,7 +191,8 @@ def _check_numpy_sum_and_var(n):
 @pytest.mark.parametrize("nan", [False, True])
 def test_dense_ranks_match_the_reference_for_every_block_size(nan):
     """Comparison sort below 256 values, radix sort over the varying key bits
-    above; NaN blocks keep the comparison sort. Ties, -0.0 and empty blocks."""
+    above (16-bit digits from 2**20 values); NaN blocks keep the comparison sort.
+    Ties, -0.0 and empty blocks."""
     from cp_measure.core.numba._colocalization import dense_ranks_grouped
 
     def reference(values):  # measurecolocalization._rwc_pair's ranking
@@ -202,7 +203,7 @@ def test_dense_ranks_match_the_reference_for_every_block_size(nan):
         return ranks, ranks.max()
 
     rng = np.random.default_rng(3)
-    sizes = np.array([70000, 0, 300, 90000, 5, 255, 256, 4096])
+    sizes = np.array([70000, 0, 300, 90000, 5, 255, 256, 4096, (1 << 20) + 7])
     offsets = np.r_[0, np.cumsum(sizes)]
     g = np.round(rng.random(offsets[-1]) * 200) / 200
     g[::11] = -0.0

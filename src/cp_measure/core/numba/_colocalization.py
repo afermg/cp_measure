@@ -23,9 +23,12 @@ from cp_measure.primitives._segment_numba import group_pairs, numpy_sum
 
 
 _RADIX_MIN = 256
-# Radix digit width: 2**11 counters fit in L1. Wider digits (fewer passes) and
-# narrower ones were both slower on real 16-bit Cell Painting objects (HPC Xeon).
+# Radix digit width: 2**11 counters fit in L1, and won on per-object blocks of real
+# 16-bit Cell Painting data (HPC Xeon). Whole-foreground blocks (object_set ranks,
+# millions of values) take 16-bit digits: fewer passes beat the larger table there.
 _RADIX_BITS = 11
+_RADIX_BITS_LARGE = 16
+_RADIX_LARGE = 1 << 20
 
 
 @njit(cache=True, nogil=True)
@@ -296,9 +299,10 @@ def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
 
 @njit(cache=True, nogil=True, error_model="numpy")
 def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
-    """:func:`coloc_per_object`'s nine arrays, then Pearson's r and slope with the
-    channels swapped, from both channels' :func:`channel_stats` and one pass over the
-    pair: the cross moment and the sums over pixels above both thresholds."""
+    """The featurizer's per-pair features from both channels' :func:`channel_stats`
+    and one pass over the pair, with :func:`coloc_per_object`'s arithmetic:
+    ``(corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev)``, the last two Pearson's
+    r and slope with the channels swapped (the featurizer needs no overlap or K)."""
     n = offsets.size - 1
     mean1, thr1, css1, above1 = stats1
     mean2, thr2, css2, above2 = stats2
@@ -308,9 +312,6 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
     slope = np.zeros(n)
     m1 = np.zeros(n)
     m2 = np.zeros(n)
-    overlap = np.zeros(n)
-    k1 = np.zeros(n)
-    k2 = np.zeros(n)
     rwc1 = np.zeros(n)
     rwc2 = np.zeros(n)
     corr_rev = np.zeros(n)
@@ -331,9 +332,6 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
         c12 = 0.0
         sum_fi_c = 0.0
         sum_si_c = 0.0
-        sum_fi2_c = 0.0
-        sum_si2_c = 0.0
-        sum_fisi_c = 0.0
         sum_fiw_c = 0.0
         sum_siw_c = 0.0
         n_comb = 0
@@ -345,9 +343,6 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
                 n_comb += 1
                 sum_fi_c += v1
                 sum_si_c += v2
-                sum_fi2_c += v1 * v1
-                sum_si2_c += v2 * v2
-                sum_fisi_c += v1 * v2
                 if compute_rwc:
                     diff = abs(np.int64(r1[i]) - np.int64(r2[i]))
                     w = (R - diff) / R
@@ -367,15 +362,10 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
         if n_comb > 0:
             m1[k] = sum_fi_c / above1[k]
             m2[k] = sum_si_c / above2[k]
-            # Match the reference without multiplying the squared sums: that
-            # product can over/underflow despite a representable overlap.
-            overlap[k] = (sum_fisi_c / np.sqrt(sum_fi2_c)) / np.sqrt(sum_si2_c)
-            k1[k] = sum_fisi_c / sum_fi2_c
-            k2[k] = sum_fisi_c / sum_si2_c
             if compute_rwc:
                 rwc1[k] = sum_fiw_c / above1[k]
                 rwc2[k] = sum_siw_c / above2[k]
-    return corr, slope, m1, m2, overlap, k1, k2, rwc1, rwc2, corr_rev, slope_rev
+    return corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -451,7 +441,8 @@ def _dense_rank_radix(vals):
     integer keys (``-0.0`` folded into ``0.0``). It sorts only the window of key bits
     that vary within ``vals`` (widened float32 has 29 constant low bits, and one
     object's values often share their top bits), in passes of at most
-    ``_RADIX_BITS`` bits."""
+    ``_RADIX_BITS`` bits (``_RADIX_BITS_LARGE`` for blocks of ``_RADIX_LARGE`` values
+    or more)."""
     m = vals.size
     keys = (vals + 0.0).view(np.uint64)  # a copy; + 0.0 folds -0.0 into 0.0
     sign = np.uint64(1) << np.uint64(63)
@@ -471,7 +462,8 @@ def _dense_rank_radix(vals):
     high = 63
     while not (varying >> np.uint64(high)) & np.uint64(1):
         high -= 1
-    passes = (high - low + _RADIX_BITS) // _RADIX_BITS
+    digit_bits = _RADIX_BITS_LARGE if m >= _RADIX_LARGE else _RADIX_BITS
+    passes = (high - low + digit_bits) // digit_bits
     bits = (high - low + passes) // passes  # ceil(width / passes)
     digit = np.uint64((1 << bits) - 1)
     counts = np.empty(1 << bits, np.int64)

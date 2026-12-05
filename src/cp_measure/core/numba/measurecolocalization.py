@@ -67,7 +67,6 @@ from cp_measure.core.numba._costes import (
     _bisection_steps,
     _coefficients,
     _moment_totals,
-    canonicalize_grouped,
     costes_compat_image,
     costes_faster_grouped,
     costes_faster_image,
@@ -418,8 +417,8 @@ def _featurize_pairs(
     ``"rwc"`` (the enabled ones) to their features, equal to the public functions'.
     ``costes`` (the keyword arguments of :func:`get_correlation_costes`, at its
     default Faster search, object scope and float64 precision) adds ``"costes"``:
-    each channel is canonicalized once after the other families, and each pair
-    runs the Costes search on the shared grouped pixels.
+    after the other families, each pair runs the Costes search on the shared grouped
+    pixels.
     """
     validate_precision(precision)
     if rank_scope not in ("object", "object_set"):
@@ -493,8 +492,8 @@ def _featurize_pairs(
                     F_SLOPE_FORMAT: res[1],
                 }
                 features["pearson_swapped"] = {
-                    F_CORRELATION_FORMAT: res[9],
-                    F_SLOPE_FORMAT: res[10],
+                    F_CORRELATION_FORMAT: res[6],
+                    F_SLOPE_FORMAT: res[7],
                 }
             if manders_fold:
                 features["manders_fold"] = {
@@ -503,48 +502,33 @@ def _featurize_pairs(
                 }
             if rwc:
                 features["rwc"] = {
-                    f"{F_RWC_FORMAT}_1": res[7],
-                    f"{F_RWC_FORMAT}_2": res[8],
+                    f"{F_RWC_FORMAT}_1": res[4],
+                    f"{F_RWC_FORMAT}_2": res[5],
                 }
         if costes is not None:
-            # Costes snaps encoded levels (canonicalization), so it runs after the
-            # other families: in place when the pairs share one scale, else on copies.
-            in_place = len({scales[i] for i in group}) == 1
-            canonical = {}
+            # Costes canonicalizes the grouped pixels in place (it snaps encoded
+            # levels; idempotent), so it runs after the other families read them.
             for i, features in zip(group, out):
                 _, c1, c2 = items[i]
-                pair = []
-                for c in (c1, c2):
-                    key = (memory_key(c), scales[i])
-                    if key not in canonical:
-                        g = grouped[key[0]][0]
-                        canonical[key] = g if in_place else g.copy()
-                        canonicalize_grouped(canonical[key], scales[i])
-                    pair.append(canonical[key])
                 c_1, c_2, status, states, g1, g2 = costes_faster_grouped(
-                    *pair, offsets, float(scales[i]), scipy_ties, chunk
-                )
-                features["costes"] = (
-                    g1,
-                    g2,
+                    grouped[memory_key(c1)][0],
+                    grouped[memory_key(c2)][0],
                     offsets,
-                    c_1,
-                    c_2,
-                    status,
-                    states,
-                    scales[i],
+                    float(scale),
+                    scipy_ties,
+                    chunk,
                 )
+                features["costes"] = (g1, g2, offsets, c_1, c_2, status, states, scale)
         return out
 
     # One task per mask (each mask recurs once per channel pair).
-    scales = {}
     if costes is not None:
         scipy_ties = costes.get("scipy_ties", False)
         # Checked on the calling thread, before any work, as the Costes call does.
-        scales = {
-            i: reference._costes_scale(p1, p2, costes.get("scale_max"))
-            for i, (_, p1, p2) in enumerate(items)
-        }
+        # Featurizer entries share one image dtype, hence one scale.
+        scale = reference._costes_scale(
+            items[0][1], items[0][2], costes.get("scale_max")
+        )
     by_mask: dict[tuple, list[int]] = {}
     for i, (m, _, _) in enumerate(items):
         by_mask.setdefault(memory_key(m), []).append(i)

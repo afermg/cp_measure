@@ -846,12 +846,6 @@ def costes_faster_grouped(g1, g2, offsets, scale, defer, chunk):
     return c1, c2, status, states, g1, g2
 
 
-@njit(cache=True, nogil=True)
-def canonicalize_grouped(g, scale):
-    """:func:`_canonicalize` of one grouped channel, in place, without the GIL."""
-    _canonicalize(g, scale)
-
-
 @njit(cache=True, nogil=True, error_model="numpy")
 def costes_linear_image(masks, pix1, pix2, offsets, scale, accurate, defer, chunk):
     """:func:`costes_faster_image` for the Fast and Accurate modes; returns
