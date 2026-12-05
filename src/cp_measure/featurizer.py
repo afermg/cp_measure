@@ -267,6 +267,8 @@ def _featurize_batch(
     permutations; it describes execution policy, not numerical symmetry.
     ``fused_corr`` (see :func:`_fused_correlation`) measures its families in one call
     over the unordered pairs; their columns keep their place in ``corr_feats``.
+    ``fused_granularity`` (see :func:`_fused_granularity`) measures granularity of
+    every mask type in one call, before the per-mask-type loop.
     """
     n_ch = len(channels)
     out: dict[int, tuple[list[np.ndarray], list[tuple]]] = {
@@ -285,36 +287,34 @@ def _featurize_batch(
         )
 
     # ``fused_granularity`` (see :func:`_fused_granularity`) measures every mask
-    # type's granularity in one call, so it needs all mask types up front.
+    # type's granularity in one call, so it needs all mask types up front. With one
+    # mask type there is nothing to share, so the plain call runs instead.
     granularity = granularity_out = None
     sanitized_sets = None
-    if fused_granularity is not None and n_ch:
+    if fused_granularity is not None and n_ch and len(objects) > 1:
         func, params, granularity = fused_granularity
         sanitized_sets = [sanitize_set(j) for j in range(len(objects))]
         entries = [
-            (k, b, [j for j in range(len(objects)) if sanitized_sets[j][k][1].size])
+            (k, b, c, [j for j in range(len(objects)) if sanitized_sets[j][k][1].size])
             for k, b in enumerate(batch_idx)
+            for c in range(n_ch)
         ]
         outputs = func(
-            [
-                [sanitized_sets[j][k][0] for j in js]
-                for k, _, js in entries
-                for _ in range(n_ch)
-            ],
-            [image[b, c] for _, b, js in entries for c in range(n_ch)],
+            [[sanitized_sets[j][k][0] for j in js] for k, _, _, js in entries],
+            [image[b, c] for _, b, c, _ in entries],
             **params,
         )
-        granularity_out = {}  # (mask type, image, channel) -> features
-        flat = iter(outputs)
-        for _, b, js in entries:
-            for c in range(n_ch):
-                for j, features in zip(js, next(flat), strict=True):
-                    granularity_out[j, b, c] = features
+        granularity_out = {  # (mask type, image, channel) -> features
+            (j, b, c): features
+            for (_, b, c, js), per_mask in zip(entries, outputs, strict=True)
+            for j, features in zip(js, per_mask, strict=True)
+        }
 
     for mask_idx, object_name in enumerate(objects):
-        sanitized = (
-            sanitized_sets[mask_idx] if sanitized_sets else sanitize_set(mask_idx)
-        )
+        if sanitized_sets:  # free each mask type's set once it is measured
+            sanitized, sanitized_sets[mask_idx] = sanitized_sets[mask_idx], None
+        else:
+            sanitized = sanitize_set(mask_idx)
         items = [
             (b, clean, ids) for b, (clean, ids) in zip(batch_idx, sanitized) if ids.size
         ]
@@ -353,7 +353,7 @@ def _featurize_batch(
                 radial_out
                 if func is radial_zernike
                 else [
-                    granularity_out[mask_idx, b, c]
+                    granularity_out.pop((mask_idx, b, c))
                     for b, _, _ in items
                     for c in range(n_ch)
                 ]
@@ -791,20 +791,9 @@ def _fused_granularity(config: dict, core_funcs: dict) -> _FusedGranularity | No
         or "granularity" not in core_funcs
     ):
         return None
-    params = dict(config["granularity_params"])
-    allowed = {
-        "subsample_size",
-        "image_sample_size",
-        "element_size",
-        "granular_spectrum_length",
-        "precision",
-        "zero_signal_policy",
-    }
-    if not set(params) <= allowed:
-        return None
     from cp_measure.core.numba.measuregranularity import _granularity_shared
 
-    return _granularity_shared, params, core_funcs["granularity"]
+    return _granularity_shared, config["granularity_params"], core_funcs["granularity"]
 
 
 def _warn_2d_only_in_3d(config: dict) -> None:
