@@ -34,7 +34,7 @@ from cp_measure._precision import Precision, promote_float_pixels, validate_prec
 from cp_measure.core.numba._granularity import (
     bilinear_resample_2d,
     granularity_spectrum_2d,
-    label_sums,
+    label_sums_masks,
     spectrum_sums_2d,
     _spectrum_values,
     granularity_spectrum_3d,
@@ -321,10 +321,19 @@ def _granularity_2d_masks(
             numpy.concatenate([cells for _, cells, _ in tables]),
             numpy.concatenate([values for _, _, values in tables]),
         )
+        # Every mask's start sums in one pass over the full-resolution image.
+        masks = tuple(readbacks[i][0] for i in present)
+        if len({m.dtype for m in masks}) > 1:  # numba indexes one-dtype tuples
+            masks = tuple(m.astype(numpy.intp) for m in masks)
+        starts_sums = label_sums_masks(
+            masks,
+            orig_pixels,
+            numpy.array(bases, numpy.int64),
+        )
         for i, base in zip(present, bases):
-            mask, counts, _ = readbacks[i]
+            _, counts, _ = readbacks[i]
             spectra[i] = _spectrum_values(
-                label_sums(mask, orig_pixels, counts.size),
+                numpy.ascontiguousarray(starts_sums[base : base + counts.size + 1]),
                 numpy.ascontiguousarray(steps[:, base : base + counts.size + 1]),
                 counts,
                 epsilon_floor,
@@ -489,7 +498,12 @@ def _readback(orig_mask, subsample_size):
     max_label = int(orig_mask.max()) if orig_mask.size else 0
     if (new_shape < 2).any() or max_label == 0:
         return None
-    mask = numpy.ascontiguousarray(orig_mask, dtype=numpy.intp)
+    # The caller's labels when they are native contiguous integers (no copy: the
+    # readbacks of a batch would otherwise hold a copy of every mask).
+    if orig_mask.dtype.kind in "iu":
+        mask = numpy.ascontiguousarray(orig_mask, orig_mask.dtype.newbyteorder("="))
+    else:
+        mask = numpy.ascontiguousarray(orig_mask, dtype=numpy.intp)
     scales = tuple(float(n - 1) / float(o - 1) for n, o in zip(new_shape, orig_shape))
     if mask.ndim == 3:  # 3D reads every voxel per step: counts and grid scales only
         counts = numpy.bincount(mask.ravel(), minlength=max_label + 1).astype(float)

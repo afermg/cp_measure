@@ -142,6 +142,23 @@ def label_sums(mask, pixels, n):
 
 
 @njit(cache=True, nogil=True)
+def label_sums_masks(masks, pixels, bases):
+    """:func:`label_sums` of several masks of the same shape in one pass over
+    ``pixels``: mask ``j``'s label ``L`` sums into ``out[bases[j] + L]``, in raster
+    order as :func:`label_sums` adds them. ``bases[-1]`` is the total size."""
+    sums = np.zeros(bases[-1])
+    Y, X = pixels.shape
+    for y in range(Y):
+        for x in range(X):
+            v = np.float64(pixels[y, x])
+            for j in range(len(masks)):
+                lab = masks[j][y, x]
+                if lab > 0:
+                    sums[bases[j] + lab] += v
+    return sums
+
+
+@njit(cache=True, nogil=True)
 def readback_sums(grid, starts, cells, values):
     """Per-label sums of the bilinear samples of ``grid``, from :func:`readback_tables`."""
     flat = grid.ravel()
