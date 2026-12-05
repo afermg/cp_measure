@@ -42,6 +42,8 @@ _FusedCorrelation = tuple[Callable, dict, frozenset[str]]
 # Shape and radial Zernike measured together:
 # (function, kwargs, shape function, radial function)
 _FusedZernike = tuple[Callable, dict, _Measurement, _Measurement]
+# Granularity of every mask type in one call: (function, kwargs, granularity function)
+_FusedGranularity = tuple[Callable, dict, _Measurement]
 _CHANNEL_FEATURE_NAMES = (
     "intensity",
     "texture",
@@ -245,6 +247,7 @@ def _featurize_batch(
     corr_feats: list[_CorrelationFeature],
     fused_corr: _FusedCorrelation | None = None,
     fused_zernike: _FusedZernike | None = None,
+    fused_granularity: _FusedGranularity | None = None,
 ) -> tuple[dict[int, tuple[list[np.ndarray], list[tuple]]], list[str]]:
     """Measure the batch items ``batch_idx`` with pre-resolved names and features.
 
@@ -271,14 +274,46 @@ def _featurize_batch(
     }
     columns: list[str] | None = None
 
-    for mask_idx, object_name in enumerate(objects):
+    def sanitize_set(mask_idx):
         # Relabel arbitrary IDs to 1..N once up front; keep originals for rows.
         # Relabelled on the thread pool: one image after another on the calling
         # thread left the workers idle (sort and relabel release the GIL).
-        sanitized = map_images(
+        return map_images(
             lambda b: sanitize_masks(masks[b, mask_idx]),
             batch_idx,
             pixels=len(batch_idx) * masks[0, mask_idx].size,
+        )
+
+    # ``fused_granularity`` (see :func:`_fused_granularity`) measures every mask
+    # type's granularity in one call, so it needs all mask types up front.
+    granularity = granularity_out = None
+    sanitized_sets = None
+    if fused_granularity is not None and n_ch:
+        func, params, granularity = fused_granularity
+        sanitized_sets = [sanitize_set(j) for j in range(len(objects))]
+        entries = [
+            (k, b, [j for j in range(len(objects)) if sanitized_sets[j][k][1].size])
+            for k, b in enumerate(batch_idx)
+        ]
+        outputs = func(
+            [
+                [sanitized_sets[j][k][0] for j in js]
+                for k, _, js in entries
+                for _ in range(n_ch)
+            ],
+            [image[b, c] for _, b, js in entries for c in range(n_ch)],
+            **params,
+        )
+        granularity_out = {}  # (mask type, image, channel) -> features
+        flat = iter(outputs)
+        for _, b, js in entries:
+            for c in range(n_ch):
+                for j, features in zip(js, next(flat), strict=True):
+                    granularity_out[j, b, c] = features
+
+    for mask_idx, object_name in enumerate(objects):
+        sanitized = (
+            sanitized_sets[mask_idx] if sanitized_sets else sanitize_set(mask_idx)
         )
         items = [
             (b, clean, ids) for b, (clean, ids) in zip(batch_idx, sanitized) if ids.size
@@ -317,6 +352,12 @@ def _featurize_batch(
             _batch_results(
                 radial_out
                 if func is radial_zernike
+                else [
+                    granularity_out[mask_idx, b, c]
+                    for b, _, _ in items
+                    for c in range(n_ch)
+                ]
+                if func is granularity
                 else func(
                     [clean for _, clean, _ in items for _ in range(n_ch)],
                     [image[b, c] for b, _, _ in items for c in range(n_ch)],
@@ -544,6 +585,7 @@ def featurize(
         corr_feats,
         _fused_correlation(config, corr_feats),
         _fused_zernike(config, core_funcs),
+        None if is_3d else _fused_granularity(config, core_funcs),
     )
     # Rows stay image-major, then mask type, as when measuring image by image.
     all_blocks = [block for b in batch_idx for block in measured[b][0]]
@@ -724,6 +766,39 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _FusedZernike | None:
         core_funcs["zernike"],
         core_funcs["radial_zernikes"],
     )
+
+
+def _fused_granularity(config: dict, core_funcs: dict) -> _FusedGranularity | None:
+    """Granularity of every mask type in one numba call, or ``None``.
+
+    Only the per-object readback of the granularity spectrum depends on the mask;
+    the subsampled image, its background and the spectrum steps depend on the image
+    alone. With the numba backend and 2D images, the call computes them once per
+    image and channel and reads back every mask type; the results equal the
+    per-mask-type calls exactly.
+    """
+    from cp_measure import _ACCELERATOR
+
+    if (
+        _ACCELERATOR != "numba"
+        or not config["granularity"]
+        or "granularity" not in core_funcs
+    ):
+        return None
+    params = dict(config["granularity_params"])
+    allowed = {
+        "subsample_size",
+        "image_sample_size",
+        "element_size",
+        "granular_spectrum_length",
+        "precision",
+        "zero_signal_policy",
+    }
+    if not set(params) <= allowed:
+        return None
+    from cp_measure.core.numba.measuregranularity import _granularity_shared
+
+    return _granularity_shared, params, core_funcs["granularity"]
 
 
 def _warn_2d_only_in_3d(config: dict) -> None:
