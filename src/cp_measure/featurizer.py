@@ -648,8 +648,8 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _FusedZernike | None:
 
     With the numba backend, when both are enabled with the same degree and boundary
     mode, the radial pass measures the shape moments as one more weight row of ones,
-    so each mask's Zernike basis is evaluated once. The results agree with the
-    separate calls to rounding (see the measurement notes).
+    so each mask's Zernike basis is evaluated once. The results equal the separate
+    calls exactly.
     """
     from cp_measure import _ACCELERATOR
 
