@@ -82,6 +82,9 @@ _EDGE_KEYS = (
 def _intensity_2d(mask, pixels, edge, legacy):
     """One 2D image through :func:`fill_intensity_2d`; a bool mask is read as uint8."""
     mask, pixels = native(mask), native(pixels)
+    # Numba cannot lower float16 arrays; widen losslessly to float64.
+    if pixels.dtype == numpy.float16:
+        pixels = pixels.astype(numpy.float64)
     if mask.dtype == numpy.bool_:
         mask = mask.view(numpy.uint8)
     nobj = int(mask.max()) if mask.size else 0
@@ -173,6 +176,9 @@ def _intensity_volume(
     max_y = numpy.zeros(nobjects)
     max_z = numpy.zeros(nobjects)
 
+    # Numba cannot lower float16 arrays; widen losslessly to float64.
+    if pixels.dtype == numpy.float16:
+        pixels = pixels.astype(numpy.float64)
     values, seg0, xc, yc, zc = flatten_numba(
         numpy.ascontiguousarray(masks),
         numpy.ascontiguousarray(pixels),
