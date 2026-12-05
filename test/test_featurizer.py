@@ -439,7 +439,11 @@ def test_fused_numba_zernikes_equal_separate_calls(monkeypatch, options, layout)
 @pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
 @pytest.mark.parametrize(
     "params",
-    [{}, {"subsample_size": 1.0, "image_sample_size": 0.5}, {"precision": "float64"}],
+    [
+        {},
+        {"subsample_size": 1.0, "image_sample_size": 0.5},
+        {"precision": "float64", "zero_signal_policy": "epsilon_floor"},
+    ],
 )
 def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
     # Every mask type's granularity comes from one spectrum per image and channel;
@@ -465,6 +469,8 @@ def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
         masks,
         make_featurizer_config(["a", "b", "c"], objects=["x", "y", "z"], **options),
     )
+    # The reference is the plain per-mask-type call (get_granularity), unfused.
+    monkeypatch.setattr(featurizer, "_fused_granularity", lambda *_: None)
     alone = [
         featurize(
             image,
