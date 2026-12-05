@@ -190,7 +190,7 @@ def _check_numpy_sum_and_var(n):
 @requires_numba
 @pytest.mark.parametrize("nan", [False, True])
 def test_dense_ranks_match_the_reference_for_every_block_size(nan):
-    """Comparison sort below 256 values, 8-bit radix up to 2**16, 16-bit radix
+    """Comparison sort below 256 values, radix sort over the varying key bits
     above; NaN blocks keep the comparison sort. Ties, -0.0 and empty blocks."""
     from cp_measure.core.numba._colocalization import dense_ranks_grouped
 
