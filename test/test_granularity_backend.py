@@ -379,6 +379,18 @@ def test_3d_matches_baseline(sub, img, dtype, precision):
     _assert_same_or_same_error(mask, pixels, **params)
 
 
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("dtype", [numpy.uint8, numpy.uint64, ">i4"])
+def test_label_dtypes_match_int32(ndim, dtype):
+    # The kernels read the caller's labels where they fit intp (uint64 is cast:
+    # bincount rejects it); every dtype gives the int32 values bit for bit.
+    mask, pixels = _scene() if ndim == 2 else _volume()
+    expected = gran_numba(mask, pixels)
+    actual = gran_numba(mask.astype(dtype), pixels)
+    for key in expected:
+        numpy.testing.assert_array_equal(actual[key], expected[key], err_msg=key)
+
+
 @pytest.mark.parametrize("shape", [(1, 17, 15), (2, 17, 15), (3, 1, 15), (4, 7, 17)])
 @pytest.mark.parametrize("sub", [0.25, 0.5, 1.0])
 @pytest.mark.parametrize("has_objects", [False, True])

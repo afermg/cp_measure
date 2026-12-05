@@ -463,6 +463,9 @@ def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
     masks[:, 1, 6:16, 30:46] = 1
     masks[1, 1] = 0
     masks[:, 2, 2:46, 2:50] = 2
+    # Read-only: kernels must never write the masks, and the 1..N type (kept as
+    # the caller's array) must mix with the relabelled ones.
+    masks.setflags(write=False)
     options = {**ALL_OFF, "granularity": True, "granularity_params": params}
     fused = featurize(
         image,
