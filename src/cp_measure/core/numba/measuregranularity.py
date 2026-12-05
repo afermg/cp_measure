@@ -34,6 +34,9 @@ from cp_measure._precision import Precision, promote_float_pixels, validate_prec
 from cp_measure.core.numba._granularity import (
     bilinear_resample_2d,
     granularity_spectrum_2d,
+    label_sums,
+    spectrum_sums_2d,
+    _spectrum_values,
     granularity_spectrum_3d,
     readback_tables,
     subtract_background_2d,
@@ -203,15 +206,38 @@ def _granularity_2d(
         }
     if orig_pixels.dtype == numpy.float16 and subsample_size >= 1:
         orig_pixels = orig_pixels.astype(numpy.float64)
-    resample = subsample_size < 1 or image_sample_size < 1
-    if resample and orig_pixels.dtype not in (numpy.float32, numpy.float64):
-        # scipy's map_coordinates error, which the baseline raises here (float16)
-        raise RuntimeError("data type not supported")
+    _check_resample_dtype(orig_pixels, subsample_size, image_sample_size)
     if readback is None:
         readback = _readback(orig_mask, subsample_size)
     if readback is None:  # no objects -> baseline returns empty arrays
         return {f"Granularity_{g}": numpy.zeros((0,)) for g in range(1, ng + 1)}
+    pixels = _working_image_2d(
+        orig_pixels, new_shape, subsample_size, image_sample_size, element_size
+    )
 
+    # 3. Spectrum: disk(1) erosion + cascaded reconstruction and the per-object
+    # readback (dense labels 1..max, like the baseline), all in one kernel call
+    mask, counts, tables = readback
+    spectrum = granularity_spectrum_2d(
+        pixels, ng, mask, orig_pixels, counts, *tables, epsilon_floor
+    )
+    return {f"Granularity_{g}": spectrum[g - 1] for g in range(1, ng + 1)}
+
+
+def _check_resample_dtype(pixels, subsample_size, image_sample_size):
+    if (subsample_size < 1 or image_sample_size < 1) and pixels.dtype not in (
+        numpy.float32,
+        numpy.float64,
+    ):
+        # scipy's map_coordinates error, which the baseline raises here (float16)
+        raise RuntimeError("data type not supported")
+
+
+def _working_image_2d(
+    orig_pixels, new_shape, subsample_size, image_sample_size, element_size
+):
+    """The 2D spectrum's working image: the subsampled image minus its background.
+    It depends only on the image, not on the mask."""
     # 1. Subsample image (bit-exact with the baseline's order-1 map_coordinates).
     # The baseline also resamples the mask here but never reads it (the spectrum
     # loop uses orig_mask), so we skip that dead order-0 resample.
@@ -242,13 +268,141 @@ def _granularity_2d(
         *(float(b - 1) / float(n - 1) for b, n in zip(back_shape, new_shape)),
     )
 
-    # 3. Spectrum: disk(1) erosion + cascaded reconstruction and the per-object
-    # readback (dense labels 1..max, like the baseline), all in one kernel call
-    mask, counts, tables = readback
-    spectrum = granularity_spectrum_2d(
-        pixels, ng, mask, orig_pixels, counts, *tables, epsilon_floor
+    return pixels
+
+
+def _granularity_2d_masks(
+    orig_masks,
+    orig_pixels,
+    subsample_size,
+    image_sample_size,
+    element_size,
+    ng,
+    readbacks,
+    epsilon_floor=False,
+):
+    """:func:`_granularity_2d` of one image for several masks: the working image and
+    its spectrum steps are computed once, and every step is read back for all masks
+    in one pass over their concatenated readback tables (labels offset per mask).
+    Each label's sums run in the same order, so each result equals the one-mask
+    call. ``readbacks`` are the masks' :func:`_readback` results."""
+    orig_shape = orig_pixels.shape
+    new_shape = (
+        tuple(int(n * subsample_size) for n in orig_shape)
+        if subsample_size < 1
+        else orig_shape
     )
-    return {f"Granularity_{g}": spectrum[g - 1] for g in range(1, ng + 1)}
+    if min(new_shape) < 2:
+        return [
+            _granularity_2d(
+                m,
+                orig_pixels,
+                subsample_size,
+                image_sample_size,
+                element_size,
+                ng,
+                rb,
+                epsilon_floor,
+            )
+            for m, rb in zip(orig_masks, readbacks)
+        ]
+    if orig_pixels.dtype == numpy.float16 and subsample_size >= 1:
+        orig_pixels = orig_pixels.astype(numpy.float64)
+    _check_resample_dtype(orig_pixels, subsample_size, image_sample_size)
+    empty = {f"Granularity_{g}": numpy.zeros((0,)) for g in range(1, ng + 1)}
+    present = [i for i, rb in enumerate(readbacks) if rb is not None]
+    results = [dict(empty) for _ in readbacks]
+    if not present:
+        return results
+    pixels = _working_image_2d(
+        orig_pixels, new_shape, subsample_size, image_sample_size, element_size
+    )
+    starts, cells, values, bases = [], [], [], []
+    label_base = nnz = 0
+    for i in present:
+        _, counts, (s_i, c_i, v_i) = readbacks[i]
+        bases.append(label_base)
+        starts.append(s_i[:-1] + nnz)
+        cells.append(c_i)
+        values.append(v_i)
+        label_base += s_i.size - 1
+        nnz += c_i.size
+    starts.append(numpy.array([nnz], numpy.int64))
+    steps = spectrum_sums_2d(
+        pixels,
+        ng,
+        numpy.concatenate(starts),
+        numpy.concatenate(cells),
+        numpy.concatenate(values),
+    )
+    for i, base in zip(present, bases):
+        mask, counts, _ = readbacks[i]
+        n = counts.size
+        spectrum = _spectrum_values(
+            label_sums(mask, orig_pixels, n),
+            numpy.ascontiguousarray(steps[:, base : base + n + 1]),
+            counts,
+            epsilon_floor,
+        )
+        results[i] = {f"Granularity_{g}": spectrum[g - 1] for g in range(1, ng + 1)}
+    return results
+
+
+def _granularity_shared(
+    masks,
+    pixels,
+    subsample_size: float = 0.25,
+    image_sample_size: float = 0.25,
+    element_size: int = 10,
+    granular_spectrum_length: int = 16,
+    *,
+    precision: Precision = "input",
+    zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
+):
+    """Featurizer-only: :func:`get_granularity` of 2D images, each measured with
+    several masks. ``masks[i]`` is the list of masks of ``pixels[i]``; entries
+    whose masks are the same arrays (the channels of one image) share their
+    readback tables. Returns, per entry, one result dict per mask, equal to
+    :func:`get_granularity` of that mask and image; the image-only work (subsample,
+    background, spectrum steps) runs once per entry instead of once per mask.
+    """
+    if zero_signal_policy not in ("nan", "epsilon_floor"):
+        raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
+    validate_precision(precision)
+    distinct = {}
+    for entry in masks:
+        for mask in entry:
+            distinct.setdefault(memory_key(mask), mask)
+    keys = list(distinct)
+    readbacks = dict(
+        zip(
+            keys,
+            map_images(
+                lambda k: _readback(distinct[k], subsample_size),
+                keys,
+                pixels=sum(m.size for m in distinct.values()),
+            ),
+        )
+    )
+
+    def one(i):
+        image = promote_float_pixels(native(pixels[i]), precision)
+        if image.dtype.kind in "biu":
+            image = image.astype(numpy.float64)
+        return _granularity_2d_masks(
+            masks[i],
+            image,
+            subsample_size,
+            image_sample_size,
+            element_size,
+            granular_spectrum_length,
+            [readbacks[memory_key(m)] for m in masks[i]],
+            zero_signal_policy == "epsilon_floor",
+        )
+
+    return map_images(
+        one, range(len(pixels)), pixels=sum(numpy.size(p) for p in pixels)
+    )
 
 
 def _granularity_3d(
