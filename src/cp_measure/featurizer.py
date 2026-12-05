@@ -36,6 +36,9 @@ from cp_measure.primitives.parallel import map_images
 _Measurement = Callable[..., list[dict[str, np.ndarray]]]  # batch in, one dict per item
 _Feature = tuple[_Measurement, dict]  # measurement function, keyword arguments
 _CorrelationFeature = tuple[_Measurement, dict, bool]  # plus once-per-pair flag
+# Shape and radial Zernike measured together:
+# (function, kwargs, shape function, radial function)
+_FusedZernike = tuple[Callable, dict, _Measurement, _Measurement]
 _CHANNEL_FEATURE_NAMES = (
     "intensity",
     "texture",
@@ -237,6 +240,7 @@ def _featurize_batch(
     shape_feats: list[_Feature],
     channel_feats: list[_Feature],
     corr_feats: list[_CorrelationFeature],
+    fused_zernike: _FusedZernike | None = None,
 ) -> tuple[dict[int, tuple[list[np.ndarray], list[tuple]]], list[str]]:
     """Measure the batch items ``batch_idx`` with pre-resolved names and features.
 
@@ -277,10 +281,25 @@ def _featurize_batch(
             continue
         results: list[dict[str, np.ndarray]] = [{} for _ in items]
 
+        # ``fused_zernike`` (see :func:`_fused_zernike`) measures shape and radial
+        # Zernike in one call; its results replace both features' calls in place.
+        shape_zernike = radial_zernike = None
+        if fused_zernike is not None and n_ch:
+            func, params, shape_zernike, radial_zernike = fused_zernike
+            radial_out, shape_out = func(
+                [clean for _, clean, _ in items for _ in range(n_ch)],
+                [image[b, c] for b, _, _ in items for c in range(n_ch)],
+                **params,
+            )
+            shape_out = shape_out[::n_ch]  # one per image
+
         # Shape features are purely geometric and ignore pixel values. One call
         # per feature over the whole batch.
         for func, params in shape_feats:
-            outputs = func([clean for _, clean, _ in items], None, **params)
+            if func is shape_zernike:
+                outputs = shape_out
+            else:
+                outputs = func([clean for _, clean, _ in items], None, **params)
             for result, output in zip(results, outputs, strict=True):
                 result.update(output)
 
@@ -290,7 +309,9 @@ def _featurize_batch(
         # fails if the backend returned the wrong count. Columns stay channel-major.
         per_feature = [
             _batch_results(
-                func(
+                radial_out
+                if func is radial_zernike
+                else func(
                     [clean for _, clean, _ in items for _ in range(n_ch)],
                     [image[b, c] for b, _, _ in items for c in range(n_ch)],
                     **params,
@@ -482,6 +503,7 @@ def featurize(
         shape_feats,
         channel_feats,
         corr_feats,
+        _fused_zernike(config, core_funcs),
     )
     # Rows stay image-major, then mask type, as when measuring image by image.
     all_blocks = [block for b in batch_idx for block in measured[b][0]]
@@ -619,6 +641,49 @@ def _collect_shape_features(config: dict, core_funcs: dict) -> list[_Feature]:
     if config["feret"] and "feret" in core_funcs:
         feats.append((core_funcs["feret"], {}))
     return feats
+
+
+def _fused_zernike(config: dict, core_funcs: dict) -> _FusedZernike | None:
+    """Shape and radial Zernike in one numba call per mask type, or ``None``.
+
+    With the numba backend, when both are enabled with the same degree and boundary
+    mode, the radial pass measures the shape moments as one more weight row of ones,
+    so each mask's Zernike basis is evaluated once. The results agree with the
+    separate calls to rounding (see the measurement notes).
+    """
+    from cp_measure import _ACCELERATOR
+
+    if (
+        _ACCELERATOR != "numba"
+        or not (config["zernike"] and config["radial_zernikes"])
+        or "zernike" not in core_funcs
+        or "radial_zernikes" not in core_funcs
+    ):
+        return None
+    shape = dict(config["zernike_params"])
+    radial = dict(config["radial_zernikes_params"])
+    if not set(shape) <= {"zernike_numbers", "legacy_boundary"} or not set(radial) <= {
+        "zernike_degree",
+        "legacy_boundary",
+    }:
+        return None
+    degree = radial.get("zernike_degree", 9)
+    legacy = radial.get("legacy_boundary", False)
+    if (
+        shape.get("zernike_numbers", 9) != degree
+        or shape.get("legacy_boundary", False) != legacy
+    ):
+        return None
+    from cp_measure.core.numba.measureobjectintensitydistribution import (
+        _radial_and_shape_zernikes,
+    )
+
+    return (
+        _radial_and_shape_zernikes,
+        {"zernike_degree": degree, "legacy_boundary": legacy},
+        core_funcs["zernike"],
+        core_funcs["radial_zernikes"],
+    )
 
 
 def _warn_2d_only_in_3d(config: dict) -> None:
