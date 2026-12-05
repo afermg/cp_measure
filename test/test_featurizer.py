@@ -8,6 +8,9 @@ skipping, ``is_3d`` rank validation) lives in ``test_featurizer_batch.py``.
 import numpy as np
 import pytest
 
+import cp_measure
+from cp_measure import bulk
+from cp_measure._detect import HAS_NUMBA
 from cp_measure.featurizer import featurize, make_featurizer_config
 
 from conftest import ALL_OFF, CELL_PAINTING_CHANNELS, SIZE_2D, get_rng
@@ -381,3 +384,106 @@ def test_batch_matrix_is_c_ordered_rows_in_image_order():
     total = data[:, columns.index("Intensity_IntegratedIntensity__DNA")]
     expected = [image[b, 0][masks[b, 0] == label].sum() for b, _, label in rows]
     np.testing.assert_allclose(total, expected, rtol=1e-6)
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {
+            "zernike_params": {"legacy_boundary": True},
+            "radial_zernikes_params": {"legacy_boundary": True},
+        },
+        {"zernike_params": {"zernike_numbers": 5}},
+    ],
+)
+@pytest.mark.parametrize("layout", ["contiguous", "read-only", "channel-last"])
+def test_fused_numba_zernikes_equal_separate_calls(monkeypatch, options, layout):
+    # Shape Zernike rides in the radial pass as a weight row of ones; each row's sums
+    # do not depend on the others, so the output equals each family measured alone.
+    # Read-only and strided images must keep working in the fused pass.
+    from cp_measure.bulk import get_core_measurements
+    from cp_measure.featurizer import _fused_zernike
+
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    rng = np.random.default_rng(3)
+    image = rng.random((2, 3, 40, 44))
+    if layout == "read-only":
+        image.setflags(write=False)
+    elif layout == "channel-last":
+        image = np.moveaxis(np.ascontiguousarray(np.moveaxis(image, 1, -1)), -1, 1)
+    masks = np.zeros((2, 2, 40, 44), dtype=np.int32)
+    masks[:, 0, 3:15, 4:20] = 1
+    masks[:, 0, 20:36, 10:30] = 2
+    masks[:, 1, 5:12, 25:40] = 3
+    masks[:, 1, 30, 2] = 4  # single pixel: zero radius
+
+    def run(**flags):
+        cfg = make_featurizer_config(
+            ["a", "b", "c"], objects=["x", "y"], **{**ALL_OFF, **flags}, **options
+        )
+        return cfg, featurize(image, masks, cfg)
+
+    cfg, (data, columns, rows) = run(zernike=True, radial_zernikes=True)
+    if options != {"zernike_params": {"zernike_numbers": 5}}:
+        assert _fused_zernike(cfg, get_core_measurements(sanitize=False)) is not None
+    for family in ("zernike", "radial_zernikes"):
+        _, (alone, alone_columns, alone_rows) = run(**{family: True})
+        assert alone_rows == rows
+        np.testing.assert_array_equal(
+            alone, data[:, [columns.index(c) for c in alone_columns]]
+        )
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"subsample_size": 1.0, "image_sample_size": 0.5},
+        {"precision": "float64", "zero_signal_policy": "epsilon_floor"},
+    ],
+)
+def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
+    # Every mask type's granularity comes from one spectrum per image and channel;
+    # each mask type's values equal measuring it on its own. The second image has
+    # no objects in its second mask type.
+    from cp_measure import featurizer
+
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    assert featurizer._fused_granularity(
+        make_featurizer_config(["a"]), bulk.get_core_measurements(sanitize=False)
+    )
+    rng = np.random.default_rng(5)
+    image = rng.random((2, 3, 48, 52)).astype(np.float32)
+    masks = np.zeros((2, 3, 48, 52), dtype=np.int32)
+    masks[:, 0, 4:20, 5:24] = 3
+    masks[:, 0, 26:44, 10:40] = 9
+    masks[:, 1, 6:16, 30:46] = 1
+    masks[1, 1] = 0
+    masks[:, 2, 2:46, 2:50] = 2
+    # Read-only: kernels must never write the masks, and the 1..N type (kept as
+    # the caller's array) must mix with the relabelled ones.
+    masks.setflags(write=False)
+    options = {**ALL_OFF, "granularity": True, "granularity_params": params}
+    fused = featurize(
+        image,
+        masks,
+        make_featurizer_config(["a", "b", "c"], objects=["x", "y", "z"], **options),
+    )
+    # The reference is the plain per-mask-type call (get_granularity), unfused.
+    monkeypatch.setattr(featurizer, "_fused_granularity", lambda *_: None)
+    alone = [
+        featurize(
+            image,
+            masks[:, [j]],
+            make_featurizer_config(["a", "b", "c"], objects=[name], **options),
+        )
+        for j, name in enumerate(["x", "y", "z"])
+    ]
+    for j, (data, cols, rows) in enumerate(alone):
+        picked = [i for i, row in enumerate(fused[2]) if row[1] == ["x", "y", "z"][j]]
+        assert [fused[2][i] for i in picked] == rows
+        assert fused[1] == cols
+        np.testing.assert_array_equal(fused[0][picked], data)
