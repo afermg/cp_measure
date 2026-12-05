@@ -64,20 +64,18 @@ _BLOCK = 64
 
 
 @njit(cache=True, nogil=True)
-def _padded_lut(lut, nterms, m_arr):
+def _padded_lut(lut, nterms):
     """The Horner table with leading zeros, so every polynomial runs the same number
     of terms (a zero leading term leaves the sum at 0, or NaN for a NaN radius, as the
-    unpadded loop does). Returns ``(lut, m)``."""
+    unpadded loop does)."""
     K = lut.shape[0]
     T = 0
     for k in range(K):
         T = max(T, nterms[k])
     padded = np.zeros((K, T))
-    m = np.zeros(K, np.int64)
     for k in range(K):
         padded[k, T - nterms[k] :] = lut[k, : nterms[k]]
-        m[k] = m_arr[k]
-    return padded, m
+    return padded
 
 
 # fastmath=False, set explicitly so the caller's fastmath is not inherited: the
@@ -97,13 +95,13 @@ def _load_block(xm, ym, start, size, x, y, r2):
 # Thread-safety: every call allocates its own sums and block scratch and only reads
 # its inputs, so batches can run on threads.
 @njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
-def _block_moments(weights, xm, ym, seg, table, m_pad, K, n, unit_disk_edge):
-    """The kernel of :func:`zernike_moments_channels`; ``table``/``m_pad`` from
+def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
+    """The kernel of :func:`zernike_moments_channels`; ``table`` from
     :func:`_padded_lut`.
 
     For each block of :data:`_BLOCK` pixels the basis is evaluated with pixels
-    innermost, so the loops vectorize. Each run of consecutive pixels of one object then adds
-    ``sum(weight * basis)`` into that object, a dot product per image and
+    innermost, so the loops vectorize. Each run of consecutive pixels of one object
+    then adds ``sum(weight * basis)`` into that object, a dot product per image and
     polynomial. ``reassoc``/``contract`` let those sums vectorize and use FMA; they
     change only rounding (NaN and infinity still propagate). The ``r²`` of the
     unit-disk test is computed without them, by :func:`_load_block`.
@@ -113,7 +111,7 @@ def _block_moments(weights, xm, ym, seg, table, m_pad, K, n, unit_disk_edge):
     C = weights.shape[0]
     max_m = 0
     for k in range(rows):
-        max_m = max(max_m, m_pad[k])
+        max_m = max(max_m, m_arr[k])
     # Real parts in the first ``rows`` columns, imaginary in the rest.
     sums = np.zeros((C, n, 2 * rows))
     x = np.zeros(_BLOCK)
@@ -140,7 +138,7 @@ def _block_moments(weights, xm, ym, seg, table, m_pad, K, n, unit_disk_edge):
                 c = table[k, t]
                 for p in range(_BLOCK):
                     radial[p] = radial[p] * r2[p] + c
-            m = m_pad[k]
+            m = m_arr[k]
             real = basis[k]
             imag = basis[rows + k]
             for p in range(_BLOCK):
@@ -164,10 +162,10 @@ def _block_moments(weights, xm, ym, seg, table, m_pad, K, n, unit_disk_edge):
                             total += w[q] * b[q]
                         row[j] += total
             lo = hi
-    vr = sums[:, :, :K].copy()
-    vi = sums[:, :, rows : rows + K].copy()
-    for k in range(K):
-        if m_pad[k] == 0:
+    vr = sums[:, :, :rows].copy()
+    vi = sums[:, :, rows:].copy()
+    for k in range(rows):
+        if m_arr[k] == 0:
             # The NumPy reference keeps the m=0 imaginary sum identically zero, even
             # for nonfinite weights or zero-radius objects.
             vi[:, :, k] = 0.0
@@ -196,15 +194,13 @@ def zernike_moments_channels(
     times the weights to rounding; the ``m = 0`` imaginary sums are exactly zero.
     ``unit_disk_edge=1.0`` restores the historical strict boundary cutoff.
     """
-    table, m_pad = _padded_lut(lut, nterms, m_arr)
     return _block_moments(
         np.ascontiguousarray(weights, dtype=np.float64),
         xm,
         ym,
         seg,
-        table,
-        m_pad,
-        len(lut),
+        _padded_lut(lut, nterms),
+        m_arr,
         n,
         unit_disk_edge,
     )
@@ -331,21 +327,9 @@ def zernike_moments_per_object(
     if legacy_boundary:
         seg, keep, ym, xm, radii = _zernike_coords(labels)
         counts = np.bincount(seg, minlength=len(radii)).astype(np.float64)
-        if pixels is None:
-            vr, vi = zernike_moments(
-                np.ones(len(seg)),
-                xm,
-                ym,
-                seg,
-                lut,
-                nterms,
-                m_arr,
-                len(radii),
-                unit_disk_edge=1.0,
-            )
-            return vr[None], vi[None], radii, counts
-        weights = np.ones((len(pixels) + ones_row, len(seg)))
-        for c, image in enumerate(pixels):
+        rows = 1 if pixels is None else len(pixels) + ones_row
+        weights = np.ones((rows, len(seg)))
+        for c, image in enumerate(pixels or ()):
             weights[c] = image[keep]
     elif pixels is None:
         vr, vi, radii, counts = _shape_sums(labels, lut, nterms, m_arr)
