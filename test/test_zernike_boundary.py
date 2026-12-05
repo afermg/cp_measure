@@ -122,6 +122,21 @@ def test_legacy_matches_unmodified_centrosome(measurement, feature, scene, degre
     assert_features_equal(actual, expected)
 
 
+def test_legacy_keeps_pixels_on_the_circle(measurement, feature):
+    # The corners of a 7x5 rectangle have r² of exactly 1.0, which the strict legacy
+    # cutoff keeps; a fused multiply-add in r² rounds them just outside.
+    masks = np.zeros((9, 7), dtype=np.int32)
+    masks[1:8, 1:6] = 1
+    pixels = np.random.default_rng(0).random(masks.shape)
+    expected = (
+        shape_reference(masks, 9, legacy_boundary=True)
+        if feature == "zernike"
+        else radial_reference(masks, pixels, 9, legacy_boundary=True)
+    )
+    actual = measurement(masks, pixels, 9, legacy_boundary=True)
+    assert_features_equal(actual, expected)
+
+
 def test_default_is_corrected_and_legacy_changes_boundary_membership(
     measurement,
     feature,

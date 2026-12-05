@@ -40,6 +40,7 @@ from cp_measure.core.numba._radial import (
     radial_cv,
     radial_object,
 )
+from cp_measure.core.measureobjectsizeshape import _zernike_features
 from cp_measure.core.numba._zernike import (
     _pixel_tuple,
     zernike_per_image,
@@ -82,6 +83,33 @@ def get_radial_zernikes(
         max_workers=max_workers,
         legacy_boundary=legacy_boundary,
     )
+
+
+def _radial_and_shape_zernikes(
+    labels,
+    pixels,
+    zernike_degree: int = 9,
+    *,
+    legacy_boundary: bool = False,
+):
+    """Featurizer-only: :func:`get_radial_zernikes` of every entry and the numba
+    ``get_zernike`` of its mask, from one basis pass per mask (the shape moments are
+    one more weight row of ones). Returns ``(radial, shape)``, a list each, one
+    entry per input entry; entries of one mask share their shape dict.
+    """
+    pairs = zernike_per_image(
+        labels,
+        pixels,
+        zernike_degree,
+        lambda vr, vi, _radii, counts, indexes: _radial_zernike_features(
+            vr, vi, counts, indexes
+        ),
+        legacy_boundary=legacy_boundary,
+        shape=lambda vr, vi, radii, _counts, indexes: _zernike_features(
+            vr, vi, radii, indexes
+        ),
+    )
+    return [radial for radial, _ in pairs], [shape for _, shape in pairs]
 
 
 def get_radial_distribution(
