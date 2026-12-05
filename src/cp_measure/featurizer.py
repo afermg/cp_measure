@@ -349,7 +349,14 @@ def _featurize_batch(
         # The fused call runs one task per image, the separate calls one per pair:
         # fuse only when the images alone fill the threads.
         # ponytail: a fixed cutoff; split fused tasks by pair if small batches matter.
-        if fused_corr is not None and n_ch > 1 and len(items) >= _usable_cpus():
+        # The fused kernel takes float pixels; other dtypes fall back to the NumPy
+        # references, which separate calls run (and warn) family by family.
+        if (
+            fused_corr is not None
+            and n_ch > 1
+            and len(items) >= _usable_cpus()
+            and image.dtype.newbyteorder("=") in (np.float32, np.float64)
+        ):
             func, params, _ = fused_corr
             unordered = list(itertools.combinations(range(n_ch), 2))
             for i, row in enumerate(measure_pairs(func, params, unordered)):
