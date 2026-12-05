@@ -1,6 +1,7 @@
 """Costes fits each pair once by default without changing other correlations."""
 
 import itertools
+import warnings
 
 import numpy as np
 import pytest
@@ -10,7 +11,6 @@ from cp_measure import bulk, featurizer
 from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.featurizer import featurize, make_featurizer_config
-from cp_measure.primitives import parallel
 
 from conftest import ALL_OFF
 
@@ -249,7 +249,7 @@ def test_empty_fov_and_auto_names(monkeypatch, accelerator):
 
 
 @pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
-@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.float64])
+@pytest.mark.parametrize("dtype", [np.uint8, np.float16, np.float32, ">f8"])
 @pytest.mark.parametrize(
     "options",
     [
@@ -272,10 +272,18 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
     if dtype is not np.uint8:
         image = (image / 255).astype(dtype)  # Costes needs pixels in [0, 1]
     options = {"correlation_costes_params": {"scale_max": 255}, **options}
+    image[0, :, 1:6, 1:6] = 0  # undefined Pearson and Costes warn in family order
     cfg = config(**options)
-    fused = featurize(image, masks, cfg)
+    with warnings.catch_warnings(record=True) as fused_warnings:
+        warnings.simplefilter("always")
+        fused = featurize(image, masks, cfg)
     monkeypatch.setattr(featurizer, "_fused_correlation", lambda *_: None)
-    separate = featurize(image, masks, cfg)
+    with warnings.catch_warnings(record=True) as separate_warnings:
+        warnings.simplefilter("always")
+        separate = featurize(image, masks, cfg)
+    assert [str(w.message) for w in fused_warnings] == [
+        str(w.message) for w in separate_warnings
+    ]
     assert fused[1] == separate[1]
     assert fused[2] == separate[2]
     np.testing.assert_array_equal(fused[0], separate[0])
@@ -292,19 +300,3 @@ def test_fused_numba_correlations_reject_invalid_rank_scope(monkeypatch):
     )
     with pytest.raises(ValueError, match="rank_scope"):
         featurize(image.astype(np.float32), masks, cfg)
-
-
-@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
-def test_fused_numba_reference_fallback_keeps_caller_errstate(monkeypatch):
-    # Integer pixels take the NumPy reference, which must run on the calling thread
-    # (the GIL-bound fallback ran serially there before fusing; errstate is per
-    # thread). A constant object makes Pearson divide 0 by 0.
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
-    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
-    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)  # use worker threads
-    image, masks = inputs(False)
-    image[:, :, 1:6, 1:6] = 9
-    masks[1, 1] = masks[1, 0]  # two images per mask type, one task each
-    cfg = config(correlation_costes=False)
-    with np.errstate(invalid="raise"), pytest.raises(FloatingPointError):
-        featurize(image, masks, cfg)

@@ -407,7 +407,9 @@ def _featurize_pairs(
     """Featurizer-only: Pearson, Manders fold, RWC and Costes of channel pairs.
 
     The batch is ``(B, Z, Y, X)`` arrays or lists of ``(Z, Y, X)`` images, as the
-    featurizer passes them: one entry per (image, unordered channel pair). Each mask
+    featurizer passes them: one entry per (image, unordered channel pair), with
+    float32 or float64 pixels (the featurizer measures other dtypes family by
+    family, as their NumPy references emit warnings in that order). Each mask
     is grouped by object once and each of its channels gathered (and ranked) once;
     each pair then runs the fused kernel once for all enabled families. ``thr``,
     ``precision`` and ``rank_scope`` are Manders' and RWC's (the featurizer fuses
@@ -432,26 +434,6 @@ def _featurize_pairs(
             each_volume(masks, pixels_1)[0], each_volume(masks, pixels_2)[0]
         )
     ]
-
-    def reference_pair(m, p1, p2):
-        # Dtypes the kernel cannot handle go to the whole-image references.
-        out = {}
-        if costes is not None:
-            out["costes"] = get_correlation_costes(p1, p2, m, **costes)
-        p1 = promote_float_pixels(native(p1), precision)
-        p2 = promote_float_pixels(native(p2), precision)
-        if pearson:
-            out["pearson"] = reference.get_correlation_pearson(p1, p2, m)
-            out["pearson_swapped"] = reference.get_correlation_pearson(p2, p1, m)
-        if manders_fold:
-            out["manders_fold"] = reference.get_correlation_manders_fold(
-                p1, p2, m, thr=thr, precision=precision
-            )
-        if rwc:
-            out["rwc"] = reference.get_correlation_rwc(
-                p1, p2, m, thr=thr, precision=precision, rank_scope=rank_scope
-            )
-        return out
 
     def compute_mask(group):
         labels = _kernel_labels(items[group[0]][0])
@@ -554,19 +536,7 @@ def _featurize_pairs(
                 )
         return out
 
-    # One task per mask (each mask recurs once per channel pair). The reference
-    # fallback holds the GIL and reads the caller's NumPy state (errstate, buffer
-    # size), so it runs afterwards on the calling thread, as in ``_featurize``.
-    kernel = [
-        _kernel_dtype(p1.dtype, precision) in _KERNEL_DTYPES
-        and _kernel_dtype(p2.dtype, precision) in _KERNEL_DTYPES
-        # Costes divides other dtypes by the scale first: its own call does that.
-        and (
-            costes is None
-            or (p1.dtype in _KERNEL_DTYPES and p2.dtype in _KERNEL_DTYPES)
-        )
-        for _, p1, p2 in items
-    ]
+    # One task per mask (each mask recurs once per channel pair).
     scales = {}
     if costes is not None:
         scipy_ties = costes.get("scipy_ties", False)
@@ -574,25 +544,20 @@ def _featurize_pairs(
         scales = {
             i: reference._costes_scale(p1, p2, costes.get("scale_max"))
             for i, (_, p1, p2) in enumerate(items)
-            if kernel[i]
         }
     by_mask: dict[tuple, list[int]] = {}
     for i, (m, _, _) in enumerate(items):
-        if kernel[i]:
-            by_mask.setdefault(memory_key(m), []).append(i)
+        by_mask.setdefault(memory_key(m), []).append(i)
     groups = list(by_mask.values())
     results: list = [None] * len(items)
-    pixels = sum(items[i][0].size for group in groups for i in group)
-    outs = map_images(compute_mask, groups, pixels=pixels)
+    outs = map_images(compute_mask, groups, pixels=sum(m.size for m, _, _ in items))
     for group, out in zip(groups, outs):
         for i, features in zip(group, out):
             results[i] = features
-    # Replays, errors and warnings in item order, as separate calls emit them.
-    for i, (m, p1, p2) in enumerate(items):
-        if not kernel[i]:
-            results[i] = reference_pair(m, p1, p2)
-        elif costes is not None:
-            results[i]["costes"] = _finish_costes(results[i]["costes"], M_FASTER, chunk)
+    if costes is not None:
+        # Replays, errors and warnings in item order, as the Costes call emits them.
+        for features in results:
+            features["costes"] = _finish_costes(features["costes"], M_FASTER, chunk)
     return results
 
 
