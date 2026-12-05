@@ -125,7 +125,7 @@ def _run(
 ):
     """Group one ``(Z, Y, X)`` image triple and run the fused kernel, in one call.
 
-    Returns the eleven per-object arrays from ``coloc_per_object`` (empty when the
+    Returns the nine per-object arrays from ``coloc_per_object`` (empty when the
     image holds no objects).
     ``frac32`` is the float32 threshold fraction (:func:`_float32_fraction`), or
     ``None`` when NumPy keeps float32 thresholds in float64.
@@ -404,7 +404,7 @@ def _featurize_pairs(
     rank_scope: str = "object",
     costes: dict | None = None,
 ) -> list[dict[str, dict[str, NDArray[numpy.float64]]]]:
-    """Featurizer-only: Pearson, Manders fold and RWC of a batch of channel pairs.
+    """Featurizer-only: Pearson, Manders fold, RWC and Costes of channel pairs.
 
     The batch is ``(B, Z, Y, X)`` arrays or lists of ``(Z, Y, X)`` images, as the
     featurizer passes them: one entry per (image, unordered channel pair). Each mask
