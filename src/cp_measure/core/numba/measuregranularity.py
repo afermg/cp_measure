@@ -323,19 +323,14 @@ def _granularity_2d_masks(
         )
         # Every mask's start sums in one pass over the full-resolution image.
         masks = tuple(readbacks[i][0] for i in present)
-        if len({m.dtype for m in masks}) > 1:  # numba indexes one-dtype tuples
+        if len({m.dtype for m in masks}) > 1:  # numba indexes one-type tuples
             masks = tuple(m.astype(numpy.intp) for m in masks)
-        starts_sums = label_sums_masks(
-            masks,
-            orig_pixels,
-            numpy.array(bases, numpy.int64),
-        )
-        for i, base in zip(present, bases):
-            _, counts, _ = readbacks[i]
+        starts_sums = label_sums_masks(masks, orig_pixels, bases)
+        for i, lo, hi in zip(present, bases[:-1], bases[1:]):
             spectra[i] = _spectrum_values(
-                numpy.ascontiguousarray(starts_sums[base : base + counts.size + 1]),
-                numpy.ascontiguousarray(steps[:, base : base + counts.size + 1]),
-                counts,
+                starts_sums[lo:hi],
+                numpy.ascontiguousarray(steps[:, lo:hi]),
+                readbacks[i][1],
                 epsilon_floor,
             )
     # no objects -> the baseline returns empty arrays
@@ -498,12 +493,17 @@ def _readback(orig_mask, subsample_size):
     max_label = int(orig_mask.max()) if orig_mask.size else 0
     if (new_shape < 2).any() or max_label == 0:
         return None
-    # The caller's labels when they are native contiguous integers (no copy: the
-    # readbacks of a batch would otherwise hold a copy of every mask).
-    if orig_mask.dtype.kind in "iu":
+    # The caller's labels when they are native contiguous integers that fit intp
+    # (no copy: the readbacks of a batch would otherwise hold a copy of every mask).
+    # uint64 is cast: 3D ``bincount`` rejects it.
+    if orig_mask.dtype.kind in "iu" and numpy.can_cast(orig_mask.dtype, numpy.intp):
         mask = numpy.ascontiguousarray(orig_mask, orig_mask.dtype.newbyteorder("="))
     else:
         mask = numpy.ascontiguousarray(orig_mask, dtype=numpy.intp)
+    # A read-only view, whether or not it is the caller's array: no kernel can write
+    # it, and every mask has one numba type (the shared tuple needs that).
+    mask = mask.view()
+    mask.flags.writeable = False
     scales = tuple(float(n - 1) / float(o - 1) for n, o in zip(new_shape, orig_shape))
     if mask.ndim == 3:  # 3D reads every voxel per step: counts and grid scales only
         counts = numpy.bincount(mask.ravel(), minlength=max_label + 1).astype(float)
