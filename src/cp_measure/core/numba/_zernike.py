@@ -329,7 +329,7 @@ def zernike_moments_per_object(
         counts = np.bincount(seg, minlength=len(radii)).astype(np.float64)
         rows = 1 if pixels is None else len(pixels) + ones_row
         weights = np.ones((rows, len(seg)))
-        for c, image in enumerate(pixels or ()):
+        for c, image in enumerate(() if pixels is None else pixels):
             weights[c] = image[keep]
     elif pixels is None:
         vr, vi, radii, counts = _shape_sums(labels, lut, nterms, m_arr)
