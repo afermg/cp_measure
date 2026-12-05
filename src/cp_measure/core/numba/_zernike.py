@@ -80,6 +80,20 @@ def _padded_lut(lut, nterms, m_arr):
     return padded, m
 
 
+# fastmath=False, set explicitly so the caller's fastmath is not inherited: the
+# unit-disk test compares ``r2`` with the edge, exactly 1.0 in legacy mode, so ``r2``
+# must round as the NumPy backend's ``xm*xm + ym*ym`` (a fused multiply-add moves
+# boundary pixels, such as the corners of a 7x5 rectangle, out of the disk).
+@njit(cache=True, nogil=True, fastmath=False)
+def _load_block(xm, ym, start, size, x, y, r2):
+    """Copy pixels ``start:start + size`` into the block and compute their ``r²``."""
+    for p in range(size):
+        x[p] = xm[start + p]
+        y[p] = ym[start + p]
+    for p in range(_BLOCK):
+        r2[p] = x[p] * x[p] + y[p] * y[p]
+
+
 # Thread-safety: every call allocates its own sums and block scratch and only reads
 # its inputs, so batches can run on threads.
 @njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
@@ -91,7 +105,8 @@ def _block_moments(weights, xm, ym, seg, table, m_pad, K, n, unit_disk_edge):
     innermost, so the loops vectorize. Each run of consecutive pixels of one object then adds
     ``sum(weight * basis)`` into that object, a dot product per image and
     polynomial. ``reassoc``/``contract`` let those sums vectorize and use FMA; they
-    change only rounding (NaN and infinity still propagate).
+    change only rounding (NaN and infinity still propagate). The ``r²`` of the
+    unit-disk test is computed without them, by :func:`_load_block`.
     """
     rows, terms = table.shape
     M = xm.shape[0]
@@ -110,11 +125,8 @@ def _block_moments(weights, xm, ym, seg, table, m_pad, K, n, unit_disk_edge):
     basis = np.empty((2 * rows, _BLOCK))
     for start in range(0, M, _BLOCK):
         size = min(_BLOCK, M - start)
-        for p in range(size):
-            x[p] = xm[start + p]
-            y[p] = ym[start + p]
+        _load_block(xm, ym, start, size, x, y, r2)
         for p in range(_BLOCK):
-            r2[p] = x[p] * x[p] + y[p] * y[p]
             zr[0, p] = 1.0
             zi[0, p] = 0.0
         for m in range(1, max_m + 1):  # z^m = z^(m-1) * (y + i x)
