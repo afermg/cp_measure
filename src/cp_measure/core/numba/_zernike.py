@@ -250,11 +250,12 @@ def _shape_sums(labels, lut, nterms, m_arr):
 
 
 @njit(cache=True, nogil=True)
-def _weighted_coords(labels, pixels):
+def _weighted_coords(labels, pixels, ones_row):
     """:func:`_object_coords` plus each foreground pixel's value in every image of the
-    tuple ``pixels``, as float64 ``(C, M)`` weights."""
+    tuple ``pixels``, as float64 ``(C, M)`` weights; with ``ones_row``, one more row
+    of ones after them."""
     seg, rows, cols, ym, xm, radii, counts = _object_coords(labels)
-    weights = np.empty((len(pixels), seg.size))
+    weights = np.ones((len(pixels) + ones_row, seg.size))
     for c in range(len(pixels)):
         image = pixels[c]
         for i in range(seg.size):
@@ -274,12 +275,15 @@ def _pixel_tuple(pixels):
     return tuple(np.ascontiguousarray(p, dtype=np.float64) for p in pixels)
 
 
-def zernike_moments_per_object(labels, pixels, coeffs, *, legacy_boundary=False):
+def zernike_moments_per_object(
+    labels, pixels, coeffs, *, legacy_boundary=False, ones_row=False
+):
     """Per-object weighted-complex Zernike sums shared by both 2D backends.
 
     Same contract as :func:`cp_measure.utils._zernike_scores` for every intensity image
     in ``pixels`` (a list; the weighted, radial case) or for ``None`` (the unweighted
     shape case). The coordinates and the basis are computed once for all images.
+    ``ones_row`` (weighted only) adds the unweighted sums after the images'.
     ``coeffs`` is :func:`zernike_coeffs`. Returns ``(vr, vi, radii, counts)`` with
     ``vr``/``vi`` of shape ``(C, n, K)``.
     Legacy mode uses centrosome's coordinate setup as well as the strict cutoff:
@@ -304,18 +308,20 @@ def zernike_moments_per_object(labels, pixels, coeffs, *, legacy_boundary=False)
                 unit_disk_edge=1.0,
             )
             return vr[None], vi[None], radii, counts
-        weights = np.stack([image[keep].astype(np.float64) for image in pixels])
+        weights = np.ones((len(pixels) + ones_row, len(seg)))
+        for c, image in enumerate(pixels):
+            weights[c] = image[keep]
     elif pixels is None:
         vr, vi, radii, counts = _shape_sums(labels, lut, nterms, m_arr)
         return vr[None], vi[None], radii, counts
     else:
         seg, ym, xm, radii, counts, weights = _weighted_coords(
-            labels, _pixel_tuple(pixels)
+            labels, _pixel_tuple(pixels), ones_row
         )
     unit_disk_edge = 1.0 if legacy_boundary else _UNIT_DISK_EDGE
     n = len(radii)
     if n == 0:
-        empty = np.zeros((len(pixels), 0, len(lut)))
+        empty = np.zeros((len(weights), 0, len(lut)))
         return empty, empty, radii, counts
     vr, vi = zernike_moments_channels(
         weights, xm, ym, seg, lut, nterms, m_arr, n, unit_disk_edge
@@ -344,7 +350,7 @@ def zernike_per_image(
     ``features(vr, vi, radii, counts, zernike_indexes)`` names and normalises one
     image's moment sums.
     ``shape`` (weighted only) is the same for the unweighted shape moments of each
-    entry's mask, measured in the same pass as one more image of ones. Each entry
+    entry's mask, measured in the same pass as one more weight row of ones. Each entry
     then becomes ``(features, shape features)``; entries of one mask share the shape
     dict.
     """
@@ -369,14 +375,12 @@ def zernike_per_image(
         groups.setdefault(memory_key(masks_bzyx[i]), []).append(i)
 
     def one(items):
-        images = [pixels_bzyx[i][0] for i in items] if weighted else None
-        if shape is not None:
-            images.append(np.ones_like(images[0]))  # same dtype: no float64 copies
         sums = zernike_moments_per_object(
             masks_bzyx[items[0]][0],
-            images,
+            [pixels_bzyx[i][0] for i in items] if weighted else None,
             coeffs,
             legacy_boundary=legacy_boundary,
+            ones_row=shape is not None,
         )
         vr, vi, radii, counts = sums
         if shape is not None:
@@ -398,8 +402,10 @@ def zernike_per_image(
 
     # Groups are independent; map_images runs them across a thread pool (the nogil
     # zernike_moments kernel releases the GIL) and a single group serially.
-    empty = ({}, {}) if shape is not None else {}
-    results: list = [empty for _ in range(len(masks_bzyx))]
+    # A fresh dict per entry: callers may edit the results.
+    results: list = [
+        ({}, {}) if shape is not None else {} for _ in range(len(masks_bzyx))
+    ]
     grouped = list(groups.values())
     for items, outs in zip(
         grouped,
