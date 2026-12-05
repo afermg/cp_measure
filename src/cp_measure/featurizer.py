@@ -651,13 +651,20 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _FusedZernike | None:
     so each mask's Zernike basis is evaluated once. The results equal the separate
     calls exactly.
     """
-    from cp_measure import _ACCELERATOR
+    from cp_measure._detect import HAS_NUMBA
 
+    if not (HAS_NUMBA and config["zernike"] and config["radial_zernikes"]):
+        return None
+    from cp_measure.core.numba.measureobjectintensitydistribution import (
+        _radial_and_shape_zernikes,
+        get_radial_zernikes,
+    )
+    from cp_measure.core.numba.measureobjectsizeshape import get_zernike
+
+    # Only when the featurizer measures with these numba functions.
     if (
-        _ACCELERATOR != "numba"
-        or not (config["zernike"] and config["radial_zernikes"])
-        or "zernike" not in core_funcs
-        or "radial_zernikes" not in core_funcs
+        core_funcs.get("zernike") is not get_zernike
+        or core_funcs.get("radial_zernikes") is not get_radial_zernikes
     ):
         return None
     shape = dict(config["zernike_params"])
@@ -674,10 +681,6 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _FusedZernike | None:
         or shape.get("legacy_boundary", False) != legacy
     ):
         return None
-    from cp_measure.core.numba.measureobjectintensitydistribution import (
-        _radial_and_shape_zernikes,
-    )
-
     return (
         _radial_and_shape_zernikes,
         {"zernike_degree": degree, "legacy_boundary": legacy},

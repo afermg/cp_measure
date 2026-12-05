@@ -83,85 +83,121 @@ def _padded_lut(lut, nterms):
 # must round as the NumPy backend's ``xm*xm + ym*ym`` (a fused multiply-add moves
 # boundary pixels, such as the corners of a 7x5 rectangle, out of the disk).
 @njit(cache=True, nogil=True, fastmath=False)
-def _load_block(xm, ym, start, size, x, y, r2):
-    """Copy pixels ``start:start + size`` into the block and compute their ``r²``."""
+def _load_chunk(xm, ym, order, start, size, x, y, r2):
+    """Gather pixels ``order[start:start + size]`` into the chunk and compute their
+    ``r²``, without the kernel's fastmath (numba callees inherit it): an FMA puts
+    ``r²`` of a pixel exactly on the enclosing circle above 1, which the strict
+    legacy cutoff then drops."""
     for p in range(size):
-        x[p] = xm[start + p]
-        y[p] = ym[start + p]
-    for p in range(_BLOCK):
+        i = order[start + p]
+        x[p] = xm[i]
+        y[p] = ym[i]
         r2[p] = x[p] * x[p] + y[p] * y[p]
 
 
-# Thread-safety: every call allocates its own sums and block scratch and only reads
+# Thread-safety: every call allocates its own sums and chunk scratch and only reads
 # its inputs, so batches can run on threads.
 @njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
 def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     """The kernel of :func:`zernike_moments_channels`; ``table`` from
     :func:`_padded_lut`.
 
-    For each block of :data:`_BLOCK` pixels the basis is evaluated with pixels
-    innermost, so the loops vectorize. Each run of consecutive pixels of one object
-    then adds ``sum(weight * basis)`` into that object, a dot product per image and
-    polynomial. ``reassoc``/``contract`` let those sums vectorize and use FMA; they
-    change only rounding (NaN and infinity still propagate). The ``r²`` of the
-    unit-disk test is computed without them, by :func:`_load_block`.
+    The pixels are visited object by object (a stable counting sort of ``seg``;
+    free when they already come in object order) in chunks of up to
+    :data:`_BLOCK` pixels: whole objects of at most that size share a chunk, larger
+    objects are cut from their first pixel. Each chunk's basis is evaluated with
+    pixels innermost, so the loops vectorize, and each image adds
+    ``sum(weight * basis)`` per polynomial over each object's pixels in the chunk.
+    The basis is per-pixel arithmetic and each sum covers the same pixels in the same
+    order wherever the object lies, so an object's result does not depend on the
+    other objects. ``reassoc``/``contract``
+    let those sums vectorize and use FMA; they change rounding, which can also flip
+    the sign of a basis value within rounding of a root (an infinite pixel then
+    gives the opposite infinity) or overflow a partial sum of weights near the
+    float64 maximum. The ``r²`` of the unit-disk test is computed without them.
     """
     rows, terms = table.shape
-    M = xm.shape[0]
     C = weights.shape[0]
     max_m = 0
     for k in range(rows):
         max_m = max(max_m, m_arr[k])
+    starts = np.zeros(n + 1, np.int64)
+    for o in seg:
+        if o >= 0:
+            starts[o + 1] += 1
+    for o in range(n):
+        starts[o + 1] += starts[o]
+    fill = starts[:-1].copy()
+    order = np.empty(starts[n], np.int64)
+    for i in range(seg.size):
+        o = seg[i]
+        if o >= 0:
+            order[fill[o]] = i
+            fill[o] += 1
     # Real parts in the first ``rows`` columns, imaginary in the rest.
     sums = np.zeros((C, n, 2 * rows))
     x = np.zeros(_BLOCK)
     y = np.zeros(_BLOCK)
     r2 = np.zeros(_BLOCK)
+    w = np.empty(_BLOCK)
     zr = np.empty((max_m + 1, _BLOCK))
     zi = np.empty((max_m + 1, _BLOCK))
     radial = np.empty(_BLOCK)
     basis = np.empty((2 * rows, _BLOCK))
-    for start in range(0, M, _BLOCK):
-        size = min(_BLOCK, M - start)
-        _load_block(xm, ym, start, size, x, y, r2)
-        for p in range(_BLOCK):
+    o = 0
+    start = 0  # first pixel (in object order) of the next chunk
+    while o < n:
+        if starts[o + 1] - starts[o] > _BLOCK:
+            # A large object: its next piece, cut at multiples of _BLOCK from its
+            # first pixel.
+            end = min(start + _BLOCK, starts[o + 1])
+            last = o + 1
+        else:
+            # Whole small objects while they fit in one chunk.
+            last = o + 1
+            while last < n and starts[last + 1] - start <= _BLOCK:
+                last += 1
+            end = starts[last]
+        size = end - start
+        _load_chunk(xm, ym, order, start, size, x, y, r2)
+        for p in range(size):
             zr[0, p] = 1.0
             zi[0, p] = 0.0
         for m in range(1, max_m + 1):  # z^m = z^(m-1) * (y + i x)
-            for p in range(_BLOCK):
+            for p in range(size):
                 zr[m, p] = zr[m - 1, p] * y[p] - zi[m - 1, p] * x[p]
                 zi[m, p] = zr[m - 1, p] * x[p] + zi[m - 1, p] * y[p]
         for k in range(rows):
-            for p in range(_BLOCK):
+            for p in range(size):
                 radial[p] = 0.0
             for t in range(terms):  # Horner: R_nm(r)/r^m
                 c = table[k, t]
-                for p in range(_BLOCK):
+                for p in range(size):
                     radial[p] = radial[p] * r2[p] + c
             m = m_arr[k]
             real = basis[k]
             imag = basis[rows + k]
-            for p in range(_BLOCK):
+            for p in range(size):
                 v = 0.0 if r2[p] > unit_disk_edge else radial[p]
                 real[p] = v * zr[m, p]
                 imag[p] = v * zi[m, p]
-        lo = 0
-        while lo < size:
-            o = seg[start + lo]
-            hi = lo + 1
-            while hi < size and seg[start + hi] == o:
-                hi += 1
-            if o >= 0:
-                for c in range(C):
-                    w = weights[c, start + lo : start + hi]
-                    row = sums[c, o]
-                    for j in range(2 * rows):
-                        b = basis[j, lo:hi]
-                        total = 0.0
-                        for q in range(hi - lo):
-                            total += w[q] * b[q]
-                        row[j] += total
-            lo = hi
+        for c in range(C):
+            for p in range(size):
+                w[p] = weights[c, order[start + p]]
+            for obj in range(o, last):
+                lo = max(starts[obj], start) - start
+                hi = min(starts[obj + 1], end) - start
+                wo = w[lo:hi]  # views from 0: int64 loop bounds would not vectorize
+                row = sums[c, obj]
+                for j in range(2 * rows):
+                    b = basis[j, lo:hi]
+                    total = 0.0
+                    for p in range(hi - lo):
+                        total += wo[p] * b[p]
+                    row[j] += total
+        start = end
+        if end == starts[last]:
+            o = last
     vr = sums[:, :, :rows].copy()
     vi = sums[:, :, rows:].copy()
     for k in range(rows):
@@ -172,6 +208,7 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     return vr, vi
 
 
+@njit(cache=True, nogil=True)
 def zernike_moments_channels(
     weights,
     xm,
@@ -195,7 +232,7 @@ def zernike_moments_channels(
     ``unit_disk_edge=1.0`` restores the historical strict boundary cutoff.
     """
     return _block_moments(
-        np.ascontiguousarray(weights, dtype=np.float64),
+        weights,
         xm,
         ym,
         seg,
@@ -206,6 +243,7 @@ def zernike_moments_channels(
     )
 
 
+@njit(cache=True, nogil=True)
 def zernike_moments(
     weights,
     xm,
@@ -219,7 +257,15 @@ def zernike_moments(
 ):
     """:func:`zernike_moments_channels` of one image: ``(vr, vi)`` of shape ``(n, K)``."""
     vr, vi = zernike_moments_channels(
-        np.reshape(weights, (1, -1)), xm, ym, seg, lut, nterms, m_arr, n, unit_disk_edge
+        np.ascontiguousarray(weights).reshape((1, weights.size)),
+        xm,
+        ym,
+        seg,
+        lut,
+        nterms,
+        m_arr,
+        n,
+        unit_disk_edge,
     )
     return vr[0], vi[0]
 
@@ -232,8 +278,8 @@ def _object_coords(labels):
     object by object (raster order within an object), its 0-based object index ``seg``,
     its row and column, and its row/column offsets ``ym``/``xm`` from the object's
     enclosing-circle centre divided by the radius; plus the ``(n,)`` radii and pixel
-    counts. Labels are ``1..n``. Object order gives the kernel long runs of one
-    object."""
+    counts. Labels are ``1..n``. In object order the kernel reads each object's
+    pixels contiguously."""
     H, W = labels.shape
     n = 0
     for r in range(H):
@@ -271,6 +317,7 @@ def _object_coords(labels):
     return seg, rows, cols, ym, xm, radii, counts
 
 
+@njit(cache=True, nogil=True)
 def _shape_sums(labels, lut, nterms, m_arr):
     """Unweighted (shape) Zernike sums ``(vr, vi)`` of shape ``(n, K)``, the radii and
     the pixel counts, in one call."""

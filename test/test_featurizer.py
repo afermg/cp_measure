@@ -385,6 +385,12 @@ def test_batch_matrix_is_c_ordered_rows_in_image_order():
     np.testing.assert_allclose(total, expected, rtol=1e-6)
 
 
+MISMATCHED_ZERNIKES = [
+    {"zernike_params": {"zernike_numbers": 5}},
+    {"zernike_params": {"legacy_boundary": True}},
+]
+
+
 @pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
 @pytest.mark.parametrize(
     "options",
@@ -394,7 +400,7 @@ def test_batch_matrix_is_c_ordered_rows_in_image_order():
             "zernike_params": {"legacy_boundary": True},
             "radial_zernikes_params": {"legacy_boundary": True},
         },
-        {"zernike_params": {"zernike_numbers": 5}},
+        *MISMATCHED_ZERNIKES,
     ],
 )
 @pytest.mark.parametrize("layout", ["contiguous", "read-only", "channel-last"])
@@ -417,6 +423,7 @@ def test_fused_numba_zernikes_equal_separate_calls(monkeypatch, options, layout)
     masks[:, 0, 20:36, 10:30] = 2
     masks[:, 1, 5:12, 25:40] = 3
     masks[:, 1, 30, 2] = 4  # single pixel: zero radius
+    masks[1, 0, 22:30, 2:9] = 3  # images differ: a wrong per-image slice fails
 
     def run(**flags):
         cfg = make_featurizer_config(
@@ -425,8 +432,9 @@ def test_fused_numba_zernikes_equal_separate_calls(monkeypatch, options, layout)
         return cfg, featurize(image, masks, cfg)
 
     cfg, (data, columns, rows) = run(zernike=True, radial_zernikes=True)
-    if options != {"zernike_params": {"zernike_numbers": 5}}:
-        assert _fused_zernike(cfg, get_core_measurements(sanitize=False)) is not None
+    fused = _fused_zernike(cfg, get_core_measurements(sanitize=False))
+    # Differing degrees or boundary modes are measured separately.
+    assert (fused is None) == (options in MISMATCHED_ZERNIKES)
     for family in ("zernike", "radial_zernikes"):
         _, (alone, alone_columns, alone_rows) = run(**{family: True})
         assert alone_rows == rows
