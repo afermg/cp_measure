@@ -83,13 +83,14 @@ def _padded_lut(lut, nterms):
 # must round as the NumPy backend's ``xm*xm + ym*ym`` (a fused multiply-add moves
 # boundary pixels, such as the corners of a 7x5 rectangle, out of the disk).
 @njit(cache=True, nogil=True, fastmath=False)
-def _load_chunk(xm, ym, order, start, size, x, y, r2):
-    """Gather pixels ``order[start:start + size]`` into the chunk and compute their
+def _load_chunk(xm, ym, order, ordered, start, size, x, y, r2):
+    """Gather pixels ``order[start:start + size]`` (``start:start + size`` when
+    ``ordered``) into the chunk and compute their
     ``r²``, without the kernel's fastmath (numba callees inherit it): an FMA puts
     ``r²`` of a pixel exactly on the enclosing circle above 1, which the strict
     legacy cutoff then drops."""
     for p in range(size):
-        i = order[start + p]
+        i = start + p if ordered else order[start + p]
         x[p] = xm[i]
         y[p] = ym[i]
         r2[p] = x[p] * x[p] + y[p] * y[p]
@@ -102,8 +103,8 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     """The kernel of :func:`zernike_moments_channels`; ``table`` from
     :func:`_padded_lut`.
 
-    The pixels are visited object by object (a stable counting sort of ``seg``;
-    free when they already come in object order) in chunks of up to
+    The pixels are visited object by object (a stable counting sort of ``seg``,
+    skipped when they already come in object order) in chunks of up to
     :data:`_BLOCK` pixels: whole objects of at most that size share a chunk, larger
     objects are cut from their first pixel. Each chunk's basis is evaluated with
     pixels innermost, so the loops vectorize, and each image adds
@@ -122,18 +123,26 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     for k in range(rows):
         max_m = max(max_m, m_arr[k])
     starts = np.zeros(n + 1, np.int64)
+    ordered = True  # object order already (as _object_coords gives it): no sort
+    last = 0
     for o in seg:
         if o >= 0:
             starts[o + 1] += 1
+        if o < last:
+            ordered = False
+        last = o
     for o in range(n):
         starts[o + 1] += starts[o]
-    fill = starts[:-1].copy()
-    order = np.empty(starts[n], np.int64)
-    for i in range(seg.size):
-        o = seg[i]
-        if o >= 0:
-            order[fill[o]] = i
-            fill[o] += 1
+    if ordered:
+        order = np.empty(0, np.int64)  # pixel i is at position i
+    else:
+        fill = starts[:-1].copy()
+        order = np.empty(starts[n], np.int64)
+        for i in range(seg.size):
+            o = seg[i]
+            if o >= 0:
+                order[fill[o]] = i
+                fill[o] += 1
     # Real parts in the first ``rows`` columns, imaginary in the rest.
     sums = np.zeros((C, n, 2 * rows))
     x = np.zeros(_BLOCK)
@@ -159,7 +168,7 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
                 last += 1
             end = starts[last]
         size = end - start
-        _load_chunk(xm, ym, order, start, size, x, y, r2)
+        _load_chunk(xm, ym, order, ordered, start, size, x, y, r2)
         for p in range(size):
             zr[0, p] = 1.0
             zi[0, p] = 0.0
@@ -182,8 +191,12 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
                 real[p] = v * zr[m, p]
                 imag[p] = v * zi[m, p]
         for c in range(C):
-            for p in range(size):
-                w[p] = weights[c, order[start + p]]
+            if ordered:
+                for p in range(size):
+                    w[p] = weights[c, start + p]
+            else:
+                for p in range(size):
+                    w[p] = weights[c, order[start + p]]
             for obj in range(o, last):
                 lo = max(starts[obj], start) - start
                 hi = min(starts[obj + 1], end) - start
