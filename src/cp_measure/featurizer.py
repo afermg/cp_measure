@@ -779,7 +779,8 @@ def _fused_correlation(
     ):
         families.add("costes")
         kwargs["costes"] = dict(costes)
-    if not families:
+    # Costes alone shares nothing worth a coarser task per image.
+    if not families or families == {"costes"}:
         return None
     kwargs.update(
         {name: name in families for name in ("pearson", "manders_fold", "rwc")}
