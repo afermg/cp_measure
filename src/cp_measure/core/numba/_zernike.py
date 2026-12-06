@@ -104,7 +104,8 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     :func:`_padded_lut`.
 
     The pixels are visited object by object (a stable counting sort of ``seg``,
-    skipped when they already come in object order) in chunks of up to
+    skipped when they already come in object order; a raster-order coordinate pass
+    plus this sort was cheaper on x86 than building object-ordered coordinates) in chunks of up to
     :data:`_BLOCK` pixels: whole objects of at most that size share a chunk, larger
     objects are cut from their first pixel. Each chunk's basis is evaluated with
     pixels innermost, so the loops vectorize, and each image adds
@@ -287,46 +288,39 @@ def zernike_moments(
 # coordinates (and NaN features), as in the NumPy backend, not raise.
 @njit(cache=True, nogil=True, error_model="numpy")
 def _object_coords(labels):
-    """:func:`cp_measure.utils._zernike_coords` without the GIL: for each foreground pixel,
-    object by object (raster order within an object), its 0-based object index ``seg``,
-    its row and column, and its row/column offsets ``ym``/``xm`` from the object's
-    enclosing-circle centre divided by the radius; plus the ``(n,)`` radii and pixel
-    counts. Labels are ``1..n``. In object order the kernel reads each object's
-    pixels contiguously."""
+    """:func:`cp_measure.utils._zernike_coords` without the GIL: for each foreground pixel
+    in raster order, its 0-based object index ``seg``, its row and column, and its
+    row/column offsets ``ym``/``xm`` from the object's enclosing-circle centre divided by
+    the radius; plus the ``(n,)`` radii and pixel counts. Labels are ``1..n``."""
     H, W = labels.shape
     n = 0
-    for r in range(H):
-        for c in range(W):
-            n = max(n, labels[r, c])
-    counts = np.zeros(n)
+    size = 0
     for r in range(H):
         for c in range(W):
             lab = labels[r, c]
             if lab > 0:
-                counts[lab - 1] += 1.0
-    fill = np.zeros(n, np.int64)
-    size = 0
-    for o in range(n):
-        fill[o] = size
-        size += np.int64(counts[o])
+                size += 1
+                n = max(n, lab)
     centers, radii = enclosing_circles(labels, n)
     seg = np.empty(size, np.int64)
     rows = np.empty(size, np.int64)
     cols = np.empty(size, np.int64)
     ym = np.empty(size)
     xm = np.empty(size)
+    counts = np.zeros(n)
+    i = 0
     for r in range(H):
         for c in range(W):
             lab = labels[r, c]
             if lab > 0:
                 o = lab - 1
-                i = fill[o]
-                fill[o] += 1
                 seg[i] = o
                 rows[i] = r
                 cols[i] = c
                 ym[i] = (r - centers[o, 0]) / radii[o]
                 xm[i] = (c - centers[o, 1]) / radii[o]
+                counts[o] += 1.0
+                i += 1
     return seg, rows, cols, ym, xm, radii, counts
 
 
