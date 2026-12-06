@@ -102,10 +102,9 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     """The kernel of :func:`zernike_moments_channels`; ``table`` from
     :func:`_padded_lut`.
 
-    The pixels are visited object by object (a stable counting sort of ``seg``, so
-    coordinates can stay in raster order; on real images this was ~5% faster on
-    x86 than building object-ordered coordinates, on synthetic scenes with
-    randomly numbered labels ~15% slower) in chunks of up to :data:`_BLOCK` pixels: whole
+    The pixels are visited object by object (stable: raster order within an object;
+    :func:`_object_coords` already gives object order, other input is reordered by
+    runs of equal ``seg``) in chunks of up to :data:`_BLOCK` pixels: whole
     objects of at most that size share a chunk, larger objects are cut from their
     first pixel. Each chunk's basis is evaluated with
     pixels innermost, so the loops vectorize, and each image adds
@@ -123,19 +122,40 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     max_m = 0
     for k in range(rows):
         max_m = max(max_m, m_arr[k])
+    # Object order (stable: raster order within an object), built from runs of
+    # equal ``seg``: sorting the runs and copying each run in sequence avoids a
+    # random write per pixel.
+    M = seg.size
     starts = np.zeros(n + 1, np.int64)
+    run_starts = np.zeros(n + 1, np.int64)
+    prev = -1
     for o in seg:
         if o >= 0:
             starts[o + 1] += 1
+            if o != prev:
+                run_starts[o + 1] += 1
+        prev = o
     for o in range(n):
         starts[o + 1] += starts[o]
-    fill = starts[:-1].copy()
-    order = np.empty(starts[n], np.int64)
-    for i in range(seg.size):
+        run_starts[o + 1] += run_starts[o]
+    fill = run_starts[:-1].copy()
+    runs = np.empty(run_starts[n], np.int64)
+    prev = -1
+    for i in range(M):
         o = seg[i]
-        if o >= 0:
-            order[fill[o]] = i
+        if o >= 0 and o != prev:
+            runs[fill[o]] = i
             fill[o] += 1
+        prev = o
+    order = np.empty(starts[n], np.int64)
+    q = 0
+    for r in range(runs.size):
+        i = runs[r]
+        o = seg[i]
+        while i < M and seg[i] == o:
+            order[q] = i
+            q += 1
+            i += 1
     # Real parts in the first ``rows`` columns, imaginary in the rest.
     sums = np.zeros((C, n, 2 * rows))
     x = np.zeros(_BLOCK)
@@ -179,10 +199,14 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
             m = m_arr[k]
             real = basis[k]
             imag = basis[rows + k]
-            for p in range(size):
-                v = 0.0 if r2[p] > unit_disk_edge else radial[p]
-                real[p] = v * zr[m, p]
-                imag[p] = v * zi[m, p]
+            if m == 0:  # z^0 = 1; the imaginary sum is zeroed at the end
+                for p in range(size):
+                    real[p] = 0.0 if r2[p] > unit_disk_edge else radial[p]
+            else:
+                for p in range(size):
+                    v = 0.0 if r2[p] > unit_disk_edge else radial[p]
+                    real[p] = v * zr[m, p]
+                    imag[p] = v * zi[m, p]
         for c in range(C):
             for p in range(size):
                 w[p] = weights[c, order[start + p]]
@@ -192,6 +216,8 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
                 wo = w[lo:hi]  # views from 0: int64 loop bounds would not vectorize
                 row = sums[c, obj]
                 for j in range(2 * rows):
+                    if j >= rows and m_arr[j - rows] == 0:
+                        continue
                     b = basis[j, lo:hi]
                     total = 0.0
                     for p in range(hi - lo):
@@ -276,39 +302,64 @@ def zernike_moments(
 # coordinates (and NaN features), as in the NumPy backend, not raise.
 @njit(cache=True, nogil=True, error_model="numpy")
 def _object_coords(labels):
-    """:func:`cp_measure.utils._zernike_coords` without the GIL: for each foreground pixel
-    in raster order, its 0-based object index ``seg``, its row and column, and its
-    row/column offsets ``ym``/``xm`` from the object's enclosing-circle centre divided by
-    the radius; plus the ``(n,)`` radii and pixel counts. Labels are ``1..n``."""
+    """:func:`cp_measure.utils._zernike_coords` without the GIL: for each foreground pixel,
+    object by object (raster order within an object), its 0-based object index ``seg``,
+    its row and column, and its row/column offsets ``ym``/``xm`` from the object's
+    enclosing-circle centre divided by the radius; plus the ``(n,)`` radii and pixel
+    counts. Labels are ``1..n``. Object order spares the kernel its gather in object
+    order; the pixels are written run by run (row segments of one label), so the
+    writes stay sequential."""
     H, W = labels.shape
     n = 0
-    size = 0
     for r in range(H):
+        for c in range(W):
+            n = max(n, labels[r, c])
+    counts = np.zeros(n)
+    run_starts = np.zeros(n + 1, np.int64)
+    for r in range(H):
+        prev = 0
         for c in range(W):
             lab = labels[r, c]
             if lab > 0:
-                size += 1
-                n = max(n, lab)
+                counts[lab - 1] += 1.0
+                if lab != prev:
+                    run_starts[lab] += 1
+            prev = lab
+    for o in range(n):
+        run_starts[o + 1] += run_starts[o]
+    fill = run_starts[:-1].copy()
+    runs = np.empty(run_starts[n], np.int64)  # first pixel r * W + c of each run
+    for r in range(H):
+        prev = 0
+        for c in range(W):
+            lab = labels[r, c]
+            if lab > 0 and lab != prev:
+                runs[fill[lab - 1]] = r * W + c
+                fill[lab - 1] += 1
+            prev = lab
     centers, radii = enclosing_circles(labels, n)
+    size = 0
+    for o in range(n):
+        size += np.int64(counts[o])
     seg = np.empty(size, np.int64)
     rows = np.empty(size, np.int64)
     cols = np.empty(size, np.int64)
     ym = np.empty(size)
     xm = np.empty(size)
-    counts = np.zeros(n)
     i = 0
-    for r in range(H):
-        for c in range(W):
-            lab = labels[r, c]
-            if lab > 0:
-                o = lab - 1
-                seg[i] = o
-                rows[i] = r
-                cols[i] = c
-                ym[i] = (r - centers[o, 0]) / radii[o]
-                xm[i] = (c - centers[o, 1]) / radii[o]
-                counts[o] += 1.0
-                i += 1
+    for k in range(runs.size):
+        r = runs[k] // W
+        c = runs[k] - r * W
+        lab = labels[r, c]
+        o = lab - 1
+        while c < W and labels[r, c] == lab:
+            seg[i] = o
+            rows[i] = r
+            cols[i] = c
+            ym[i] = (r - centers[o, 0]) / radii[o]
+            xm[i] = (c - centers[o, 1]) / radii[o]
+            i += 1
+            c += 1
     return seg, rows, cols, ym, xm, radii, counts
 
 
