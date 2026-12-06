@@ -102,9 +102,10 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     """The kernel of :func:`zernike_moments_channels`; ``table`` from
     :func:`_padded_lut`.
 
-    The pixels are visited object by object (a stable counting sort of ``seg``; a
-    raster-order coordinate pass plus this sort was cheaper on x86 than building
-    object-ordered coordinates) in chunks of up to :data:`_BLOCK` pixels: whole
+    The pixels are visited object by object (a stable counting sort of ``seg``, so
+    coordinates can stay in raster order; on real images this was ~5% faster on
+    x86 than building object-ordered coordinates, on synthetic scenes with
+    randomly numbered labels ~15% slower) in chunks of up to :data:`_BLOCK` pixels: whole
     objects of at most that size share a chunk, larger objects are cut from their
     first pixel. Each chunk's basis is evaluated with
     pixels innermost, so the loops vectorize, and each image adds
