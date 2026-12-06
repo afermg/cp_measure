@@ -34,7 +34,7 @@ from cp_measure._precision import Precision, promote_float_pixels, validate_prec
 from cp_measure.core.numba._granularity import (
     bilinear_resample_2d,
     granularity_spectrum_2d,
-    label_sums_masks,
+    label_sums,
     spectrum_sums_2d,
     _spectrum_values,
     granularity_spectrum_3d,
@@ -321,14 +321,9 @@ def _granularity_2d_masks(
             numpy.concatenate([cells for _, cells, _ in tables]),
             numpy.concatenate([values for _, _, values in tables]),
         )
-        # Every mask's start sums in one pass over the full-resolution image.
-        masks = tuple(readbacks[i][0] for i in present)
-        if len({m.dtype for m in masks}) > 1:  # numba indexes one-type tuples
-            masks = tuple(m.astype(numpy.intp) for m in masks)
-        starts_sums = label_sums_masks(masks, orig_pixels, bases)
         for i, lo, hi in zip(present, bases[:-1], bases[1:]):
             spectra[i] = _spectrum_values(
-                starts_sums[lo:hi],
+                label_sums(readbacks[i][0], orig_pixels, hi - lo - 1),
                 numpy.ascontiguousarray(steps[:, lo:hi]),
                 readbacks[i][1],
                 epsilon_floor,
