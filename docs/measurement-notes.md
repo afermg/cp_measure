@@ -76,11 +76,13 @@ Since 0.4.2, `featurize` fits Costes once per unordered channel pair, oriented b
 
 The direct Numba `get_intensity` function accepts matching 2D or 3D images and returns one feature dictionary. Matching `(B, Z, Y, X)` arrays or lists/tuples of equally shaped 2D/3D images return a list of dictionaries. A 3D array is one image, never an implicit batch. Empty or ragged batches and mismatched input ranks/shapes are rejected; masks are not broadcast or repeated.
 
-`legacy` and `edge_measurements` apply to every image. Legacy MAD depends on the original spatial rank: a 2D list item uses the 2D convention, while a `(B, 1, Y, X)` batch contains singleton-Z volumes and retains the 3D convention. Batch items run on a thread pool, each with the existing kernels and per-item views. The NumPy direct function accepts the same batch forms and measures each item in turn; featurizer input conventions are unchanged.
+`legacy` and `edge_measurements` apply to every image. Legacy MAD depends on the original spatial rank: a 2D list item uses the 2D convention, while a `(B, 1, Y, X)` batch contains singleton-Z volumes and retains the 3D convention. Batch items run on a thread pool with per-item views. For 2D items, each distinct mask's row-run layout is built once (on the same pool) and shared by every image measured with it. The NumPy direct function accepts the same batch forms and measures each item in turn; featurizer input conventions are unchanged.
 
 Both intensity backends require matching label and image shapes. The NumPy function previously broadcast a 2D mask across a 3D image; callers who want that measurement can now pass `np.broadcast_to(mask_2d, pixels_3d.shape)` explicitly. Each repeated label is measured as one object across the volume.
 
 For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. NumPy previously selected the first one, so `Location_MaxIntensity_X/Y/Z` can change on tied inputs; the intensity value itself does not change.
+
+The Numba backend measures 2D images by reading the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.
 
 ## Numba granularity batches
 
