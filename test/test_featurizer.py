@@ -385,6 +385,22 @@ def test_batch_matrix_is_c_ordered_rows_in_image_order():
     np.testing.assert_allclose(total, expected, rtol=1e-6)
 
 
+def test_default_backend_works_when_numba_cannot_import(monkeypatch):
+    # numba installed but unimportable (e.g. a NumPy it does not support yet): the
+    # default NumPy backend must not import it.
+    import sys
+
+    for name in list(sys.modules):
+        if name == "numba" or name.startswith(("numba.", "cp_measure.core.numba")):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "numba", None)
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", None)
+    image = get_rng(0).random((1, 1, 32, 32))
+    masks = np.zeros((1, 1, 32, 32), dtype=np.int32)
+    masks[0, 0, 4:20, 6:24] = 1
+    featurize(image, masks, make_featurizer_config(["DNA"]))
+
+
 MISMATCHED_ZERNIKES = [
     {"zernike_params": {"zernike_numbers": 5}},
     {"zernike_params": {"legacy_boundary": True}},
@@ -432,9 +448,13 @@ def test_fused_numba_zernikes_equal_separate_calls(monkeypatch, options, layout)
         return cfg, featurize(image, masks, cfg)
 
     cfg, (data, columns, rows) = run(zernike=True, radial_zernikes=True)
-    fused = _fused_zernike(cfg, get_core_measurements(sanitize=False))
+    funcs = get_core_measurements(sanitize=False)
+    fused = _fused_zernike(cfg, funcs)
     # Differing degrees or boundary modes are measured separately.
     assert (fused is None) == (options in MISMATCHED_ZERNIKES)
+    # A float degree too, so shape Zernike raises as it does alone.
+    float_degree = {**cfg, "zernike_params": {"zernike_numbers": 9.0}}
+    assert _fused_zernike(float_degree, funcs) is None
     for family in ("zernike", "radial_zernikes"):
         _, (alone, alone_columns, alone_rows) = run(**{family: True})
         assert alone_rows == rows
