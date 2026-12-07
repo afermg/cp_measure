@@ -92,3 +92,44 @@ def test_non_finite_pixels_match_numpy(depth):
             np.testing.assert_allclose(
                 got[key], expected[key], rtol=1e-12, atol=1e-12, err_msg=key
             )
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "legacy"])
+@pytest.mark.parametrize("edge", [False, True], ids=["noedge", "edge"])
+def test_2d_kernel_equals_serial_path(edge, legacy):
+    """The 2D kernel (run layout, histogram selection of the quartiles and MAD) gives
+    the serial path's values on objects that stress it: non-finite pixels, ties at the
+    maximum, constant and single-pixel objects, negative values and signed zeros. One
+    mask measured with several channels shares its layout."""
+    from cp_measure.core.numba.measureobjectintensity import _intensity_volume
+
+    rng = get_rng(7)
+    mask = np.zeros((96, 96), np.int32)
+    mask[2:30, 3:40] = 1
+    mask[35:60, 5:25] = 2
+    mask[35:60, 25:50] = 3  # touches object 2
+    mask[65:90, 10:70] = 4
+    mask[5:25, 60:90] = 5
+    mask[40, 80] = 6  # a single pixel
+    mask[50:58, 75:90] = 7
+    mask[0:3, 93:96] = 8  # at the image border
+    image = np.round(rng.random((3, 96, 96)), 3)  # many ties
+    image[0][mask == 1] = np.nan  # no finite pixel
+    image[0][(mask == 2) & (np.arange(96 * 96).reshape(96, 96) % 3 == 0)] = np.nan
+    image[0][(mask == 3) & (np.arange(96 * 96).reshape(96, 96) % 7 == 0)] = np.inf
+    image[1][mask == 4] = 0.25  # constant
+    image[1][(mask == 5)] *= -1.0  # negative
+    signed_zeros = np.where(np.indices((96, 96))[1] % 2 == 0, 0.0, -0.0)
+    image[2][mask == 7] = signed_zeros[mask == 7]
+    image[2][mask == 3] = 0.5  # ties everywhere, including the maximum
+    expected = [
+        _intensity_volume(mask[None], p[None], edge, legacy, spatial_ndim=2)
+        for p in image
+    ]
+    got = get_intensity([mask] * 3, list(image), edge_measurements=edge, legacy=legacy)
+    for g, e in zip(got, expected):
+        assert g.keys() == e.keys()
+        for key in e:
+            # assert_array_equal treats -0.0 and 0.0 as equal: a quartile of an object
+            # holding both can differ in the sign of zero (np.partition picks either).
+            np.testing.assert_array_equal(g[key], e[key], err_msg=key)

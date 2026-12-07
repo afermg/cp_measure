@@ -39,9 +39,14 @@ from cp_measure.core.measureobjectintensity import (
     STD_INTENSITY_EDGE,
     UPPER_QUARTILE_INTENSITY,
 )
-from cp_measure.core.numba._intensity import N_BASE, N_EDGE, fill_intensity_2d
+from cp_measure.core.numba._intensity import (
+    N_BASE,
+    N_EDGE,
+    fill_intensity_2d,
+    intensity_layout_2d,
+)
 from cp_measure.primitives.parallel import map_images
-from cp_measure.primitives.shapes import each_volume, native
+from cp_measure.primitives.shapes import each_volume, memory_key, native
 from cp_measure.primitives._segment_numba import (
     flatten_numba,
     inner_boundary,
@@ -79,28 +84,27 @@ _EDGE_KEYS = (
 )
 
 
-def _intensity_2d(mask, pixels, edge, legacy):
-    """One 2D image through :func:`fill_intensity_2d`; a bool mask is read as uint8."""
-    mask, pixels = native(mask), native(pixels)
+def _layout_2d(mask, edge):
+    """:func:`intensity_layout_2d` of a 2D mask; a bool mask is read as uint8."""
+    mask = native(mask)
+    if mask.dtype == numpy.bool_:
+        mask = mask.view(numpy.uint8)
+    return intensity_layout_2d(mask, edge)
+
+
+def _intensity_2d(layout, pixels, edge, legacy):
+    """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
+    pixels = native(pixels)
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
-    if mask.dtype == numpy.bool_:
-        mask = mask.view(numpy.uint8)
-    nobj = int(mask.max()) if mask.size else 0
-    out = numpy.zeros((1, N_BASE + (N_EDGE if edge else 0), nobj))
-    fill_intensity_2d(
-        mask[None], numpy.asarray(pixels)[None], legacy, edge, out, 0, nobj
-    )
-    return _assemble_intensity(out, 0, nobj, edge)
-
-
-def _assemble_intensity(out, b, nobj, edge):
-    """One per-image dict from the kernel output. Each feature is a view of its own
-    row of the image's buffer (rows do not overlap), so no copy is made; copying
-    every row held the GIL for about 20 ms of a 160-image batch."""
+    nobj = layout[0].size - 1
+    out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
+    fill_intensity_2d(*layout, pixels, legacy, edge, out)
+    # Each feature is a view of its own row of the buffer (rows do not overlap), so no
+    # copy is made; copying every row held the GIL for about 20 ms of a 160-image batch.
     keys = _BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS
-    return {k: out[b, f, :nobj] for f, k in enumerate(keys)}
+    return {k: out[f] for f, k in enumerate(keys)}
 
 
 def get_intensity(
@@ -122,15 +126,33 @@ def get_intensity(
     # empty rejection) and yields per-image (Z, Y, X) views, the same normalizer the
     # other numba families use, instead of a hand-rolled copy of that logic.
     items, unwrap = each_volume(masks, pixels)
+    # A 2D mask's layout depends only on the mask, so items that view one mask (the
+    # featurizer passes one mask per channel) share it; layouts are built on threads.
+    flat = {memory_key(m[0]): m[0] for m, _, spatial_ndim in items if spatial_ndim == 2}
+    layouts = dict(
+        zip(
+            flat,
+            map_images(
+                lambda m: _layout_2d(m, edge_measurements),
+                list(flat.values()),
+                pixels=sum(m.size for m in flat.values()),
+            ),
+        )
+    )
 
     def one(item):
         mask_zyx, pixels_zyx, spatial_ndim = item
-        # Views, not whole-batch copies; native() fixes byte order for the kernels.
-        mask_zyx, pixels_zyx = native(mask_zyx), native(pixels_zyx)
         if spatial_ndim == 2:
             # 2D convention (MAD fraction 1/2). A singleton-Z volume has spatial
             # rank 3 and keeps the 3D convention below.
-            return _intensity_2d(mask_zyx[0], pixels_zyx[0], edge_measurements, legacy)
+            return _intensity_2d(
+                layouts[memory_key(mask_zyx[0])],
+                pixels_zyx[0],
+                edge_measurements,
+                legacy,
+            )
+        # Views, not whole-batch copies; native() fixes byte order for the kernels.
+        mask_zyx, pixels_zyx = native(mask_zyx), native(pixels_zyx)
         return _intensity_volume(
             mask_zyx, pixels_zyx, edge_measurements, legacy, spatial_ndim=spatial_ndim
         )
