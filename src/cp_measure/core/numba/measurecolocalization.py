@@ -77,7 +77,7 @@ from cp_measure.primitives._segment_numba import (
     group_offsets,
     numpy_sum_chunk,
 )
-from cp_measure.primitives.parallel import map_images
+from cp_measure.primitives.parallel import _usable_cpus, map_images
 from cp_measure.primitives.shapes import each_volume, is_batch, memory_key, native
 
 # The reference's warning text for each undefined Costes status.
@@ -521,7 +521,6 @@ def _featurize_pairs(
                 features["costes"] = (g1, g2, offsets, c_1, c_2, status, states, scale)
         return out
 
-    # One task per mask (each mask recurs once per channel pair).
     if costes is not None:
         scipy_ties = costes.get("scipy_ties", False)
         # Checked on the calling thread, before any work, as the Costes call does.
@@ -532,7 +531,15 @@ def _featurize_pairs(
     by_mask: dict[tuple, list[int]] = {}
     for i, (m, _, _) in enumerate(items):
         by_mask.setdefault(memory_key(m), []).append(i)
-    groups = list(by_mask.values())
+    # One task per mask (each mask recurs once per channel pair). With fewer masks
+    # than threads (a small batch, or one mask broadcast over the batch), each mask's
+    # pairs are cut into consecutive parts, each gathering its own channels.
+    parts = -(-_usable_cpus() // len(by_mask))
+    groups = [
+        part.tolist()
+        for group in by_mask.values()
+        for part in numpy.array_split(group, min(parts, len(group)))
+    ]
     results: list = [None] * len(items)
     outs = map_images(compute_mask, groups, pixels=sum(m.size for m, _, _ in items))
     for group, out in zip(groups, outs):

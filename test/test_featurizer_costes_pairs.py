@@ -267,7 +267,6 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
     # Pearson, Manders, RWC and Costes share one numba call per mask; families whose
     # parameters differ run on their own. Either way the output is bit-identical.
     monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
-    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
     image, masks = inputs(False)
     if dtype is not np.uint8:
         image = (image / 255).astype(dtype)  # Costes needs pixels in [0, 1]
@@ -293,7 +292,6 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
 def test_fused_numba_correlations_reject_invalid_rank_scope(monkeypatch):
     # The fused call must raise like the public RWC, not fall back to "object".
     monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
-    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
     image, masks = inputs(False)
     cfg = config(
         correlation_costes=False, correlation_rwc_params={"rank_scope": "bogus"}
