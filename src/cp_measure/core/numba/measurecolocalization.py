@@ -66,11 +66,14 @@ from cp_measure.core.numba._costes import (
     _bisection_end,
     _bisection_steps,
     _coefficients,
+    _canonicalize as canonicalize,
     _moment_totals,
+    channel_entries,
     costes_compat_image,
     costes_faster_grouped,
     costes_faster_image,
     costes_linear_image,
+    grid_steps,
 )
 from cp_measure.primitives._segment_numba import (
     gather_grouped,
@@ -507,16 +510,34 @@ def _featurize_pairs(
                 }
         if costes is not None:
             # Costes canonicalizes the grouped pixels in place (it snaps encoded
-            # levels; idempotent), so it runs after the other families read them.
+            # levels; idempotent), so it runs after the other families read them:
+            # each channel once, and its first-channel grid entries once (shared by
+            # every pair it is first in).
+            steps = grid_steps(float(scale))
+            canonical = {}
+            entries = {}
+
+            def costes_channel(key, first):
+                if key not in canonical:
+                    canonical[key] = grouped[key][0]
+                    canonicalize(canonical[key], float(scale))
+                if first and steps.size and key not in entries:
+                    entries[key] = channel_entries(canonical[key], steps, float(scale))
+                return canonical[key]
+
             for i, features in zip(group, out):
                 _, c1, c2 = items[i]
+                k1, k2 = memory_key(c1), memory_key(c2)
+                g1, g2 = costes_channel(k1, True), costes_channel(k2, False)
                 c_1, c_2, status, states, g1, g2 = costes_faster_grouped(
-                    grouped[memory_key(c1)][0],
-                    grouped[memory_key(c2)][0],
+                    g1,
+                    g2,
                     offsets,
                     float(scale),
                     scipy_ties,
                     chunk,
+                    steps if steps.size else None,
+                    entries.get(k1),
                 )
                 features["costes"] = (g1, g2, offsets, c_1, c_2, status, states, scale)
         return out
