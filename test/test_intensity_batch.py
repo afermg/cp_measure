@@ -124,10 +124,9 @@ def test_2d_kernel_equals_serial_path(edge, legacy, label_dtype):
     image[0][(mask == 4) & (index % 97 == 0)] = 1e6  # far outliers
     image[1][mask == 4] = 0.25  # constant
     image[1][mask == 5] *= -1.0  # negative
-    image[1][(mask == 9) & (index % 2 == 0)] = np.finfo(
-        np.float64
-    ).max  # span overflows
-    image[1][(mask == 9) & (index % 4 == 1)] = -np.finfo(np.float64).max
+    big = np.finfo(np.float64).max
+    image[1][(mask == 9) & (index % 2 == 0)] = big  # the span overflows
+    image[1][(mask == 9) & (index % 4 == 1)] = -big
     image[2][mask == 9] = 5e-324 * (index[mask == 9] % 3)  # subnormal span
     image[2][mask == 3] = 0.5  # ties everywhere, including the maximum
     image[2][mask == 7] = np.where(index[mask == 7] % 2 == 0, 0.0, -0.0)

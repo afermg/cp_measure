@@ -24,7 +24,8 @@ N_EDGE = 5
 
 @njit(cache=True, nogil=True)
 def intensity_layout_2d(mask, edge):
-    """Per-mask layout for :func:`fill_intensity_2d`, for labels ``1..mask.max()``.
+    """Per-mask layout for :func:`fill_intensity_2d`, for labels ``1..mask.max()`` of a
+    signed integer ``mask`` (``_layout_2d`` converts other label dtypes).
 
     Returns ``(offsets, run_offsets, run_row, run_col, run_len, on_edge)``: object
     ``k``'s pixels are ``offsets[k]:offsets[k + 1]`` in raster order, made of the row
@@ -33,17 +34,16 @@ def intensity_layout_2d(mask, edge):
     ``edge``), as ``skimage.segmentation.find_boundaries(mode="inner")``.
     """
     H, W = mask.shape
-    # Labels read as int64: any integer dtype (uint64 included) indexes the same way.
     n = np.int64(0)
     for r in range(H):
         for c in range(W):
-            n = max(n, np.int64(mask[r, c]))
+            n = max(n, mask[r, c])
     offsets = np.zeros(n + 1, np.int64)
     run_offsets = np.zeros(n + 1, np.int64)
     for r in range(H):
-        prev = np.int64(0)
+        prev = 0
         for c in range(W):
-            label = np.int64(mask[r, c])
+            label = mask[r, c]
             if label > 0:
                 offsets[label] += 1
                 if label != prev:
@@ -61,12 +61,12 @@ def intensity_layout_2d(mask, edge):
     for r in range(H):
         c = 0
         while c < W:
-            label = np.int64(mask[r, c])
+            label = mask[r, c]
             if label <= 0:
                 c += 1
                 continue
             start = c
-            while c < W and np.int64(mask[r, c]) == label:
+            while c < W and mask[r, c] == label:
                 c += 1
             k = label - 1
             q = next_run[k]
@@ -77,12 +77,14 @@ def intensity_layout_2d(mask, edge):
             p = next_pixel[k]
             next_pixel[k] = p + c - start
             if edge:
+                # Within a run the left and right neighbours share the label; at its
+                # ends they differ unless the run touches the image border.
                 for cc in range(start, c):
                     if (
-                        (r > 0 and np.int64(mask[r - 1, cc]) != label)
-                        or (r < H - 1 and np.int64(mask[r + 1, cc]) != label)
-                        or (cc > 0 and np.int64(mask[r, cc - 1]) != label)
-                        or (cc < W - 1 and np.int64(mask[r, cc + 1]) != label)
+                        (r > 0 and mask[r - 1, cc] != label)
+                        or (r < H - 1 and mask[r + 1, cc] != label)
+                        or (cc == start and cc > 0)
+                        or (cc == c - 1 and cc < W - 1)
                     ):
                         on_edge[p + cc - start] = 1
     return offsets, run_offsets, run_row, run_col, run_len, on_edge
@@ -110,6 +112,21 @@ def _small_sort(a):
         a[j + 1] = x
 
 
+@njit(cache=True, nogil=True, inline="always")
+def _group_by_bin(x, bins, starts, nbins, out):
+    """Write ``x`` into ``out`` grouped by bin, in order within each bin. On entry
+    ``starts[b + 2]`` counts bin ``b``'s values and ``bins`` holds each value's bin; on
+    exit bin ``b`` is ``out[starts[b] : starts[b + 1]]``."""
+    starts[0] = 0
+    starts[1] = 0
+    for b in range(nbins):
+        starts[b + 2] += starts[b + 1]
+    for i in range(x.shape[0]):
+        b = bins[i]
+        out[starts[b + 1]] = x[i]
+        starts[b + 1] += 1
+
+
 @njit(cache=True, nogil=True)
 def _sort_bin(a):
     """Sort ``a`` in place: by insertion when short, else bucket by bucket over its own
@@ -128,28 +145,21 @@ def _sort_bin(a):
     scale = nbins / (high - low)
     # Allocated here: few bins hold more than 64 values, and passing work arrays
     # through every call costs reference counting per object.
-    starts = np.zeros(nbins + 1, np.int64)
+    starts = np.zeros(nbins + 2, np.int64)
     bins = np.empty(n, np.int32)
     tmp = np.empty(n, a.dtype)
     for i in range(n):
         b = _bin(a[i], low, scale, last)
         bins[i] = b
-        starts[b + 1] += 1
+        starts[b + 2] += 1
+    _group_by_bin(a, bins, starts, nbins, tmp)
     for b in range(nbins):
-        starts[b + 1] += starts[b]
-    for i in range(n):
-        b = bins[i]
-        tmp[starts[b]] = a[i]
-        starts[b] += 1
-    lo = 0
-    for b in range(nbins):  # starts[b] is now the end of bucket b
-        bucket = tmp[lo : starts[b]]
+        bucket = tmp[starts[b] : starts[b + 1]]
         if bucket.shape[0] <= 64:
             _small_sort(bucket)
         else:
             bucket.sort()
-        lo = starts[b]
-    a[:] = tmp[:n]
+    a[:] = tmp
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -203,55 +213,36 @@ def _kth_deviation(binned, starts, nbins, done, median, split, n, k):
         if j > 0
         else -1.0
     )
-    return below if below > above else above
+    return max(below, above)
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def _order_stats(values, low, high, mean, legacy, counts, scratch, bins, binned, done):
+def _order_stats(values, low, high, mean, legacy, starts, bins, binned, done):
     """Population std, lower quartile, median, upper quartile and MAD of ``values``
     (finite, with minimum ``low`` and maximum ``high``), with the NumPy reference's
     arithmetic: the quantiles interpolate between the same sorted values, and the std
     sums squared residuals in the given order. The work arrays are reused across
-    objects."""
+    objects; ``starts`` holds at least ``len(values) // 4 + 3`` entries."""
     n = values.shape[0]
     q1_lo, q1_hi, q1_f = _interp_pos(n, 0.25, legacy)
     q2_lo, q2_hi, q2_f = _interp_pos(n, 0.5, legacy)
     q3_lo, q3_hi, q3_f = _interp_pos(n, 0.75, legacy)
-    m_lo, m_hi, m_f = _interp_pos(n, 0.5, legacy)
-    ss = 0.0
-    if high == low:  # all values equal
-        for i in range(n):
-            d = values[i] - mean
-            ss += d * d
-        median = low * (1.0 - q2_f) + low * q2_f
-        dev = abs(low - median)
-        return (
-            np.sqrt(ss / n),
-            low * (1.0 - q1_f) + low * q1_f,
-            median,
-            low * (1.0 - q3_f) + low * q3_f,
-            dev * (1.0 - m_f) + dev * m_f,
-        )
+    # A constant object (high == low) makes scale infinite; _bin then puts every value
+    # in bin 0, which needs no sorting.
     nbins = n // 4 + 1
     last = nbins - 1
     scale = nbins / (high - low)
-    starts = counts[: nbins + 1]
+    starts = starts[: nbins + 2]
     starts[:] = 0
+    ss = 0.0
     for i in range(n):  # the std's residuals and the histogram in one pass
         v = values[i]
         d = v - mean
         ss += d * d
         b = _bin(v, low, scale, last)
         bins[i] = b
-        starts[b + 1] += 1
-    for b in range(nbins):
-        starts[b + 1] += starts[b]
-    fill = scratch[:nbins]
-    fill[:] = starts[:nbins]
-    for i in range(n):  # group the values by bin
-        b = bins[i]
-        binned[fill[b]] = values[i]
-        fill[b] += 1
+        starts[b + 2] += 1
+    _group_by_bin(values, bins, starts, nbins, binned)
     sorted_bins = done[:nbins]
     sorted_bins[:] = 0
 
@@ -268,13 +259,14 @@ def _order_stats(values, low, high, mean, legacy, counts, scratch, bins, binned,
         at(split)  # sorts the bin
         while split < starts[b + 1] and binned[split] < median:
             split += 1
-    d_lo = _kth_deviation(binned, starts, nbins, sorted_bins, median, split, n, m_lo)
+    # In 2D the MAD reads the deviations at the median's ranks.
+    d_lo = _kth_deviation(binned, starts, nbins, sorted_bins, median, split, n, q2_lo)
     d_hi = d_lo
-    if m_hi != m_lo:
+    if q2_hi != q2_lo:
         d_hi = _kth_deviation(
-            binned, starts, nbins, sorted_bins, median, split, n, m_hi
+            binned, starts, nbins, sorted_bins, median, split, n, q2_hi
         )
-    return np.sqrt(ss / n), lower, median, upper, d_lo * (1.0 - m_f) + d_hi * m_f
+    return np.sqrt(ss / n), lower, median, upper, d_lo * (1.0 - q2_f) + d_hi * q2_f
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -283,9 +275,8 @@ def fill_intensity_2d(
 ):
     """Fill ``out[:, :n]`` with the intensity features of one 2D image ``pixels``
     measured with the mask of the layout (:func:`intensity_layout_2d`); ``out`` has
-    ``N_BASE`` rows, plus ``N_EDGE`` with ``edge``. Objects without a finite pixel get
-    zeros; edge features stay as ``out`` holds them for objects without a finite edge
-    pixel.
+    ``N_BASE`` rows, plus ``N_EDGE`` with ``edge``, and must be zero-filled: objects
+    without a finite pixel (or edge pixel) keep those zeros, as the reference reports.
     """
     n = offsets.shape[0] - 1
     largest = 0
@@ -293,8 +284,7 @@ def fill_intensity_2d(
         largest = max(largest, offsets[k + 1] - offsets[k])
     values = np.empty(largest, np.float64)
     edge_values = np.empty(largest if edge else 0, np.float64)
-    counts = np.empty(largest // 4 + 2, np.int64)
-    scratch = np.empty(largest // 4 + 2, np.int64)
+    starts = np.empty(largest // 4 + 3, np.int64)
     done = np.empty(largest // 4 + 2, np.uint8)
     bins = np.empty(largest, np.int32)
     binned = np.empty(largest, np.float64)
@@ -361,7 +351,6 @@ def fill_intensity_2d(
             out[19, k] = edge_low
             out[20, k] = edge_high
         if count == 0:
-            out[:N_BASE, k] = 0.0
             continue
         nv = np.int64(count)
         mean = total / nv
@@ -371,15 +360,13 @@ def fill_intensity_2d(
             high,
             mean,
             legacy,
-            counts,
-            scratch,
+            starts,
             bins,
             binned,
             done,
         )
         cm_x = sum_x / nv
         cm_y = sum_y / nv
-        cm_z = 0.0 / nv
         cmi_x = sum_xi / total
         cmi_y = sum_yi / total
         cmi_z = 0.0 / total
@@ -389,7 +376,7 @@ def fill_intensity_2d(
         out[3, k] = low
         out[4, k] = high
         out[5, k] = np.sqrt(
-            (cm_x - cmi_x) ** 2 + (cm_y - cmi_y) ** 2 + (cm_z - cmi_z) ** 2
+            (cm_x - cmi_x) ** 2 + (cm_y - cmi_y) ** 2 + (0.0 - cmi_z) ** 2
         )
         out[6, k] = lower
         out[7, k] = median
@@ -399,5 +386,4 @@ def fill_intensity_2d(
         out[11, k] = cmi_y
         out[12, k] = cmi_z
         out[13, k] = high_x
-        out[14, k] = high_y
-        out[15, k] = 0.0
+        out[14, k] = high_y  # out[15] (the z of the maximum) stays 0

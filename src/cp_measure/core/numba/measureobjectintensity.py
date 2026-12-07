@@ -5,10 +5,9 @@ producing the identical dict of features for 2D and 3D input. 2D images use the 
 in :mod:`cp_measure.core.numba._intensity`: one row-run layout per mask, shared by the
 images measured with it, and quartiles read from a histogram of each object's values.
 3D volumes use the flat segment kernels of :mod:`cp_measure.primitives`. The max
-position uses a deterministic
-``>=``-last rule that is bit-identical to ``scipy.ndimage.maximum_position`` on
-real (tie-free) data; only exact-value ties can differ (scipy's tie pick is
-quicksort-dependent and not stable across numpy versions).
+position uses a deterministic ``>=``-last rule that is bit-identical to
+``scipy.ndimage.maximum_position`` on real (tie-free) data; only exact-value ties can
+differ (scipy's tie pick is quicksort-dependent and not stable across numpy versions).
 """
 
 import numpy
@@ -86,10 +85,16 @@ _EDGE_KEYS = (
 
 
 def _layout_2d(mask, edge):
-    """:func:`intensity_layout_2d` of a 2D mask; a bool mask is read as uint8."""
+    """:func:`intensity_layout_2d` of a 2D mask. Labels are read as a dtype that numba
+    combines with int64: bool as uint8, uint64 as int64 (no label reaches 2**63), and
+    float labels as int64."""
     mask = native(mask)
     if mask.dtype == numpy.bool_:
         mask = mask.view(numpy.uint8)
+    elif mask.dtype == numpy.uint64:
+        mask = mask.view(numpy.int64)
+    elif mask.dtype.kind == "f":
+        mask = mask.astype(numpy.int64)
     return intensity_layout_2d(mask, edge)
 
 
@@ -129,7 +134,8 @@ def get_intensity(
     items, unwrap = each_volume(masks, pixels)
     # A 2D mask's layout depends only on the mask, so items that view one mask (the
     # featurizer passes one mask per channel) share it; layouts are built on threads.
-    flat = {memory_key(m[0]): m[0] for m, _, spatial_ndim in items if spatial_ndim == 2}
+    keys = [memory_key(m[0]) if ndim == 2 else None for m, _, ndim in items]
+    flat = {key: m[0] for key, (m, _, _) in zip(keys, items) if key is not None}
     layouts = dict(
         zip(
             flat,
@@ -141,13 +147,13 @@ def get_intensity(
         )
     )
 
-    def one(item):
-        mask_zyx, pixels_zyx, spatial_ndim = item
+    def one(i):
+        mask_zyx, pixels_zyx, spatial_ndim = items[i]
         if spatial_ndim == 2:
             # 2D convention (MAD fraction 1/2). A singleton-Z volume has spatial
             # rank 3 and keeps the 3D convention below.
             return _intensity_2d(
-                layouts[memory_key(mask_zyx[0])],
+                layouts[keys[i]],
                 pixels_zyx[0],
                 edge_measurements,
                 legacy,
@@ -160,7 +166,9 @@ def get_intensity(
 
     # Volumes are independent and the segment kernels release the GIL, so
     # map_images runs a batch on threads.
-    results = map_images(one, items, pixels=sum(m.size for m, _, _ in items))
+    results = map_images(
+        one, range(len(items)), pixels=sum(m.size for m, _, _ in items)
+    )
     return unwrap(results)
 
 
