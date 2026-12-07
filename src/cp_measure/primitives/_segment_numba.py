@@ -286,18 +286,26 @@ def flatten_pairs_grouped(masks, pix1, pix2, offsets):
 
 
 @njit(cache=True, nogil=True)
-def group_pairs(masks, pix1, pix2):
-    """:func:`flatten_pairs_grouped` with its block bounds, in one GIL-free call.
-
-    Returns ``(g1, g2, offsets)`` for labels ``1..masks.max()``; a missing label
-    gets an empty block. Float32 pixels are widened to float64 exactly.
-    """
+def group_offsets(masks):
+    """Block bounds of labels ``1..masks.max()`` in :func:`flatten_pairs_grouped`'s
+    layout; a missing label gets an empty block."""
     n = np.int64(0)
     for v in masks.ravel():
         if v > n:
             n = np.int64(v)
     offsets = np.zeros(n + 1, np.int64)
     offsets[1:] = np.cumsum(label_counts(masks, n))
+    return offsets
+
+
+@njit(cache=True, nogil=True)
+def group_pairs(masks, pix1, pix2):
+    """:func:`flatten_pairs_grouped` with its block bounds, in one GIL-free call.
+
+    Returns ``(g1, g2, offsets)`` for labels ``1..masks.max()``; a missing label
+    gets an empty block. Float32 pixels are widened to float64 exactly.
+    """
+    offsets = group_offsets(masks)
     g1, g2 = flatten_pairs_grouped(masks, pix1, pix2, offsets)
     return g1, g2, offsets
 
