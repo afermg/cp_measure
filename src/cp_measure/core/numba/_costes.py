@@ -1219,12 +1219,12 @@ def _grid_background(
     fill = starts[:-1].copy()
     xs = np.empty(n)
     ys = np.empty(n)
-    steps = np.empty(n, np.int32)
+    bin_steps = np.empty(n, np.int32)
     for i in range(n):
         j = rows[i] >> shift
         xs[fill[j]] = g1[lo + i]
         ys[fill[j]] = g2[lo + i]
-        steps[fill[j]] = rows[i]
+        bin_steps[fill[j]] = rows[i]
         fill[j] += 1
     acc = np.empty((nb, 6), dtype=np.float64)
     su = sv = suu = svv = suv = au = av = 0.0
@@ -1245,7 +1245,7 @@ def _grid_background(
         acc[j, 3] = suu
         acc[j, 4] = svv
         acc[j, 5] = suv
-    bins = (xs, ys, steps, starts, width)
+    bins = (xs, ys, bin_steps, starts, width)
     totals = np.array([su, sv, suu, svv, suv, au, av, mx, my])
     return acc, totals, k_lo + first, k_lo + last, bins
 
