@@ -273,6 +273,11 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
     options = {"correlation_costes_params": {"scale_max": 255}, **options}
     image[0, :, 1:6, 1:6] = 0  # undefined Pearson and Costes warn in family order
     cfg = config(**options)
+    corr_funcs = bulk.get_correlation_measurements(sanitize=False)
+    corr_feats = featurizer._collect_correlation_features(
+        cfg, corr_funcs, len(CHANNELS)
+    )
+    assert featurizer._fused_correlation(cfg, corr_feats)  # the fused call runs
     with warnings.catch_warnings(record=True) as fused_warnings:
         warnings.simplefilter("always")
         fused = featurize(image, masks, cfg)
