@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+import cp_measure
+from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize, sanitize_masks
 from cp_measure.bulk import get_core_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
@@ -28,11 +30,16 @@ _M3D[3, 10:14, 10:14] = 9
         (_three_objects((1, 17, 5)), [1, 2, 3], [1, 5, 17]),  # gapped, non-monotonic
         (_M3D, [1, 2], [3, 9]),  # 3D
         (np.zeros((8, 8), np.int32), [], []),  # all background
+        (np.zeros((8, 8), dtype=">u8"), [], []),
         (np.array([[False, True], [True, False]]), [1], [1]),  # bool -> one object
+        (_three_objects((1, 2, 3)).astype(np.uint64), [1, 2, 3], [1, 2, 3]),
+        (_three_objects((1, 2, 3)).astype(">u8"), [1, 2, 3], [1, 2, 3]),
+        (np.array([[0, 2**63 + 9], [5, 0]], np.uint64), [1, 2], [5, 2**63 + 9]),
     ],
 )
 def test_sanitize_relabels(mask, clean, ids):
     out, out_ids = sanitize_masks(mask)
+    assert out.dtype != bool and out.dtype != np.uint64
     assert sorted(set(np.unique(out)) - {0}) == clean
     assert out_ids.tolist() == ids
 
@@ -176,3 +183,35 @@ def test_sanitize_dense_batch_is_not_copied():
     dense = np.stack([a[np.newaxis], b[np.newaxis]])
     assert sanitize(lambda masks, pixels=None: masks)(dense) is dense
     assert sanitize(lambda masks, pixels=None: masks)([a, b])[0] is a
+
+
+@pytest.mark.parametrize("dtype", ["<u8", ">u8"], ids=["little-endian", "big-endian"])
+@pytest.mark.parametrize(
+    "backend",
+    [
+        None,
+        pytest.param(
+            "numba", marks=pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+        ),
+    ],
+    ids=["numpy", "numba"],
+)
+def test_featurizer_accepts_uint64_masks(monkeypatch, dtype, backend):
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", backend)
+    image = np.random.default_rng(0).random((1, 2, 64, 64), dtype=np.float32)
+    masks = _three_objects((1, 3, 2))[None, None]
+    labels = (5, 2**63 + 9, 2**64 - 1)
+    masks_u64 = masks.astype(dtype)
+    for index, label in enumerate(labels, start=1):
+        masks_u64[masks == index] = label
+    masks_u64.setflags(write=False)
+    config = make_featurizer_config(
+        ["a", "b"], objects=["cells"], correlation_costes_params={"scale_max": 255}
+    )
+    expected, expected_columns, rows = featurize(image, masks, config)
+    result, columns, rows_u64 = featurize(image, masks_u64, config)
+    np.testing.assert_array_equal(result, expected)
+    assert columns == expected_columns
+    assert [(*row[:2], int(row[-1])) for row in rows_u64] == [
+        (*row[:2], label) for row, label in zip(rows, labels, strict=True)
+    ]
