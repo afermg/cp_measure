@@ -65,8 +65,8 @@ from cp_measure.core.numba._costes import (
     ZERO_DENOMINATOR,
     _bisection_end,
     _bisection_steps,
+    _canonicalize,
     _coefficients,
-    _canonicalize as canonicalize,
     _moment_totals,
     channel_entries,
     costes_compat_image,
@@ -511,33 +511,28 @@ def _featurize_pairs(
         if costes is not None:
             # Costes canonicalizes the grouped pixels in place (it snaps encoded
             # levels; idempotent), so it runs after the other families read them:
-            # each channel once, and its first-channel grid entries once (shared by
-            # every pair it is first in).
-            steps = grid_steps(float(scale))
-            canonical = {}
-            entries = {}
-
-            def costes_channel(key, first):
-                if key not in canonical:
-                    canonical[key] = grouped[key][0]
-                    canonicalize(canonical[key], float(scale))
-                if first and steps.size and key not in entries:
-                    entries[key] = channel_entries(canonical[key], steps, float(scale))
-                return canonical[key]
-
+            # each channel once. A channel's first-channel grid entries are the same
+            # for every pair it is first in, so they are computed once too.
+            for g, _, _ in grouped.values():
+                _canonicalize(g, float(scale))
+            firsts = {memory_key(items[i][1]) for i in group}
+            entries = {
+                key: channel_entries(grouped[key][0], steps, float(scale))
+                for key in (firsts if steps.size else ())
+            }
+            no_entries = numpy.empty(0, numpy.int32)  # no grid (scale too large)
             for i, features in zip(group, out):
                 _, c1, c2 = items[i]
-                k1, k2 = memory_key(c1), memory_key(c2)
-                g1, g2 = costes_channel(k1, True), costes_channel(k2, False)
+                key = memory_key(c1)
                 c_1, c_2, status, states, g1, g2 = costes_faster_grouped(
-                    g1,
-                    g2,
+                    grouped[key][0],
+                    grouped[memory_key(c2)][0],
                     offsets,
                     float(scale),
                     scipy_ties,
                     chunk,
-                    steps if steps.size else None,
-                    entries.get(k1),
+                    steps,
+                    entries.get(key, no_entries),
                 )
                 features["costes"] = (g1, g2, offsets, c_1, c_2, status, states, scale)
         return out
@@ -549,6 +544,7 @@ def _featurize_pairs(
         scale = reference._costes_scale(
             items[0][1], items[0][2], costes.get("scale_max")
         )
+        steps = grid_steps(float(scale))  # empty: no grid search at this scale
     by_mask: dict[tuple, list[int]] = {}
     for i, (m, _, _) in enumerate(items):
         by_mask.setdefault(memory_key(m), []).append(i)
