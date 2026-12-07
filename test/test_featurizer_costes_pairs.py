@@ -268,6 +268,7 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
     # parameters differ run on their own. Either way the output is bit-identical.
     monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
     image, masks = inputs(False)
+    masks[:, 0, 6:12, :] = 42  # 78 pixels: Costes runs its grid search
     if dtype is not np.uint8:
         image = (image / 255).astype(dtype)  # Costes needs pixels in [0, 1]
     options = {"correlation_costes_params": {"scale_max": 255}, **options}
@@ -306,7 +307,6 @@ def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max)
     # The fused call canonicalizes each channel once and shares its grid entries
     # across the pairs it is first in; objects of 64+ pixels take the grid search.
     monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
-    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
     rng = np.random.default_rng(3)
     base = rng.random((1, 1, 40, 40))
     image = np.clip(base + 0.3 * rng.random((1, 5, 40, 40)), 0, 1)
