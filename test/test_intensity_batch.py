@@ -94,17 +94,19 @@ def test_non_finite_pixels_match_numpy(depth):
             )
 
 
+@pytest.mark.parametrize("label_dtype", [np.int32, np.uint64])
 @pytest.mark.parametrize("legacy", [False, True], ids=["new", "legacy"])
 @pytest.mark.parametrize("edge", [False, True], ids=["noedge", "edge"])
-def test_2d_kernel_equals_serial_path(edge, legacy):
+def test_2d_kernel_equals_serial_path(edge, legacy, label_dtype):
     """The 2D kernel (run layout, histogram selection of the quartiles and MAD) gives
-    the serial path's values on objects that stress it: non-finite pixels, ties at the
-    maximum, constant and single-pixel objects, negative values and signed zeros. One
-    mask measured with several channels shares its layout."""
+    the serial path's values, sign bits included, on objects that stress it:
+    non-finite pixels, ties, constant and single-pixel objects, negative values, a far
+    outlier, spans that overflow or underflow the histogram scale, and signed zeros.
+    One mask measured with several channels shares its layout."""
     from cp_measure.core.numba.measureobjectintensity import _intensity_volume
 
     rng = get_rng(7)
-    mask = np.zeros((96, 96), np.int32)
+    mask = np.zeros((96, 96), label_dtype)
     mask[2:30, 3:40] = 1
     mask[35:60, 5:25] = 2
     mask[35:60, 25:50] = 3  # touches object 2
@@ -113,23 +115,36 @@ def test_2d_kernel_equals_serial_path(edge, legacy):
     mask[40, 80] = 6  # a single pixel
     mask[50:58, 75:90] = 7
     mask[0:3, 93:96] = 8  # at the image border
+    mask[62:64, 75:95] = 9
+    index = np.arange(96 * 96).reshape(96, 96)
     image = np.round(rng.random((3, 96, 96)), 3)  # many ties
     image[0][mask == 1] = np.nan  # no finite pixel
-    image[0][(mask == 2) & (np.arange(96 * 96).reshape(96, 96) % 3 == 0)] = np.nan
-    image[0][(mask == 3) & (np.arange(96 * 96).reshape(96, 96) % 7 == 0)] = np.inf
+    image[0][(mask == 2) & (index % 3 == 0)] = np.nan
+    image[0][(mask == 3) & (index % 7 == 0)] = np.inf
+    image[0][(mask == 4) & (index % 97 == 0)] = 1e6  # far outliers
     image[1][mask == 4] = 0.25  # constant
-    image[1][(mask == 5)] *= -1.0  # negative
-    signed_zeros = np.where(np.indices((96, 96))[1] % 2 == 0, 0.0, -0.0)
-    image[2][mask == 7] = signed_zeros[mask == 7]
+    image[1][mask == 5] *= -1.0  # negative
+    image[1][(mask == 9) & (index % 2 == 0)] = np.finfo(
+        np.float64
+    ).max  # span overflows
+    image[1][(mask == 9) & (index % 4 == 1)] = -np.finfo(np.float64).max
+    image[2][mask == 9] = 5e-324 * (index[mask == 9] % 3)  # subnormal span
     image[2][mask == 3] = 0.5  # ties everywhere, including the maximum
+    image[2][mask == 7] = np.where(index[mask == 7] % 2 == 0, 0.0, -0.0)
     expected = [
-        _intensity_volume(mask[None], p[None], edge, legacy, spatial_ndim=2)
+        _intensity_volume(
+            mask[None].astype(np.int32), p[None], edge, legacy, spatial_ndim=2
+        )
         for p in image
     ]
     got = get_intensity([mask] * 3, list(image), edge_measurements=edge, legacy=legacy)
+    mixed_zeros = np.arange(1, 10) == 7  # np.partition picks either zero there
     for g, e in zip(got, expected):
         assert g.keys() == e.keys()
         for key in e:
-            # assert_array_equal treats -0.0 and 0.0 as equal: a quartile of an object
-            # holding both can differ in the sign of zero (np.partition picks either).
             np.testing.assert_array_equal(g[key], e[key], err_msg=key)
+            np.testing.assert_array_equal(
+                np.signbit(g[key])[~mixed_zeros],
+                np.signbit(e[key])[~mixed_zeros],
+                err_msg=key,
+            )

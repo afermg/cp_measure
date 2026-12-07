@@ -1,10 +1,11 @@
 """Numba-backed MeasureObjectIntensity.
 
 Drop-in for :func:`cp_measure.core.measureobjectintensity.get_intensity`,
-producing the identical dict of features for 2D and 3D input. The per-label
-reductions — including ``Location_MaxIntensity_*`` — run entirely as fused
-single-pass numba kernels over a flat segment representation
-(:mod:`cp_measure.primitives`). The max position uses a deterministic
+producing the identical dict of features for 2D and 3D input. 2D images use the kernel
+in :mod:`cp_measure.core.numba._intensity`: one row-run layout per mask, shared by the
+images measured with it, and quartiles read from a histogram of each object's values.
+3D volumes use the flat segment kernels of :mod:`cp_measure.primitives`. The max
+position uses a deterministic
 ``>=``-last rule that is bit-identical to ``scipy.ndimage.maximum_position`` on
 real (tie-free) data; only exact-value ties can differ (scipy's tie pick is
 quicksort-dependent and not stable across numpy versions).

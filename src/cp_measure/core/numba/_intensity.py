@@ -33,16 +33,17 @@ def intensity_layout_2d(mask, edge):
     ``edge``), as ``skimage.segmentation.find_boundaries(mode="inner")``.
     """
     H, W = mask.shape
-    n = 0
+    # Labels read as int64: any integer dtype (uint64 included) indexes the same way.
+    n = np.int64(0)
     for r in range(H):
         for c in range(W):
-            n = max(n, mask[r, c])
+            n = max(n, np.int64(mask[r, c]))
     offsets = np.zeros(n + 1, np.int64)
     run_offsets = np.zeros(n + 1, np.int64)
     for r in range(H):
-        prev = 0
+        prev = np.int64(0)
         for c in range(W):
-            label = mask[r, c]
+            label = np.int64(mask[r, c])
             if label > 0:
                 offsets[label] += 1
                 if label != prev:
@@ -60,12 +61,12 @@ def intensity_layout_2d(mask, edge):
     for r in range(H):
         c = 0
         while c < W:
-            label = mask[r, c]
+            label = np.int64(mask[r, c])
             if label <= 0:
                 c += 1
                 continue
             start = c
-            while c < W and mask[r, c] == label:
+            while c < W and np.int64(mask[r, c]) == label:
                 c += 1
             k = label - 1
             q = next_run[k]
@@ -78,10 +79,10 @@ def intensity_layout_2d(mask, edge):
             if edge:
                 for cc in range(start, c):
                     if (
-                        (r > 0 and mask[r - 1, cc] != label)
-                        or (r < H - 1 and mask[r + 1, cc] != label)
-                        or (cc > 0 and mask[r, cc - 1] != label)
-                        or (cc < W - 1 and mask[r, cc + 1] != label)
+                        (r > 0 and np.int64(mask[r - 1, cc]) != label)
+                        or (r < H - 1 and np.int64(mask[r + 1, cc]) != label)
+                        or (cc > 0 and np.int64(mask[r, cc - 1]) != label)
+                        or (cc < W - 1 and np.int64(mask[r, cc + 1]) != label)
                     ):
                         on_edge[p + cc - start] = 1
     return offsets, run_offsets, run_row, run_col, run_len, on_edge
@@ -89,10 +90,13 @@ def intensity_layout_2d(mask, edge):
 
 @njit(cache=True, nogil=True, inline="always")
 def _bin(v, lo, scale, last):
-    """Histogram bin of ``v``: never decreases as ``v`` grows, so lower bins hold
-    smaller values."""
-    b = int((v - lo) * scale)
-    return b if b < last else last
+    """Histogram bin of ``v`` in ``0..last``: never decreases as ``v`` grows, so lower
+    bins hold smaller values. Clamped before the integer conversion, so a NaN or
+    infinite product (a span that overflows or underflows ``scale``) stays in range."""
+    x = (v - lo) * scale
+    if not x > 0.0:
+        return 0
+    return int(x) if x < last else last
 
 
 @njit(cache=True, nogil=True)
@@ -106,10 +110,50 @@ def _small_sort(a):
         a[j + 1] = x
 
 
+@njit(cache=True, nogil=True)
+def _sort_bin(a, counts, bins, tmp):
+    """Sort ``a`` in place: by insertion when short, else bucket by bucket over its own
+    range, so one bin holding most of an object (one far outlier stretches the
+    object's histogram) still sorts in linear time on spread values."""
+    n = a.shape[0]
+    if n <= 64:
+        _small_sort(a)
+        return
+    low = a.min()
+    high = a.max()
+    if not high > low:
+        return
+    nbins = n // 4 + 1
+    last = nbins - 1
+    scale = nbins / (high - low)
+    starts = counts[: nbins + 1]
+    starts[:] = 0
+    for i in range(n):
+        b = _bin(a[i], low, scale, last)
+        bins[i] = b
+        starts[b + 1] += 1
+    for b in range(nbins):
+        starts[b + 1] += starts[b]
+    for i in range(n):
+        b = bins[i]
+        tmp[starts[b]] = a[i]
+        starts[b] += 1
+    lo = 0
+    for b in range(nbins):  # starts[b] is now the end of bucket b
+        bucket = tmp[lo : starts[b]]
+        if bucket.shape[0] <= 64:
+            _small_sort(bucket)
+        else:
+            bucket.sort()
+        lo = starts[b]
+    a[:] = tmp[:n]
+
+
 @njit(cache=True, nogil=True, inline="always")
-def _sorted_at(binned, starts, nbins, done, pos):
+def _sorted_at(binned, starts, nbins, done, pos, work):
     """The value at position ``pos`` of the sorted values. ``binned`` holds them grouped
-    by bin (bin ``b`` at ``starts[b]:starts[b + 1]``); a bin is sorted when first read."""
+    by bin (bin ``b`` at ``starts[b]:starts[b + 1]``); a bin is sorted when first read,
+    with the ``work`` arrays of :func:`_sort_bin`."""
     lo, hi = 0, nbins
     while lo < hi:  # the last bin starting at or before pos
         mid = (lo + hi) >> 1
@@ -118,17 +162,13 @@ def _sorted_at(binned, starts, nbins, done, pos):
         else:
             hi = mid
     if not done[lo]:
-        members = binned[starts[lo] : starts[lo + 1]]
-        if members.shape[0] <= 64:
-            _small_sort(members)
-        else:
-            members.sort()
+        _sort_bin(binned[starts[lo] : starts[lo + 1]], work[0], work[1], work[2])
         done[lo] = 1
     return binned[pos]
 
 
 @njit(cache=True, nogil=True)
-def _kth_deviation(binned, starts, nbins, done, median, split, n, k):
+def _kth_deviation(binned, starts, nbins, done, median, split, n, k, work):
     """The ``k``-th smallest (0-based) ``|v - median|`` of the ``n`` sorted values,
     without forming the deviations: it is the ``k``-th of the union of the ascending
     sequences ``median - s[split - 1 - i]`` and ``s[split + j] - median`` (``split`` is
@@ -142,18 +182,24 @@ def _kth_deviation(binned, starts, nbins, done, median, split, n, k):
         i = (lo + hi) >> 1
         j = k + 1 - i
         if i < n_low and j > 0:
-            below = median - _sorted_at(binned, starts, nbins, done, split - 1 - i)
-            above = _sorted_at(binned, starts, nbins, done, split + j - 1) - median
+            below = median - _sorted_at(
+                binned, starts, nbins, done, split - 1 - i, work
+            )
+            above = (
+                _sorted_at(binned, starts, nbins, done, split + j - 1, work) - median
+            )
             if below < above:
                 lo = i + 1
                 continue
         hi = i
     j = k + 1 - lo
     below = (
-        median - _sorted_at(binned, starts, nbins, done, split - lo) if lo > 0 else -1.0
+        median - _sorted_at(binned, starts, nbins, done, split - lo, work)
+        if lo > 0
+        else -1.0
     )
     above = (
-        _sorted_at(binned, starts, nbins, done, split + j - 1) - median
+        _sorted_at(binned, starts, nbins, done, split + j - 1, work) - median
         if j > 0
         else -1.0
     )
@@ -161,7 +207,9 @@ def _kth_deviation(binned, starts, nbins, done, median, split, n, k):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def _order_stats(values, low, high, mean, legacy, counts, scratch, bins, binned, done):
+def _order_stats(
+    values, low, high, mean, legacy, counts, scratch, bins, binned, done, work
+):
     """Population std, lower quartile, median, upper quartile and MAD of ``values``
     (finite, with minimum ``low`` and maximum ``high``), with the NumPy reference's
     arithmetic: the quantiles interpolate between the same sorted values, and the std
@@ -210,7 +258,7 @@ def _order_stats(values, low, high, mean, legacy, counts, scratch, bins, binned,
     sorted_bins[:] = 0
 
     def at(pos):
-        return _sorted_at(binned, starts, nbins, sorted_bins, pos)
+        return _sorted_at(binned, starts, nbins, sorted_bins, pos, work)
 
     lower = at(q1_lo) * (1.0 - q1_f) + at(q1_hi) * q1_f
     median = at(q2_lo) * (1.0 - q2_f) + at(q2_hi) * q2_f
@@ -222,11 +270,13 @@ def _order_stats(values, low, high, mean, legacy, counts, scratch, bins, binned,
         at(split)  # sorts the bin
         while split < starts[b + 1] and binned[split] < median:
             split += 1
-    d_lo = _kth_deviation(binned, starts, nbins, sorted_bins, median, split, n, m_lo)
+    d_lo = _kth_deviation(
+        binned, starts, nbins, sorted_bins, median, split, n, m_lo, work
+    )
     d_hi = d_lo
     if m_hi != m_lo:
         d_hi = _kth_deviation(
-            binned, starts, nbins, sorted_bins, median, split, n, m_hi
+            binned, starts, nbins, sorted_bins, median, split, n, m_hi, work
         )
     return np.sqrt(ss / n), lower, median, upper, d_lo * (1.0 - m_f) + d_hi * m_f
 
@@ -252,6 +302,12 @@ def fill_intensity_2d(
     done = np.empty(largest // 4 + 2, np.uint8)
     bins = np.empty(largest, np.int32)
     binned = np.empty(largest, np.float64)
+    # work arrays for sorting one oversized bin (_sort_bin)
+    work = (
+        np.empty(largest // 4 + 2, np.int64),
+        np.empty(largest, np.int32),
+        np.empty(largest, np.float64),
+    )
     one = np.uint64(1)
     for k in range(n):
         total = 0.0
@@ -320,7 +376,17 @@ def fill_intensity_2d(
         nv = np.int64(count)
         mean = total / nv
         std, lower, median, upper, mad = _order_stats(
-            values[:nv], low, high, mean, legacy, counts, scratch, bins, binned, done
+            values[:nv],
+            low,
+            high,
+            mean,
+            legacy,
+            counts,
+            scratch,
+            bins,
+            binned,
+            done,
+            work,
         )
         cm_x = sum_x / nv
         cm_y = sum_y / nv
