@@ -111,7 +111,7 @@ def _small_sort(a):
 
 
 @njit(cache=True, nogil=True)
-def _sort_bin(a, counts, bins, tmp):
+def _sort_bin(a):
     """Sort ``a`` in place: by insertion when short, else bucket by bucket over its own
     range, so one bin holding most of an object (one far outlier stretches the
     object's histogram) still sorts in linear time on spread values."""
@@ -126,8 +126,11 @@ def _sort_bin(a, counts, bins, tmp):
     nbins = n // 4 + 1
     last = nbins - 1
     scale = nbins / (high - low)
-    starts = counts[: nbins + 1]
-    starts[:] = 0
+    # Allocated here: few bins hold more than 64 values, and passing work arrays
+    # through every call costs reference counting per object.
+    starts = np.zeros(nbins + 1, np.int64)
+    bins = np.empty(n, np.int32)
+    tmp = np.empty(n, a.dtype)
     for i in range(n):
         b = _bin(a[i], low, scale, last)
         bins[i] = b
@@ -150,10 +153,9 @@ def _sort_bin(a, counts, bins, tmp):
 
 
 @njit(cache=True, nogil=True, inline="always")
-def _sorted_at(binned, starts, nbins, done, pos, work):
+def _sorted_at(binned, starts, nbins, done, pos):
     """The value at position ``pos`` of the sorted values. ``binned`` holds them grouped
-    by bin (bin ``b`` at ``starts[b]:starts[b + 1]``); a bin is sorted when first read,
-    with the ``work`` arrays of :func:`_sort_bin`."""
+    by bin (bin ``b`` at ``starts[b]:starts[b + 1]``); a bin is sorted when first read."""
     lo, hi = 0, nbins
     while lo < hi:  # the last bin starting at or before pos
         mid = (lo + hi) >> 1
@@ -162,13 +164,17 @@ def _sorted_at(binned, starts, nbins, done, pos, work):
         else:
             hi = mid
     if not done[lo]:
-        _sort_bin(binned[starts[lo] : starts[lo + 1]], work[0], work[1], work[2])
+        members = binned[starts[lo] : starts[lo + 1]]
+        if members.shape[0] <= 64:  # most bins: skip the call into _sort_bin
+            _small_sort(members)
+        else:
+            _sort_bin(members)
         done[lo] = 1
     return binned[pos]
 
 
 @njit(cache=True, nogil=True)
-def _kth_deviation(binned, starts, nbins, done, median, split, n, k, work):
+def _kth_deviation(binned, starts, nbins, done, median, split, n, k):
     """The ``k``-th smallest (0-based) ``|v - median|`` of the ``n`` sorted values,
     without forming the deviations: it is the ``k``-th of the union of the ascending
     sequences ``median - s[split - 1 - i]`` and ``s[split + j] - median`` (``split`` is
@@ -182,24 +188,18 @@ def _kth_deviation(binned, starts, nbins, done, median, split, n, k, work):
         i = (lo + hi) >> 1
         j = k + 1 - i
         if i < n_low and j > 0:
-            below = median - _sorted_at(
-                binned, starts, nbins, done, split - 1 - i, work
-            )
-            above = (
-                _sorted_at(binned, starts, nbins, done, split + j - 1, work) - median
-            )
+            below = median - _sorted_at(binned, starts, nbins, done, split - 1 - i)
+            above = _sorted_at(binned, starts, nbins, done, split + j - 1) - median
             if below < above:
                 lo = i + 1
                 continue
         hi = i
     j = k + 1 - lo
     below = (
-        median - _sorted_at(binned, starts, nbins, done, split - lo, work)
-        if lo > 0
-        else -1.0
+        median - _sorted_at(binned, starts, nbins, done, split - lo) if lo > 0 else -1.0
     )
     above = (
-        _sorted_at(binned, starts, nbins, done, split + j - 1, work) - median
+        _sorted_at(binned, starts, nbins, done, split + j - 1) - median
         if j > 0
         else -1.0
     )
@@ -207,9 +207,7 @@ def _kth_deviation(binned, starts, nbins, done, median, split, n, k, work):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def _order_stats(
-    values, low, high, mean, legacy, counts, scratch, bins, binned, done, work
-):
+def _order_stats(values, low, high, mean, legacy, counts, scratch, bins, binned, done):
     """Population std, lower quartile, median, upper quartile and MAD of ``values``
     (finite, with minimum ``low`` and maximum ``high``), with the NumPy reference's
     arithmetic: the quantiles interpolate between the same sorted values, and the std
@@ -258,7 +256,7 @@ def _order_stats(
     sorted_bins[:] = 0
 
     def at(pos):
-        return _sorted_at(binned, starts, nbins, sorted_bins, pos, work)
+        return _sorted_at(binned, starts, nbins, sorted_bins, pos)
 
     lower = at(q1_lo) * (1.0 - q1_f) + at(q1_hi) * q1_f
     median = at(q2_lo) * (1.0 - q2_f) + at(q2_hi) * q2_f
@@ -270,13 +268,11 @@ def _order_stats(
         at(split)  # sorts the bin
         while split < starts[b + 1] and binned[split] < median:
             split += 1
-    d_lo = _kth_deviation(
-        binned, starts, nbins, sorted_bins, median, split, n, m_lo, work
-    )
+    d_lo = _kth_deviation(binned, starts, nbins, sorted_bins, median, split, n, m_lo)
     d_hi = d_lo
     if m_hi != m_lo:
         d_hi = _kth_deviation(
-            binned, starts, nbins, sorted_bins, median, split, n, m_hi, work
+            binned, starts, nbins, sorted_bins, median, split, n, m_hi
         )
     return np.sqrt(ss / n), lower, median, upper, d_lo * (1.0 - m_f) + d_hi * m_f
 
@@ -302,12 +298,6 @@ def fill_intensity_2d(
     done = np.empty(largest // 4 + 2, np.uint8)
     bins = np.empty(largest, np.int32)
     binned = np.empty(largest, np.float64)
-    # work arrays for sorting one oversized bin (_sort_bin)
-    work = (
-        np.empty(largest // 4 + 2, np.int64),
-        np.empty(largest, np.int32),
-        np.empty(largest, np.float64),
-    )
     one = np.uint64(1)
     for k in range(n):
         total = 0.0
@@ -386,7 +376,6 @@ def fill_intensity_2d(
             bins,
             binned,
             done,
-            work,
         )
         cm_x = sum_x / nv
         cm_y = sum_y / nv
