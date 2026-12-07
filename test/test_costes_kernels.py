@@ -151,3 +151,44 @@ def test_bisection_ignores_linear_step_cutoffs():
         [c1[0], c2[0]],
         [expected["Correlation_Costes_1"][0], expected["Correlation_Costes_2"][0]],
     )
+
+
+@requires_numba
+@pytest.mark.parametrize("scale", [255, 4095, 65535, 2**20])
+def test_shared_grid_entries_equal_per_pixel_entries(scale):
+    """The featurizer passes each channel's grid entries to every pair it is first
+    in; they and the second channel's walk must find the scan's entry step exactly,
+    also from wrong guesses (here: a wrong ``1 / a``), so the coefficients match."""
+    from cp_measure.core.numba._costes import (
+        _entry_second,
+        channel_entries,
+        costes_faster,
+        grid_steps,
+    )
+
+    rng = np.random.default_rng(scale)
+    steps = grid_steps(float(scale))
+    x = np.concatenate([rng.random(500), steps[:3], steps[-3:], [0.0, 1.0]])
+    np.testing.assert_array_equal(
+        channel_entries(x, steps, float(scale)),
+        np.minimum(np.searchsorted(steps, x, side="right"), steps.size - 1),
+    )
+    for a, b in ((0.7, 0.1), (1.3, -0.2), (1e-9, 0.4), (40.0, -20.0)):
+        for y in rng.random(40):
+            holds = np.flatnonzero(y < a * steps + b)
+            want = holds[0] if holds.size else steps.size - 1
+            for inv_a in (1 / a, 1 / a * (1 + 1e-6), 0.0, 1e6, np.nan):
+                assert _entry_second(y, a, b, inv_a, float(scale), steps) == want
+    # Objects of 64 to 40000 pixels take the grid search.
+    fi, si = _obj(scale, n=46000)
+    fi, si = np.round(fi * 255) / 255, np.round(si * 255) / 255
+    offsets = np.array([0, 64, 300, 6000, 46000])
+    chunk = numpy_sum_chunk()
+    entries = channel_entries(fi, steps, float(scale))
+    for defer in (False, True):
+        want = costes_faster(fi.copy(), si.copy(), offsets, float(scale), defer, chunk)
+        got = costes_faster(
+            fi.copy(), si.copy(), offsets, float(scale), defer, chunk, steps, entries
+        )
+        for value, expected in zip(got[:3], want[:3]):
+            np.testing.assert_array_equal(value, expected)

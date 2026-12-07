@@ -303,3 +303,29 @@ def test_fused_numba_correlations_reject_invalid_rank_scope(monkeypatch):
     )
     with pytest.raises(ValueError, match="rank_scope"):
         featurize(image.astype(np.float32), masks, cfg)
+
+
+@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@pytest.mark.parametrize("scale_max", [255, 2**21])  # 2**21: no grid search
+def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max):
+    # The fused call canonicalizes each channel once and shares its grid entries
+    # across the pairs it is first in; objects of 64+ pixels take the grid search.
+    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    monkeypatch.setattr(featurizer, "_usable_cpus", lambda: 1)  # fuse any batch
+    rng = np.random.default_rng(3)
+    base = rng.random((1, 1, 40, 40))
+    image = np.clip(base + 0.3 * rng.random((1, 5, 40, 40)), 0, 1)
+    image = (np.rint(image * 255) * (1 / 255)).astype(np.float32)
+    masks = np.zeros((1, 1, 40, 40), np.int32)
+    masks[0, 0, :20, :20], masks[0, 0, 20:, :8], masks[0, 0, 22:, 10:] = 1, 2, 3
+    cfg = make_featurizer_config(
+        list("ABCDE"),
+        **{**ALL_OFF, "correlation_pearson": True, "correlation_costes": True},
+        correlation_costes_params={"scale_max": scale_max},
+        objects=["cells"],
+    )
+    fused = featurize(image, masks, cfg)
+    monkeypatch.setattr(featurizer, "_fused_correlation", lambda *_: None)
+    separate = featurize(image, masks, cfg)
+    assert fused[1] == separate[1]
+    np.testing.assert_array_equal(fused[0], separate[0])
