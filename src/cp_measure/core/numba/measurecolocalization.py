@@ -512,18 +512,19 @@ def _featurize_pairs(
             # Costes canonicalizes the grouped pixels in place (it snaps encoded
             # levels; idempotent), so it runs after the other families read them:
             # each channel once. A channel's first-channel grid entries are the same
-            # for every pair it is first in, so they are computed once too.
+            # for every pair it is first in, which arrive in a row (combinations
+            # order), so only the current first channel's are kept.
             for g, _, _ in grouped.values():
                 _canonicalize(g, float(scale))
-            firsts = {memory_key(items[i][1]) for i in group}
-            entries = {
-                key: channel_entries(grouped[key][0], steps, float(scale))
-                for key in (firsts if steps.size else ())
-            }
+            entries = {}
             no_entries = numpy.empty(0, numpy.int32)  # no grid (scale too large)
             for i, features in zip(group, out):
                 _, c1, c2 = items[i]
                 key = memory_key(c1)
+                if steps.size and key not in entries:
+                    entries = {
+                        key: channel_entries(grouped[key][0], steps, float(scale))
+                    }
                 c_1, c_2, status, states, g1, g2 = costes_faster_grouped(
                     grouped[key][0],
                     grouped[memory_key(c2)][0],

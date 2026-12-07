@@ -776,9 +776,9 @@ def costes_faster(g1, g2, offsets, scale, defer, chunk, steps=None, entries1=Non
     stops at the first ``OUT_OF_RANGE`` object, where the reference raises.
     ``steps``/``entries1`` (:func:`grid_steps`, :func:`channel_entries` of ``g1``)
     let a caller measuring many pairs share the first channel's grid entries; with
-    them, ``g1``/``g2`` must already be canonical.
+    ``entries1``, ``g1``/``g2`` must already be canonical.
     """
-    c1, c2, status, buf = _prepare(g1, g2, offsets, scale, steps is not None)
+    c1, c2, status, buf = _prepare(g1, g2, offsets, scale, entries1 is not None)
     states = np.empty((offsets.size - 1, _CONSTANT + 1))
     # Empty: _bisection_steps computes an object's totals only when it needs them.
     # A local array, as a global one is a read-only constant to Numba and would
