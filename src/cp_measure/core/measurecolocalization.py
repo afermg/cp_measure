@@ -198,6 +198,13 @@ def _overlap_pair(
         return 0.0, 0.0, 0.0
     fi_t = fi[combined]
     si_t = si[combined]
+    # Integer products wrap in the input dtype (e.g. uint16 * uint16) before
+    # numpy.sum widens them, so form products and sums in float64. Thresholds
+    # above are still applied to the original values.
+    if fi_t.dtype.kind in "biu":
+        fi_t = fi_t.astype(numpy.float64)
+    if si_t.dtype.kind in "biu":
+        si_t = si_t.astype(numpy.float64)
     # Keep NumPy float64 scalars so that a zero denominator (a channel that is
     # zero throughout the combined region) yields NaN instead of raising
     # ZeroDivisionError, matching the other percentage-threshold metrics.

@@ -196,6 +196,37 @@ def test_correlation_overlap_stable_normalization(
     )
 
 
+@pytest.mark.parametrize(
+    "dtype, high",
+    [
+        (numpy.uint8, 256),
+        (numpy.uint16, 65536),
+        (numpy.int16, 32768),
+        (numpy.uint32, 2**32),
+        (numpy.int32, 2**31),
+    ],
+)
+def test_correlation_overlap_integer_products_do_not_wrap(
+    overlap_function, dtype, high
+):
+    # Products of integer pixels must not wrap in the input dtype: the result
+    # equals the overlap of the same values in float64 (and overlap <= 1).
+    rng = numpy.random.default_rng(1)
+    first = rng.integers(high // 64, high, size=(30, 30)).astype(dtype)
+    second = rng.integers(high // 64, high, size=(30, 30)).astype(dtype)
+    masks = numpy.zeros((30, 30), dtype=numpy.int32)
+    masks[:15] = 1
+    masks[15:] = 2
+    with numpy.errstate(over="raise"):
+        result = overlap_function(first, second, masks)
+    expected = get_correlation_overlap(
+        first.astype(numpy.float64), second.astype(numpy.float64), masks
+    )
+    for key in expected:
+        numpy.testing.assert_allclose(result[key], expected[key], rtol=1e-12)
+    assert numpy.all(result["Correlation_Overlap"] <= 1 + 1e-12)
+
+
 def test_get_intensity_edge_measurements_flag():
     """With edge_measurements=True (default) edge keys are present; with False they are omitted."""
     masks = get_masks()["one"]
