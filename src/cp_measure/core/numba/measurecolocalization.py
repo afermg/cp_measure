@@ -531,15 +531,22 @@ def _featurize_pairs(
     by_mask: dict[tuple, list[int]] = {}
     for i, (m, _, _) in enumerate(items):
         by_mask.setdefault(memory_key(m), []).append(i)
-    # One task per mask (each mask recurs once per channel pair). With fewer masks
-    # than threads (a small batch, or one mask broadcast over the batch), each mask's
-    # pairs are cut into consecutive parts, each gathering its own channels.
-    parts = -(-_usable_cpus() // len(by_mask))
-    groups = [
-        part.tolist()
-        for group in by_mask.values()
-        for part in numpy.array_split(group, min(parts, len(group)))
+    # Each mask's pairs (it recurs once per channel pair) are cut into consecutive
+    # parts, each gathering its own channels, in proportion to the mask's share of
+    # the batch's foreground: a mask broadcast over the batch, or one dense mask
+    # among sparse ones, spreads over the threads instead of running as one task.
+    # The pool hands out tasks in order, so the heaviest parts go first.
+    cpus = _usable_cpus()
+    fg = {k: numpy.count_nonzero(items[g[0]][0]) for k, g in by_mask.items()}
+    total = sum(fg[k] * len(g) for k, g in by_mask.items()) or 1
+    weighted = [
+        (fg[k] * part.size, part.tolist())
+        for k, group in by_mask.items()
+        for part in numpy.array_split(
+            group, min(len(group), max(1, round(cpus * fg[k] * len(group) / total)))
+        )
     ]
+    groups = [part for _, part in sorted(weighted, key=lambda w: -w[0])]
     results: list = [None] * len(items)
     outs = map_images(compute_mask, groups, pixels=sum(m.size for m, _, _ in items))
     for group, out in zip(groups, outs):
