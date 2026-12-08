@@ -118,6 +118,28 @@ def _maximum_position_of_labels(
     return positions[0], positions[1]
 
 
+_LEGACY_RADIAL_SORT_DTYPE = (
+    numpy.longdouble
+    if numpy.finfo(numpy.longdouble).nmant > numpy.finfo(numpy.float64).nmant
+    else numpy.dtype([("distance", numpy.float64)])
+)
+
+
+def _legacy_radial_centers(image, labels, nobjects):
+    """Select the last maximum per label in the legacy global scalar sort.
+
+    Extended precision and single-field records both keep the sort off the
+    float64 SIMD path, which permutes ties differently. Include background
+    and all labels, as in SciPy 1.9's list-index maximum-position calculation.
+    """
+    if nobjects == 0:
+        return _maximum_position_of_labels(image, labels, nobjects)
+    order = image.ravel().astype(_LEGACY_RADIAL_SORT_DTYPE).argsort(kind="quicksort")
+    last_rank = numpy.zeros(nobjects + 1, dtype=numpy.intp)
+    numpy.maximum.at(last_rank, labels.ravel()[order], numpy.arange(order.size))
+    return numpy.unravel_index(order[last_rank[1:]], labels.shape)
+
+
 @batch_dispatch
 def get_radial_distribution(
     labels: NDArray[numpy.integer],
@@ -125,13 +147,16 @@ def get_radial_distribution(
     scaled: bool = True,
     bin_count: int = 4,
     maximum_radius: int = 100,
+    *,
+    cellprofiler_compatible: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
 
     For measured inputs, labels and intensities must have matching shapes and
     spatial rank. Singleton-Z volumes use the 2D calculation; volumes with more
-    than one slice return an empty result. Intensities are accumulated in float64.
+    than one slice return an empty result. By default, intensities are accumulated
+    in float64.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
     When several pixels are tied for the greatest distance from an object's edge,
@@ -164,6 +189,15 @@ def get_radial_distribution(
         creates the number of bins that you specify and creates equally spaced bin
         boundaries up to the maximum radius. Parts of the object that are beyond this
         radius will be counted in an overflow bin. The radius is measured in pixels.
+
+    cellprofiler_compatible : bool
+        Opt into CellProfiler 4.2.8 radial bins centered on the measured objects:
+        use the legacy whole-field center tie-break and preserve float32
+        accumulation for float32 images.
+        Supply the same full label field and normalized float32 intensities as
+        CellProfiler; cropping or changing other objects can move tied centers.
+        Other input dtypes are accumulated in float64. This slower option does
+        not change radial Zernikes.
     """
     measured = as_2d_pair(labels, pixels)
     if measured is None:
@@ -174,7 +208,8 @@ def get_radial_distribution(
         labels = labels.astype(numpy.int64)
     # The histograms below sum in the pixel dtype, so integer images would wrap
     # around (uint8: 300 x 200 sums to 96) and float32 would lose precision.
-    pixels = numpy.asarray(pixels, dtype=numpy.float64)
+    if not cellprofiler_compatible or pixels.dtype != numpy.float32:
+        pixels = numpy.asarray(pixels, dtype=numpy.float64)
 
     nobjects = int(labels.max())
     d_to_edge = centrosome.cpmorphology.distance_to_edge(labels)
@@ -185,9 +220,12 @@ def get_radial_distribution(
     # * The center tends to be an interesting point, like the
     #   center of the nucleus or the center of one or the other
     #   of two touching cells.
-    # Tied maxima use the first position in C order so an object's center is
-    # independent of values under other labels (SciPy gh-25279 / Issue #22).
-    i, j = _maximum_position_of_labels(d_to_edge, labels, nobjects)
+    select_centers = (
+        _legacy_radial_centers
+        if cellprofiler_compatible
+        else _maximum_position_of_labels
+    )
+    i, j = select_centers(d_to_edge, labels, nobjects)
 
     center_labels = numpy.zeros(labels.shape, int)
 

@@ -118,6 +118,8 @@ def get_radial_distribution(
     scaled: bool = True,
     bin_count: int = 4,
     maximum_radius: int = 100,
+    *,
+    cellprofiler_compatible: bool = False,
 ):
     """Radial intensity distribution (FracAtD / MeanFrac / RadialCV) per object.
 
@@ -128,7 +130,18 @@ def get_radial_distribution(
     ``bin_count`` must be a non-negative integer. Intensities are accumulated in
     float64. For unscaled bins with zero or NaN radius, nonempty measured entries
     use the NumPy reference and inherit its result or exception.
+    ``cellprofiler_compatible=True`` uses the full-field NumPy implementation
+    for CellProfiler 4.2.8 center selection and float32 accumulation.
     """
+    if cellprofiler_compatible:
+        return _numpy_radial_distribution(
+            labels,
+            pixels,
+            scaled=scaled,
+            bin_count=bin_count,
+            maximum_radius=maximum_radius,
+            cellprofiler_compatible=True,
+        )
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and numpy.ndim(labels) == 3 and labels.shape[0] != 1:
         return {}
