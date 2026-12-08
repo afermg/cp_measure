@@ -35,7 +35,10 @@ from cp_measure.primitives.parallel import map_images
 # Feature groups that only support 2D spatial data.
 _Measurement = Callable[..., list[dict[str, np.ndarray]]]  # batch in, one dict per item
 _Feature = tuple[_Measurement, dict]  # measurement function, keyword arguments
-_CorrelationFeature = tuple[_Measurement, dict, bool]  # plus once-per-pair flag
+# (family name, function, kwargs, once-per-pair flag)
+_CorrelationFeature = tuple[str, _Measurement, dict, bool]
+# Correlation families measured together: (function, kwargs, family names)
+_FusedCorrelation = tuple[Callable, dict, frozenset[str]]
 # Shape and radial Zernike measured together:
 # (function, kwargs, shape function, radial function)
 _FusedZernike = tuple[Callable, dict, _Measurement, _Measurement]
@@ -240,6 +243,7 @@ def _featurize_batch(
     shape_feats: list[_Feature],
     channel_feats: list[_Feature],
     corr_feats: list[_CorrelationFeature],
+    fused_corr: _FusedCorrelation | None = None,
     fused_zernike: _FusedZernike | None = None,
 ) -> tuple[dict[int, tuple[list[np.ndarray], list[tuple]]], list[str]]:
     """Measure the batch items ``batch_idx`` with pre-resolved names and features.
@@ -255,9 +259,11 @@ def _featurize_batch(
 
     ``shape_feats`` and ``channel_feats`` contain ``(function, kwargs)`` pairs:
     shape measurements run once per mask type, channel measurements once per mask
-    type and channel. ``corr_feats`` contains ``(function, kwargs, once_per_pair)``
-    triples. The flag selects channel-index combinations versus permutations;
-    it describes execution policy, not numerical symmetry.
+    type and channel. ``corr_feats`` contains ``(name, function, kwargs,
+    once_per_pair)`` entries. The flag selects channel-index combinations versus
+    permutations; it describes execution policy, not numerical symmetry.
+    ``fused_corr`` (see :func:`_fused_correlation`) measures its families in one call
+    over the unordered pairs; their columns keep their place in ``corr_feats``.
     """
     n_ch = len(channels)
     out: dict[int, tuple[list[np.ndarray], list[tuple]]] = {
@@ -327,16 +333,8 @@ def _featurize_batch(
                     for key, values in channel_rows[i][c].items():
                         result[f"{key}__{ch_name}"] = values
 
-        # One call per correlation feature, returned pair-major (image i, pair p);
-        # reshaped to one row of len(pairs) per image so the scatter indexes [i][p].
-        for func, params, once_per_pair in corr_feats:
-            iter_fn = (
-                itertools.combinations if once_per_pair else itertools.permutations
-            )
-            pairs = list(iter_fn(range(n_ch), 2))
-            if not pairs:
-                continue
-            pair_rows = _batch_results(
+        def measure_pairs(func, params, pairs):
+            return _batch_results(
                 func(
                     pixels_1=[image[b, c] for b, _, _ in items for c, _ in pairs],
                     pixels_2=[image[b, c] for b, _, _ in items for _, c in pairs],
@@ -346,6 +344,43 @@ def _featurize_batch(
                 len(pairs),
                 expected_rows=len(items),
             )
+
+        fused = {}  # (i, ch_i, ch_j) -> {family: features} of the fused call
+        # The fused kernel takes float pixels; other dtypes fall back to the NumPy
+        # references, which separate calls run (and warn) family by family.
+        if (
+            fused_corr is not None
+            and n_ch > 1
+            and image.dtype.newbyteorder("=") in (np.float32, np.float64)
+        ):
+            func, params, _ = fused_corr
+            unordered = list(itertools.combinations(range(n_ch), 2))
+            for i, row in enumerate(measure_pairs(func, params, unordered)):
+                for (ch_i, ch_j), features in zip(unordered, row):
+                    fused[i, ch_i, ch_j] = features
+
+        # One call per correlation feature, returned pair-major (image i, pair p);
+        # reshaped to one row of len(pairs) per image so the scatter indexes [i][p].
+        for name, func, params, once_per_pair in corr_feats:
+            iter_fn = (
+                itertools.combinations if once_per_pair else itertools.permutations
+            )
+            pairs = list(iter_fn(range(n_ch), 2))
+            if not pairs:
+                continue
+            if fused and name in fused_corr[2]:
+                # Pearson's reversed pairs come from the same unordered pair.
+                pair_rows = [
+                    [
+                        fused[i, ch_i, ch_j][name]
+                        if ch_i < ch_j
+                        else fused[i, ch_j, ch_i][f"{name}_swapped"]
+                        for ch_i, ch_j in pairs
+                    ]
+                    for i in range(len(items))
+                ]
+            else:
+                pair_rows = measure_pairs(func, params, pairs)
             for i, result in enumerate(results):
                 for p, (ch_i, ch_j) in enumerate(pairs):
                     for key, values in pair_rows[i][p].items():
@@ -503,6 +538,7 @@ def featurize(
         shape_feats,
         channel_feats,
         corr_feats,
+        _fused_correlation(config, corr_feats),
         _fused_zernike(config, core_funcs),
     )
     # Rows stay image-major, then mask type, as when measuring image by image.
@@ -721,7 +757,7 @@ def _collect_correlation_features(
 ) -> list[_CorrelationFeature]:
     """Collect enabled correlation feature functions.
 
-    The third element selects one execution per unordered pair (combinations)
+    The fourth element selects one execution per unordered pair (combinations)
     or both channel orders (permutations). Costes is order-sensitive even when
     configured to run once per pair. Configs without a mode use the new default.
     """
@@ -759,5 +795,65 @@ def _collect_correlation_features(
     for cfg_key, func_key, params_key, once_per_pair in specs:
         if config[cfg_key]:
             params = config[params_key] if params_key else {}
-            feats.append((corr_funcs[func_key], params, once_per_pair))
+            feats.append((func_key, corr_funcs[func_key], params, once_per_pair))
     return feats
+
+
+def _fused_correlation(
+    config: dict, corr_feats: list[_CorrelationFeature]
+) -> _FusedCorrelation | None:
+    """Pearson, Manders fold, RWC and Costes in one numba call per mask type, when it
+    gives the same results as their separate calls, else ``None``.
+
+    The numba call groups each mask once and runs one kernel pass per unordered
+    channel pair for Pearson, Manders and RWC (Pearson's other channel order comes
+    from the same sums), then Costes on the same grouped pixels. Manders and RWC
+    share that pass only with the same threshold, at the default
+    ``precision="input"``; Costes only once per unordered pair, at its default
+    Faster search, object scope and float64 precision. A family that cannot share
+    the call runs on its own.
+    """
+    from cp_measure import _ACCELERATOR
+
+    if _ACCELERATOR != "numba":
+        return None
+    from cp_measure.core.numba.measurecolocalization import _featurize_pairs
+
+    enabled = {name: params for name, _, params, _ in corr_feats}
+    families, kwargs = set(), {}
+    if "pearson" in enabled:
+        families.add("pearson")
+    for name, allowed in (("manders_fold", {"thr"}), ("rwc", {"thr", "rank_scope"})):
+        params = dict(enabled.get(name, {}))
+        if name not in enabled or params.pop("precision", "input") != "input":
+            continue
+        if not set(params) <= allowed:
+            continue
+        thr = params.pop("thr", 15)
+        # Same type too: under NumPy 2 a NumPy scalar ``thr`` rounds differently
+        # from an equal Python number (see _float32_fraction).
+        shared = kwargs.setdefault("thr", thr)
+        if type(shared) is not type(thr) or shared != thr:
+            continue
+        families.add(name)
+        kwargs.update(params)
+    costes = enabled.get("costes")
+    once = {name: flag for name, _, _, flag in corr_feats}
+    if (
+        costes is not None
+        and once["costes"]
+        and set(costes)
+        <= {"fast_costes", "thr", "scale_max", "scipy_ties", "precision", "scope"}
+        and costes.get("fast_costes", "Faster") == "Faster"
+        and costes.get("precision", "float64") == "float64"
+        and costes.get("scope", "object") == "object"
+    ):
+        families.add("costes")
+        kwargs["costes"] = dict(costes)
+    # Costes alone shares nothing worth a coarser task per image.
+    if not families or families == {"costes"}:
+        return None
+    kwargs.update(
+        {name: name in families for name in ("pearson", "manders_fold", "rwc")}
+    )
+    return _featurize_pairs, kwargs, frozenset(families)

@@ -52,5 +52,5 @@ def test_measurements_require_one_result_per_requested_item(family, extra_rows):
             ["object"],
             [(measure, {})] if family == "shape" else [],
             [(measure, {})] if family == "channel" else [],
-            [(measure, {}, True)] if family == "pair" else [],
+            [("pair", measure, {}, True)] if family == "pair" else [],
         )

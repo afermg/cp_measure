@@ -833,9 +833,17 @@ def costes_faster_image(masks, pix1, pix2, offsets, scale, defer, chunk):
     offsets)``, with ``g1``/``g2`` empty unless an object needs the reference (see
     :func:`_for_replay`)."""
     g1, g2, offsets = _grouped(masks, pix1, pix2, offsets)
+    return costes_faster_grouped(g1, g2, offsets, scale, defer, chunk) + (offsets,)
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def costes_faster_grouped(g1, g2, offsets, scale, defer, chunk):
+    """:func:`costes_faster` of already grouped pixels, without the GIL. Returns
+    ``(c1, c2, status, states, g1, g2)``, with ``g1``/``g2`` empty unless an object
+    needs the reference (see :func:`_for_replay`)."""
     c1, c2, status, states = costes_faster(g1, g2, offsets, scale, defer, chunk)
     g1, g2 = _for_replay(g1, g2, status)
-    return c1, c2, status, states, g1, g2, offsets
+    return c1, c2, status, states, g1, g2
 
 
 @njit(cache=True, nogil=True, error_model="numpy")

@@ -23,7 +23,12 @@ from cp_measure.primitives._segment_numba import group_pairs, numpy_sum
 
 
 _RADIX_MIN = 256
-_RADIX16_MIN = 1 << 16
+# Radix digit width: 2**11 counters fit in L1, and won on per-object blocks of real
+# 16-bit Cell Painting data (HPC Xeon). Whole-foreground blocks (object_set ranks,
+# millions of values) take 16-bit digits: fewer passes beat the larger table there.
+_RADIX_BITS = 11
+_RADIX_BITS_LARGE = 16
+_RADIX_LARGE = 1 << 20
 
 
 @njit(cache=True, nogil=True)
@@ -44,10 +49,9 @@ def _dense_rank(vals):
     """
     m = vals.shape[0]
     # Radix sorts beat the comparison sort from a few hundred values on Apple and
-    # x86 cores alike; 16-bit digits only pay off for large blocks. NaN needs the
-    # comparison sort's ordering.
+    # x86 cores alike. NaN needs the comparison sort's ordering.
     if m >= _RADIX_MIN and not _has_nan(vals):
-        return _dense_rank_radix(vals, 16 if m > _RADIX16_MIN else 8)
+        return _dense_rank_radix(vals)
     ranks = np.empty(m, np.int64)
     order = np.argsort(vals)
     r = 0
@@ -60,11 +64,11 @@ def _dense_rank(vals):
 
 
 @njit(cache=True, nogil=True)
-def dense_ranks_grouped(g, offsets):
-    """:func:`_dense_rank` of every object block of one grouped channel:
-    ``(ranks, rmax)``, ranks aligned with ``g`` and the max rank per object."""
+def dense_ranks_grouped(g, offsets, ranks):
+    """:func:`_dense_rank` of every object block of one grouped channel, written to
+    ``ranks`` (aligned with ``g``; int32 holds the ranks of blocks below 2**31
+    values). Returns ``(ranks, rmax)``, with the max rank per object."""
     n = offsets.size - 1
-    ranks = np.zeros(g.size, np.int64)
     rmax = np.zeros(n, np.int64)
     for k in range(n):
         lo, hi = offsets[k], offsets[k + 1]
@@ -113,6 +117,10 @@ def coloc_per_object(
     :func:`dense_ranks_grouped` (the wrapper ranks a channel once when several
     channel pairs share it), or from :func:`object_set_ranks` (object-set ranks,
     every object's ``rmax`` the set's) for CellProfiler's RWC.
+
+    The featurizer's fused path computes the same values from :func:`channel_stats`
+    (once per channel) and :func:`pair_moments`; this two-pass form is faster for a
+    single pair.
 
     Threshold-derived features default to ``0.0`` for an object with no pixel
     above the combined threshold (matching the reference's initialised values);
@@ -245,6 +253,122 @@ def coloc_per_object(
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
+def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
+    """The featurizer's fused path: the per-object terms of :func:`coloc_per_object`
+    that need one channel only, computed once per channel:
+    ``(mean, threshold, centred sum of squares, sum above threshold)``, each
+    length ``n``, with :func:`coloc_per_object`'s arithmetic and add order."""
+    n = offsets.size - 1
+    mean = np.zeros(n)
+    thr = np.zeros(n)
+    css = np.zeros(n)
+    above = np.zeros(n)
+    for k in range(n):
+        lo = offsets[k]
+        hi = offsets[k + 1]
+        cnt = hi - lo
+        if cnt == 0:
+            continue
+        s = 0.0
+        mx = -np.inf
+        for i in range(lo, hi):
+            v = g[i]
+            s += v
+            if np.isnan(v) or v > mx:
+                mx = v
+        mu = numpy_sum(g[lo:hi], chunk) / cnt if numpy_means else s / cnt
+        # The maxima of float32 values are exact in float32.
+        if round32:
+            t = np.float64(np.float32(frac32) * np.float32(mx))
+        else:
+            t = thr_frac * mx
+        c = 0.0
+        a = 0.0
+        for i in range(lo, hi):
+            v = g[i]
+            d = v - mu
+            c += d * d
+            if v >= t:
+                a += v
+        mean[k] = mu
+        thr[k] = t
+        css[k] = c
+        above[k] = a
+    return mean, thr, css, above
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
+    """The featurizer's per-pair features from both channels' :func:`channel_stats`
+    and one pass over the pair, with :func:`coloc_per_object`'s arithmetic:
+    ``(corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev)``, the last two Pearson's
+    r and slope with the channels swapped (the featurizer needs no overlap or K)."""
+    n = offsets.size - 1
+    mean1, thr1, css1, above1 = stats1
+    mean2, thr2, css2, above2 = stats2
+    r1, rmax1 = ranks1
+    r2, rmax2 = ranks2
+    corr = np.zeros(n)
+    slope = np.zeros(n)
+    m1 = np.zeros(n)
+    m2 = np.zeros(n)
+    rwc1 = np.zeros(n)
+    rwc2 = np.zeros(n)
+    corr_rev = np.zeros(n)
+    slope_rev = np.zeros(n)
+    for k in range(n):
+        lo = offsets[k]
+        hi = offsets[k + 1]
+        if hi == lo:
+            # Current main retains missing label slots as zero for every feature.
+            continue
+        mu1 = mean1[k]
+        mu2 = mean2[k]
+        tff = thr1[k]
+        tss = thr2[k]
+        R = 0
+        if compute_rwc:
+            R = max(rmax1[k], rmax2[k]) + 1
+        c12 = 0.0
+        sum_fi_c = 0.0
+        sum_si_c = 0.0
+        sum_fiw_c = 0.0
+        sum_siw_c = 0.0
+        n_comb = 0
+        for i in range(lo, hi):
+            v1 = g1[i]
+            v2 = g2[i]
+            c12 += (v1 - mu1) * (v2 - mu2)
+            if v1 >= tff and v2 >= tss:
+                n_comb += 1
+                sum_fi_c += v1
+                sum_si_c += v2
+                if compute_rwc:
+                    diff = abs(np.int64(r1[i]) - np.int64(r2[i]))
+                    w = (R - diff) / R
+                    sum_fiw_c += v1 * w
+                    sum_siw_c += v2 * w
+        c11 = css1[k]
+        c22 = css2[k]
+        # corrcoef normalizes sequentially and clips finite rounding excursions.
+        value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
+        corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
+        slope[k] = c12 / c11
+        # The channels swapped: the same sums, divided in the swapped order, so
+        # bit-identical to measuring (g2, g1).
+        value = (c12 / np.sqrt(c22)) / np.sqrt(c11)
+        corr_rev[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
+        slope_rev[k] = c12 / c22
+        if n_comb > 0:
+            m1[k] = sum_fi_c / above1[k]
+            m2[k] = sum_si_c / above2[k]
+            if compute_rwc:
+                rwc1[k] = sum_fiw_c / above1[k]
+                rwc2[k] = sum_siw_c / above2[k]
+    return corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
 def coloc_image(
     masks,
     pix1,
@@ -286,7 +410,7 @@ def channel_ranks(masks, pixels):
     """:func:`dense_ranks_grouped` of one channel, grouped as :func:`coloc_image`
     groups it, in one GIL-free call."""
     g, _, offsets = group_pairs(masks, pixels, pixels)
-    return dense_ranks_grouped(g, offsets)
+    return dense_ranks_grouped(g, offsets, np.zeros(g.size, np.int64))
 
 
 @njit(cache=True, nogil=True)
@@ -296,7 +420,12 @@ def object_set_ranks(masks, pixels):
     object set's max rank for every object. ``finite`` is False if a foreground
     pixel is not. Returns ``(ranks, rmax, finite)``."""
     g, _, offsets = group_pairs(masks, pixels, pixels)
-    n = offsets.size - 1
+    return object_set_ranks_grouped(g, offsets.size - 1)
+
+
+@njit(cache=True, nogil=True)
+def object_set_ranks_grouped(g, n):
+    """:func:`object_set_ranks` of one channel already grouped over ``n`` objects."""
     for v in g:
         if not np.isfinite(v):
             return np.zeros(0, np.int64), np.zeros(n, np.int64), False
@@ -307,31 +436,50 @@ def object_set_ranks(masks, pixels):
 
 
 @njit(cache=True, nogil=True)
-def _dense_rank_radix(vals, bits):
-    """:func:`_dense_rank` of non-NaN values by an LSD radix sort, ``bits`` per pass,
-    of order-preserving integer keys (``-0.0`` folded into ``0.0``). Passes whose
-    digit is constant are skipped, e.g. the zero low bits of widened float32."""
+def _dense_rank_radix(vals):
+    """:func:`_dense_rank` of non-NaN values by an LSD radix sort of order-preserving
+    integer keys (``-0.0`` folded into ``0.0``). It sorts only the window of key bits
+    that vary within ``vals`` (widened float32 has 29 constant low bits, and one
+    object's values often share their top bits), in passes of at most
+    ``_RADIX_BITS`` bits (``_RADIX_BITS_LARGE`` for blocks of ``_RADIX_LARGE`` values
+    or more)."""
     m = vals.size
     keys = (vals + 0.0).view(np.uint64)  # a copy; + 0.0 folds -0.0 into 0.0
     sign = np.uint64(1) << np.uint64(63)
+    k_or = np.uint64(0)
+    k_and = ~np.uint64(0)
     for i in range(m):
-        keys[i] = ~keys[i] if keys[i] & sign else keys[i] | sign
+        k = ~keys[i] if keys[i] & sign else keys[i] | sign
+        keys[i] = k
+        k_or |= k
+        k_and &= k
+    varying = k_or ^ k_and
+    if varying == 0:
+        return np.zeros(m, np.int64), 0
+    low = 0
+    while not (varying >> np.uint64(low)) & np.uint64(1):
+        low += 1
+    high = 63
+    while not (varying >> np.uint64(high)) & np.uint64(1):
+        high -= 1
+    digit_bits = _RADIX_BITS_LARGE if m >= _RADIX_LARGE else _RADIX_BITS
+    passes = (high - low + digit_bits) // digit_bits
+    bits = (high - low + passes) // passes  # ceil(width / passes)
+    digit = np.uint64((1 << bits) - 1)
+    counts = np.empty(1 << bits, np.int64)
     order = np.arange(m)
     next_keys = np.empty(m, np.uint64)
     next_order = np.empty(m, np.int64)
-    digit = np.uint64((1 << bits) - 1)
-    counts = np.empty(1 << bits, np.int64)
-    for shift in range(0, 64, bits):
+    for p in range(passes):
+        shift = np.uint64(low + p * bits)
         counts[:] = 0
         for i in range(m):
-            counts[(keys[i] >> np.uint64(shift)) & digit] += 1
-        if counts.max() == m:
-            continue
+            counts[(keys[i] >> shift) & digit] += 1
         total = 0
         for d in range(1 << bits):
             counts[d], total = total, total + counts[d]
         for i in range(m):  # keys move with their indices: sequential reads
-            d = (keys[i] >> np.uint64(shift)) & digit
+            d = (keys[i] >> shift) & digit
             next_keys[counts[d]] = keys[i]
             next_order[counts[d]] = order[i]
             counts[d] += 1
