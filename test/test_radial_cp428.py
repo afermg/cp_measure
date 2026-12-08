@@ -13,6 +13,7 @@ from conftest import ALL_OFF
 
 FIXTURES = Path(__file__).parent / "data" / "radial_cp428"
 CASES = sorted(FIXTURES.glob("*_scaled.npz")) + sorted(FIXTURES.glob("*_unscaled.npz"))
+CP_OPTIONS = dict(center_tie_break="global_quicksort", accumulation_dtype="input")
 
 
 @pytest.mark.parametrize("path", CASES, ids=lambda path: path.stem)
@@ -24,7 +25,7 @@ def test_native_radial_bins(path):
             native["pixels"],
             scaled=path.stem.endswith("_scaled"),
             maximum_radius=3,
-            cellprofiler_compatible=True,
+            **CP_OPTIONS,
         )
         assert set(actual) == {
             key for key in native.files if key.startswith("RadialDistribution_")
@@ -65,7 +66,7 @@ def test_bulk_compatibility_matches_native_in_batch(accelerator, monkeypatch):
             first, second = measure(
                 [labels[None], labels[None]],
                 [pixels[None], pixels[None]],
-                cellprofiler_compatible=True,
+                **CP_OPTIONS,
             )
         for actual in (first, second):
             assert len(actual) == 12
@@ -83,7 +84,7 @@ def test_featurizer_passes_compatibility_flag(accelerator, monkeypatch):
     config = make_featurizer_config(
         ["DNA"],
         **{**ALL_OFF, "radial_distribution": True},
-        radial_distribution_params={"cellprofiler_compatible": True},
+        radial_distribution_params=CP_OPTIONS,
     )
     with (
         np.load(FIXTURES / "tied_disconnected_scaled.npz") as native,
@@ -98,3 +99,33 @@ def test_featurizer_passes_compatibility_flag(accelerator, monkeypatch):
             np.testing.assert_array_equal(
                 data[:, index], native[column.removesuffix("__DNA")]
             )
+
+
+def test_radial_options_are_independent():
+    measure = radial.get_radial_distribution
+    with (
+        np.load(FIXTURES / "tied_disconnected_scaled.npz") as native,
+        np.errstate(divide="ignore", invalid="ignore"),
+    ):
+        labels, pixels = native["labels"], native["pixels"]
+        defaults = measure(labels, pixels)
+        explicit = measure(
+            labels, pixels, center_tie_break="first", accumulation_dtype="float64"
+        )
+        center_only = measure(labels, pixels, center_tie_break="global_quicksort")
+        precision_only = measure(labels, pixels, accumulation_dtype="input")
+    for key in defaults:
+        np.testing.assert_array_equal(defaults[key], explicit[key])
+    key = "RadialDistribution_FracAtD_1of4"
+    assert center_only[key].dtype == defaults[key].dtype == np.float64
+    assert precision_only[key].dtype == np.float32
+    assert not np.allclose(center_only[key], defaults[key])
+    np.testing.assert_allclose(precision_only[key], defaults[key], rtol=1e-6)
+
+
+@pytest.mark.parametrize("option", ["center_tie_break", "accumulation_dtype"])
+def test_radial_rejects_unknown_options(option):
+    with pytest.raises(ValueError, match=option):
+        radial.get_radial_distribution(
+            np.ones((3, 3), int), np.ones((3, 3)), **{option: "unknown"}
+        )

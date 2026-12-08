@@ -305,13 +305,14 @@ See the `get_radial_distribution` docstrings for input and binning requirements.
 The C-order center tie-break can change results for symmetric objects compared
 with older releases; see [#22](https://github.com/afermg/cp_measure/issues/22).
 
-For CellProfiler 4.2.8 radial bins centered on the measured objects, set
-`cellprofiler_compatible=True` on `get_radial_distribution` or pass
-`radial_distribution_params={"cellprofiler_compatible": True}` to
-`make_featurizer_config`. Use the original full-field masks and the same
-normalized float32 intensities as CellProfiler. This mode changes both how
-tied centers are picked and how intensities are accumulated. It uses the
-slower NumPy path on either backend and does not change radial Zernikes.
+To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
+`center_tie_break="global_quicksort"` and `accumulation_dtype="input"` to
+`get_radial_distribution`, or set both in `radial_distribution_params` in
+`make_featurizer_config`. The first option changes only tied-center selection;
+the second preserves float32 accumulation for float32 images. Use the original
+full-field masks and the same normalized float32 intensities as CellProfiler.
+Either option uses the slower NumPy path on the Numba backend. Neither affects
+radial Zernikes.
 
 ## Radial Zernike inputs and phases
 

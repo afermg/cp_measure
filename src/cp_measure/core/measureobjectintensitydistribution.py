@@ -148,7 +148,8 @@ def get_radial_distribution(
     bin_count: int = 4,
     maximum_radius: int = 100,
     *,
-    cellprofiler_compatible: bool = False,
+    center_tie_break: str = "first",
+    accumulation_dtype: str = "float64",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
@@ -159,9 +160,8 @@ def get_radial_distribution(
     in float64.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    When several pixels are tied for the greatest distance from an object's edge,
-    the first in C order is used as its center. This deterministic tie-break keeps
-    each object's measurements independent of other labels in the image.
+    By default, ties for the greatest distance from an object's edge are resolved
+    independently for each object by choosing the first pixel in C order.
 
     scaled : bool
         Scale the bins?
@@ -190,15 +190,25 @@ def get_radial_distribution(
         boundaries up to the maximum radius. Parts of the object that are beyond this
         radius will be counted in an overflow bin. The radius is measured in pixels.
 
-    cellprofiler_compatible : bool
-        Opt into CellProfiler 4.2.8 radial bins centered on the measured objects:
-        use the legacy whole-field center tie-break and preserve float32
-        accumulation for float32 images.
-        Supply the same full label field and normalized float32 intensities as
-        CellProfiler; cropping or changing other objects can move tied centers.
-        Other input dtypes are accumulated in float64. This slower option does
-        not change radial Zernikes.
+    center_tie_break : {"first", "global_quicksort"}
+        ``"first"`` selects the first maximum in C order. ``"global_quicksort"``
+        selects the last maximum per label in the legacy whole-field scalar
+        quicksort order. Cropping or changing other objects can move tied centers.
+
+    accumulation_dtype : {"float64", "input"}
+        ``"float64"`` always accumulates in double precision. ``"input"`` uses
+        float32 for float32 images and float64 otherwise, avoiding overflow on
+        integer images.
+
+    Use ``center_tie_break="global_quicksort"`` and ``accumulation_dtype="input"``
+    together with the original masks and normalized float32 images to match
+    CellProfiler 4.2.8 radial bins centered on the measured objects. Neither
+    option changes radial Zernikes.
     """
+    if center_tie_break not in ("first", "global_quicksort"):
+        raise ValueError("center_tie_break must be 'first' or 'global_quicksort'")
+    if accumulation_dtype not in ("float64", "input"):
+        raise ValueError("accumulation_dtype must be 'float64' or 'input'")
     measured = as_2d_pair(labels, pixels)
     if measured is None:
         return {}
@@ -208,7 +218,7 @@ def get_radial_distribution(
         labels = labels.astype(numpy.int64)
     # The histograms below sum in the pixel dtype, so integer images would wrap
     # around (uint8: 300 x 200 sums to 96) and float32 would lose precision.
-    if not cellprofiler_compatible or pixels.dtype != numpy.float32:
+    if accumulation_dtype == "float64" or pixels.dtype != numpy.float32:
         pixels = numpy.asarray(pixels, dtype=numpy.float64)
 
     nobjects = int(labels.max())
@@ -222,7 +232,7 @@ def get_radial_distribution(
     #   of two touching cells.
     select_centers = (
         _legacy_radial_centers
-        if cellprofiler_compatible
+        if center_tie_break == "global_quicksort"
         else _maximum_position_of_labels
     )
     i, j = select_centers(d_to_edge, labels, nobjects)
