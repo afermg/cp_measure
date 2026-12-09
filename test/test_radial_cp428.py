@@ -38,6 +38,73 @@ def test_native_radial_bins(path):
         np.testing.assert_array_equal(centers, native["centers"])
 
 
+@pytest.mark.parametrize("accelerator", [None, "numba"])
+@pytest.mark.parametrize("scaled", [True, False])
+@pytest.mark.parametrize("dtype", ["<f4", ">f4"])
+@pytest.mark.parametrize("readonly", [False, True])
+def test_float32_byte_order_matches_native(accelerator, scaled, dtype, readonly):
+    measure = radial.get_radial_distribution
+    if accelerator == "numba":
+        pytest.importorskip("numba")
+        from cp_measure.core.numba.measureobjectintensitydistribution import (
+            get_radial_distribution,
+        )
+
+        measure = get_radial_distribution
+    suffix = "scaled" if scaled else "unscaled"
+    with (
+        np.load(FIXTURES / f"tied_disconnected_{suffix}.npz") as native,
+        np.errstate(divide="ignore", invalid="ignore"),
+    ):
+        pixels = native["pixels"].astype(dtype)
+        original_bytes = pixels.tobytes()
+        pixels.setflags(write=not readonly)
+        actual = measure(
+            native["labels"], pixels, scaled=scaled, maximum_radius=3, **CP_OPTIONS
+        )
+        assert set(actual) == {
+            key for key in native.files if key.startswith("RadialDistribution_")
+        }
+        for key in actual:
+            np.testing.assert_array_equal(actual[key], native[key], strict=True)
+        assert pixels.dtype == np.dtype(dtype)
+        assert pixels.flags.writeable == (not readonly)
+        assert pixels.tobytes() == original_bytes
+
+
+@pytest.mark.parametrize("accelerator", [None, "numba"])
+@pytest.mark.parametrize("dtype", [">f2", ">f4", ">f8", ">u2"])
+@pytest.mark.parametrize("accumulation_dtype", ["float64", "input"])
+def test_byte_order_preserves_accumulation_policy(
+    accelerator, dtype, accumulation_dtype
+):
+    measure = radial.get_radial_distribution
+    if accelerator == "numba":
+        pytest.importorskip("numba")
+        from cp_measure.core.numba.measureobjectintensitydistribution import (
+            get_radial_distribution,
+        )
+
+        measure = get_radial_distribution
+    labels = np.ones((20, 20), dtype=int)
+    pixels = np.full(labels.shape, 200, dtype=dtype)
+    original_bytes = pixels.tobytes()
+    expected_dtype = (
+        np.float32 if accumulation_dtype == "input" and dtype == ">f4" else np.float64
+    )
+    actual = measure(labels, pixels, accumulation_dtype=accumulation_dtype)
+    expected = measure(
+        labels, pixels.astype(expected_dtype), accumulation_dtype=accumulation_dtype
+    )
+    assert actual.keys() == expected.keys()
+    for key in actual:
+        np.testing.assert_array_equal(actual[key], expected[key], strict=True)
+        if "FracAtD" in key:
+            assert actual[key].dtype == expected_dtype
+    assert pixels.dtype == np.dtype(dtype)
+    assert pixels.tobytes() == original_bytes
+
+
 @pytest.mark.parametrize("dtype", [np.longdouble, np.dtype([("distance", np.float64)])])
 def test_whole_field_sort_matches_frozen_numpy(dtype):
     if dtype is np.longdouble and np.finfo(dtype).nmant == np.finfo(np.float64).nmant:

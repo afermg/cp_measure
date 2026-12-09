@@ -218,7 +218,13 @@ def get_radial_distribution(
         labels = labels.astype(numpy.int64)
     # The histograms below sum in the pixel dtype, so integer images would wrap
     # around (uint8: 300 x 200 sums to 96) and float32 would lose precision.
-    if accumulation_dtype == "float64" or pixels.dtype != numpy.float32:
+    if (
+        accumulation_dtype == "input"
+        and pixels.dtype.kind == "f"
+        and pixels.dtype.itemsize == 4
+    ):
+        pixels = numpy.asarray(pixels, dtype=numpy.float32)
+    else:
         pixels = numpy.asarray(pixels, dtype=numpy.float64)
 
     nobjects = int(labels.max())
