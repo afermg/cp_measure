@@ -294,3 +294,25 @@ def test_overlap_emd_label_dtypes(dtype):
         masks.astype(dtype), moved.astype(dtype), wants_emd=True
     )
     assert result == pytest.approx(expected)
+
+
+def test_neighbor_helpers_match_centrosome():
+    """Outlines (2D and 3D), disks and centroids equal centrosome's."""
+    import centrosome.cpmorphology
+    from centrosome.outline import outline
+    from scipy.ndimage import gaussian_filter
+    from skimage.measure import label
+
+    from cp_measure.multimask.measureobjectneighbors import _centers, _disk, _outline
+
+    rng = numpy.random.default_rng(0)
+    for shape in [(60, 70), (8, 30, 40)]:
+        masks = label(gaussian_filter(rng.random(shape), 2) > 0.5).astype(numpy.uint16)
+        numpy.testing.assert_array_equal(_outline(masks), outline(masks))
+        numpy.testing.assert_array_equal(
+            _centers(masks), centrosome.cpmorphology.centers_of_labels(masks).T
+        )
+    for radius in [0, 1, 2.5, 5, 10.5]:
+        numpy.testing.assert_array_equal(
+            _disk(radius), centrosome.cpmorphology.strel_disk(radius)
+        )

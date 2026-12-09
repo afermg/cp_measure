@@ -3,8 +3,9 @@ Utilities reused in multiple measurements.
 """
 
 import numpy
-from centrosome import zernike
 from numpy.typing import NDArray
+
+from cp_measure import _hull
 
 
 def _ensure_np_array(value):
@@ -54,6 +55,41 @@ def labels_to_binmasks(masks: numpy.ndarray) -> numpy.ndarray:
     return masks == labels.reshape((-1,) + (1,) * masks.ndim)
 
 
+def get_zernike_indexes(limit: int = 10) -> NDArray[numpy.intc]:
+    """All Zernike indexes ``(n, m)`` with ``n < limit`` and ``0 <= m <= n``,
+    ``n - m`` even, as CellProfiler's ``centrosome.zernike.get_zernike_indexes``."""
+    return numpy.array(
+        [(n, m) for n in range(limit) for m in range(n % 2, n + 1, 2)], numpy.intc
+    ).reshape(-1, 2)
+
+
+def construct_zernike_lookuptable(
+    zernike_indexes: NDArray[numpy.integer],
+) -> NDArray[numpy.floating]:
+    """Coefficients of the Zernike radial polynomials, one row per ``(n, m)``.
+
+    Row ``(n, m)`` holds ``(-1)**k (n - k)! / (k! ((n + m)/2 - k)! ((n - m)/2 - k)!)``
+    for ``k = 0 .. (n - m)/2``, the coefficient of ``r**(n - 2k)``. Same values as
+    ``centrosome.zernike.construct_zernike_lookuptable``.
+    """
+    n_max = int(numpy.max(zernike_indexes[:, 0]))
+    factorial = numpy.ones(n_max + 1)
+    factorial[1:] = numpy.cumprod(numpy.arange(1, n_max + 1, dtype=float))
+    lut = numpy.zeros((len(zernike_indexes), n_max // 2 + 1))
+    for row, (n, m) in enumerate(zernike_indexes):
+        for k in range((n - m) // 2 + 1):
+            lut[row, k] = (
+                (-1) ** k
+                * factorial[n - k]
+                / (
+                    factorial[k]
+                    * factorial[(n + m) // 2 - k]
+                    * factorial[(n - m) // 2 - k]
+                )
+            )
+    return lut
+
+
 # Unit-disk cutoff for the Zernike basis. Every object pixel lies inside or on its
 # minimum enclosing circle, and the circle passes exactly through 2-3 boundary pixels
 # (r^2 == 1). A strict ``r^2 > 1`` let float rounding, which changes with the object's
@@ -64,7 +100,7 @@ _UNIT_DISK_EDGE = 1.0 + 1e-9
 
 def _zernike_coords(
     masks: NDArray[numpy.integer],
-    enclosing_circle=zernike.minimum_enclosing_circle,
+    enclosing_circle=_hull.minimum_enclosing_circle,
 ) -> tuple[
     NDArray[numpy.integer],
     NDArray[numpy.bool_],
@@ -78,8 +114,9 @@ def _zernike_coords(
     pixel, the foreground mask, the pixels' row/column offsets from their object's
     enclosing-circle centre divided by its radius, and the ``(n,)`` radii. No full
     ``(H, W)`` coordinate grid is materialised. Shared by the numpy and numba backends;
-    ``enclosing_circle(masks, labels) -> (centers, radii)`` defaults to centrosome's,
-    and the numba backend passes its own exact port.
+    ``enclosing_circle(masks, labels) -> (centers, radii)`` defaults to
+    CellProfiler's (:func:`cp_measure._hull.minimum_enclosing_circle`); the numba
+    backend passes its own.
     """
     # Contiguous 1..N contract: segment index is label - 1, so the label->index lookup is a
     # plain arange. masks.max() raises on a size-0 array, so guard it.
@@ -123,7 +160,7 @@ def _zernike_scores(
 ]:
     """Per-object real/imaginary Zernike moment sums, vectorised on foreground pixels.
 
-    Mirrors ``zernike.zernike`` without its two area-scaling costs: the basis is never
+    Mirrors ``centrosome.zernike.zernike`` without its two area-scaling costs: the basis is never
     scattered into a full ``(H, W, K)`` complex array, and each moment is segment-summed by
     label with one ``numpy.bincount`` instead of a whole-image ``scipy.ndimage.sum``. The Horner
     basis evaluation is copied from ``centrosome.construct_zernike_polynomials`` (same lookup
@@ -149,7 +186,7 @@ def _zernike_scores(
         return real_sums, imag_sums, radii, numpy.zeros(0)
     counts = numpy.bincount(seg, minlength=n).astype(float)
 
-    coeffs = zernike.construct_zernike_lookuptable(zernike_indexes)
+    coeffs = construct_zernike_lookuptable(zernike_indexes)
     unit_disk_edge = 1.0 if legacy_boundary else _UNIT_DISK_EDGE
     r_square = xm * xm + ym * ym
     z = ym + 1j * xm

@@ -9,8 +9,9 @@ The sums equal the NumPy backend's to rounding, not bit for bit. Meaningful phas
 agree modulo 2π; phases of near-zero moments are numerically unstable (see
 ``docs/measurement-notes.md``).
 
-The polynomial *coefficients* come from centrosome (``construct_zernike_lookuptable``,
-degree-only, cheap) via :func:`zernike_coeffs`; the per-pixel evaluation follows
+The polynomial *coefficients* come from
+:func:`cp_measure.utils.construct_zernike_lookuptable` (degree-only, cheap) via
+:func:`zernike_coeffs`; the per-pixel evaluation follows
 ``centrosome.zernike.construct_zernike_polynomials``:
 
 - radial part ``R_nm(r)/r^m`` via Horner over ``r² = xm²+ym²`` using the LUT row,
@@ -26,7 +27,6 @@ backend's :func:`cp_measure.utils._zernike_coords` with the same arithmetic; the
 minimum enclosing circle is the numba :func:`enclosing_circles`.
 """
 
-import centrosome.zernike
 import numba
 import numpy as np
 from numba import njit
@@ -34,13 +34,18 @@ from numpy.typing import NDArray
 
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, memory_key, native
-from cp_measure.utils import _UNIT_DISK_EDGE, _zernike_coords
+from cp_measure.utils import (
+    _UNIT_DISK_EDGE,
+    _zernike_coords,
+    construct_zernike_lookuptable,
+    get_zernike_indexes,
+)
 
 
 def zernike_coeffs(
     zernike_indexes: NDArray[np.integer],
 ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64]]:
-    """Repack centrosome's radial LUT for the Horner kernel.
+    """Repack the radial LUT for the Horner kernel.
 
     Returns ``(lut, nterms, m_arr)`` where ``lut[k, :]`` are the radial-polynomial
     coefficients of index ``k`` (highest power first), ``nterms[k] = (n-m)//2 + 1``
@@ -48,9 +53,7 @@ def zernike_coeffs(
     are zero and must NOT be iterated — they would spuriously multiply by r²), and
     ``m_arr[k]`` is the azimuthal order ``m``.
     """
-    lut = centrosome.zernike.construct_zernike_lookuptable(zernike_indexes).astype(
-        np.float64
-    )
+    lut = construct_zernike_lookuptable(zernike_indexes).astype(np.float64)
     n = zernike_indexes[:, 0].astype(np.int64)
     m_arr = zernike_indexes[:, 1].astype(np.int64)
     nterms = ((n - m_arr) // 2 + 1).astype(np.int64)
@@ -411,8 +414,9 @@ def zernike_moments_per_object(
     ``ones_row`` (weighted only) adds the unweighted sums after the images'.
     ``coeffs`` is :func:`zernike_coeffs`. Returns ``(vr, vi, radii, counts)`` with
     ``vr``/``vi`` of shape ``(C, n, K)``.
-    Legacy mode uses centrosome's coordinate setup as well as the strict cutoff:
-    a different circle calculation can change rounding and boundary membership.
+    Legacy mode uses the NumPy backend's coordinate setup, with CellProfiler's
+    enclosing circle, as well as the strict cutoff: a different circle calculation
+    can change rounding and boundary membership.
     """
     lut, nterms, m_arr = coeffs
     # native-endian, contiguous intp: one compiled signature (as _enclosing_circle)
@@ -477,7 +481,7 @@ def zernike_per_image(
     masks_bzyx = [m for m, _, _ in volumes]
     pixels_bzyx = [p for _, p, _ in volumes]
     # degree-only work, hoisted out of the per-image loop (computed once per batch)
-    zernike_indexes = centrosome.zernike.get_zernike_indexes(degree + 1)
+    zernike_indexes = get_zernike_indexes(degree + 1)
     coeffs = zernike_coeffs(zernike_indexes)
 
     measured = [i for i in range(len(masks_bzyx)) if masks_bzyx[i].shape[0] == 1]
@@ -685,5 +689,5 @@ def enclosing_circles(labels, n):
 
 
 def _enclosing_circle(masks, labels):
-    """``centrosome.zernike.minimum_enclosing_circle`` signature over contiguous labels."""
+    """:func:`cp_measure._hull.minimum_enclosing_circle` signature."""
     return enclosing_circles(np.ascontiguousarray(masks, dtype=np.intp), len(labels))

@@ -3,13 +3,13 @@
 ``get_radial_zernikes`` mirrors :func:`cp_measure.core.measureobjectintensitydistribution.get_radial_zernikes`
 but replaces its per-moment Horner array operations and ``bincount`` reductions
 with a single fused Numba kernel
-(:func:`cp_measure.core.numba._zernike.zernike_moments`). Centrosome still provides
-the radial LUT (degree-only); the enclosing circles and pixel coordinates are numba
-kernels too. Batch handling is :func:`cp_measure.core.numba._zernike.zernike_per_image`.
+(:func:`cp_measure.core.numba._zernike.zernike_moments`). The radial LUT
+(degree-only) comes from :mod:`cp_measure.utils`; the enclosing circles and pixel
+coordinates are numba kernels too. Batch handling is :func:`cp_measure.core.numba._zernike.zernike_per_image`.
 
 ``get_radial_distribution`` processes each object on its bounding-box crop,
-grown by one pixel and clipped to the image. It replaces centrosome's
-``propagate`` with a numba chamfer geodesic plus centre and histogram/wedge
+grown by one pixel and clipped to the image. It replaces the NumPy
+backend's geodesic distance with a numba chamfer geodesic plus centre and histogram/wedge
 reductions, fused into one per-crop kernel
 (:func:`cp_measure.core.numba._radial.radial_object`). The exact Euclidean
 distance transform is the bit-identical numba port in
@@ -70,8 +70,8 @@ def get_radial_zernikes(
     modulo 2π; near-zero moments have numerically unstable phases. ``max_workers``
     caps the batch thread pool (default: the CPUs this process may use); pass it when nesting
     under an outer parallel map.
-    ``legacy_boundary=True`` restores the historical centrosome coordinates and
-    strict unit-disk cutoff. The default includes rounded boundary pixels.
+    ``legacy_boundary=True`` restores CellProfiler's enclosing circle (the NumPy
+    backend's coordinates) and the strict unit-disk cutoff. The default includes rounded boundary pixels.
     """
     return zernike_per_image(
         labels,

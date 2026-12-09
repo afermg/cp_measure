@@ -35,13 +35,15 @@ def test_zernike_moments_matches_centrosome(weighted):
 
 @pytest.mark.parametrize("seed", range(4))
 def test_enclosing_circles_match_centrosome(seed):
-    """The minimum enclosing circle is unique, so the numba port must return
-    centrosome's circle: the same centre, and the radius to rounding. Shapes cover
+    """The minimum enclosing circle is unique, so both backends must return
+    centrosome's circle: the same centre, and the radius to rounding. The NumPy
+    backend runs centrosome's algorithm, so it must match bit for bit. Shapes cover
     ragged and holed objects, thin diagonal lines, single pixels and pixel pairs,
     plus a label missing from the image (NaN centre, radius 0)."""
     from skimage.draw import line
     from skimage.measure import label
 
+    from cp_measure._hull import minimum_enclosing_circle
     from cp_measure.core.numba._zernike import enclosing_circles
 
     rng = numpy.random.default_rng(seed)
@@ -64,6 +66,9 @@ def test_enclosing_circles_match_centrosome(seed):
         want_c, want_r = centrosome.zernike.minimum_enclosing_circle(
             labels, numpy.arange(1, n + 1)
         )
+        got_c, got_r = minimum_enclosing_circle(labels, numpy.arange(1, n + 1))
+        numpy.testing.assert_array_equal(got_c, want_c)
+        numpy.testing.assert_array_equal(got_r, want_r)
         got_c, got_r = enclosing_circles(labels, n)
         numpy.testing.assert_array_equal(numpy.isnan(got_c), numpy.isnan(want_c))
         numpy.testing.assert_allclose(got_c, want_c, rtol=0, atol=1e-12)
