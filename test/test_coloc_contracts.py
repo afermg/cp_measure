@@ -597,7 +597,9 @@ def test_batch_mixing_kernel_and_reference_items(name, rank_scope):
     for (a, b), result in zip(pairs, batch):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            single = accelerated(channels[a].copy(), channels[b].copy(), masks.copy(), **kwargs)
+            single = accelerated(
+                channels[a].copy(), channels[b].copy(), masks.copy(), **kwargs
+            )
         assert list(result) == list(single)
         for key in single:
             np.testing.assert_array_equal(result[key], single[key], err_msg=f"{a},{b}")
