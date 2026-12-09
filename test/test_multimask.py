@@ -4,7 +4,7 @@ Test functions that operate multiple pixel arrays (e.g., correlations).
 
 import numpy
 import pytest
-from skimage.draw import disk
+from skimage.draw import disk, ellipse, line
 
 from cp_measure.bulk import get_multimask_measurements
 from cp_measure.multimask.measureobjectneighbors import (
@@ -24,11 +24,6 @@ def get_sample_label_masks(size: int = 789):
     masks[300:400, 300:400] = 2
     masks[-100:, -100:] = 3
     return masks
-
-
-def get_transposed_mask(size: int = 789):
-    masks = get_sample_label_masks(size=size)
-    return [masks, masks.T]
 
 
 @pytest.mark.parametrize(
@@ -163,16 +158,139 @@ def test_neighbors_3d_touching_is_reciprocal(axis):
     )
 
 
-@pytest.mark.parametrize("masks1", get_transposed_mask())
-@pytest.mark.parametrize("masks2", get_transposed_mask())
-@pytest.mark.parametrize("decimation_method", ("K means", "Skeleton"))
-@pytest.mark.parametrize("wants_emd", (True, False))
-def test_overlap(
-    masks1: numpy.ndarray,
-    masks2: numpy.ndarray,
-    decimation_method: str,
-    wants_emd: bool,
-):
-    return measureobjectoverlap(
-        masks1, masks2, decimation_method=decimation_method, wants_emd=wants_emd
+def get_overlap_scene(shift: int = 0, size: int = 120):
+    """Touching, branched, ring-shaped, edge and single-pixel objects."""
+    masks = numpy.zeros((size, size), dtype=int)
+    masks[disk((25, 25 + shift), 12, shape=masks.shape)] = 1
+    masks[disk((25, 48 + shift), 12, shape=masks.shape)] = 2  # touches 1
+    masks[ellipse(70, 30 + shift, 8, 25, shape=masks.shape, rotation=0.6)] = 3
+    for d in range(-2, 3):  # thick worm with a branch
+        masks[line(95 + d, 5, 110 + d, 60 + shift)] = 4
+        masks[line(80, 50 + d + shift, 103, 40 + d + shift)] = 4
+    ring = numpy.zeros_like(masks, bool)
+    ring[disk((40, 95), 16, shape=masks.shape)] = True
+    ring[disk((40, 95), 9, shape=masks.shape)] = False
+    masks[ring & (masks == 0)] = 5
+    masks[:8, 70:120] = 6  # touches the image edge
+    masks[118, 118] = 7
+    return masks
+
+
+# Recorded with the centrosome implementation (cp_measure 0.3, centrosome 1.3.4)
+SCENE_OVERLAP = {
+    "Overlap_Ffactor": 0.9117314221048661,
+    "Overlap_Precision": 0.9821210889882162,
+    "Overlap_Recall": 0.850756775783175,
+    "Overlap_RandIndex": 0.9117295278993139,
+    "Overlap_TruePosRate": 0.850756775783175,
+    "Overlap_FalsePosRate": 0.0038065576606972924,
+    "Overlap_TrueNegRate": 0.9961934423393027,
+    "Overlap_FalseNegRate": 0.14924322421682507,
+    "Overlap_AdjustedRandIndex": 0.8060304316744866,
+}
+
+
+@pytest.mark.parametrize(
+    ("masks1", "masks2", "kwargs", "expected"),
+    [
+        (
+            get_sample_label_masks(),
+            get_sample_label_masks().T,
+            {},
+            {
+                "Overlap_Ffactor": 0.9975062344139651,
+                "Overlap_Precision": 1.0,
+                "Overlap_Recall": 0.9950248756218906,
+                "Overlap_RandIndex": 0.9993783002663637,
+                "Overlap_TruePosRate": 0.9950248756218906,
+                "Overlap_FalsePosRate": 0.0,
+                "Overlap_TrueNegRate": 1.0,
+                "Overlap_FalseNegRate": 0.004975124378109453,
+                "Overlap_AdjustedRandIndex": 0.9947354972023655,
+                "Overlap_EarthMoversDistance": 6456,
+            },
+        ),
+        (
+            get_overlap_scene(),
+            get_overlap_scene(shift=4),
+            {},
+            SCENE_OVERLAP | {"Overlap_EarthMoversDistance": 6679},
+        ),
+        (
+            get_overlap_scene(),
+            get_overlap_scene(shift=4),
+            {"max_points": 40},
+            SCENE_OVERLAP | {"Overlap_EarthMoversDistance": 44135},
+        ),
+        (
+            get_overlap_scene(),
+            get_overlap_scene(shift=4),
+            {"max_points": 40, "penalize_missing": True, "max_distance": 30},
+            SCENE_OVERLAP | {"Overlap_EarthMoversDistance": 31579},
+        ),
+        (
+            get_overlap_scene(),
+            get_overlap_scene(shift=4)[:110, :100],
+            {},
+            {
+                "Overlap_Ffactor": 0.8281884646628758,
+                "Overlap_Precision": 0.9788766202592415,
+                "Overlap_Recall": 0.71770503343893,
+                "Overlap_RandIndex": 0.8692851451875516,
+                "Overlap_TruePosRate": 0.7179577464788732,
+                "Overlap_FalsePosRate": 0.0038062283737024223,
+                "Overlap_TrueNegRate": 0.9961937716262976,
+                "Overlap_FalseNegRate": 0.2820422535211268,
+                "Overlap_AdjustedRandIndex": 0.7044327866129881,
+                "Overlap_EarthMoversDistance": 7065,
+            },
+        ),
+        (
+            get_overlap_scene(),
+            numpy.zeros((120, 120), int),
+            {"penalize_missing": True},
+            {
+                "Overlap_Ffactor": numpy.nan,
+                "Overlap_Precision": numpy.nan,
+                "Overlap_Recall": 0.0,
+                "Overlap_RandIndex": 0.6510099370326643,
+                "Overlap_TruePosRate": numpy.nan,
+                "Overlap_FalsePosRate": 0.0,
+                "Overlap_TrueNegRate": 1.0,
+                "Overlap_FalseNegRate": numpy.nan,
+                "Overlap_AdjustedRandIndex": 0.0,
+                "Overlap_EarthMoversDistance": 284100,
+            },
+        ),
+    ],
+    ids=[
+        "sample",
+        "scene",
+        "scene-decimated",
+        "scene-penalized",
+        "unequal-shapes",
+        "scene-vs-empty",
+    ],
+)
+def test_overlap_matches_centrosome_implementation(masks1, masks2, kwargs, expected):
+    """Overlap features and EMD equal the centrosome-based implementation."""
+    result = measureobjectoverlap(masks1, masks2, wants_emd=True, **kwargs)
+    assert result.keys() == expected.keys()
+    for name, value in expected.items():
+        numpy.testing.assert_equal(result[name], value, err_msg=name)
+
+
+@pytest.mark.parametrize("dtype", [numpy.uint8, numpy.uint64])
+def test_overlap_emd_label_dtypes(dtype):
+    """Touching objects up to the dtype's largest label give the int64 EMD."""
+    masks = numpy.zeros((64, 64), int)
+    for n, (i, j) in enumerate(numpy.ndindex(16, 16)):
+        if n < 255:
+            masks[4 * i : 4 * i + 2, 4 * j : 4 * j + 2] = n + 1
+    masks[0:2, 2:4] = 1  # objects 1 and 2 touch
+    moved = numpy.roll(masks, 1, axis=1)
+    expected = measureobjectoverlap(masks, moved, wants_emd=True)
+    result = measureobjectoverlap(
+        masks.astype(dtype), moved.astype(dtype), wants_emd=True
     )
+    assert result == pytest.approx(expected)

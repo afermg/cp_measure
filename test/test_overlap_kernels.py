@@ -1,0 +1,97 @@
+"""The Overlap EMD helpers must reproduce centrosome, which CellProfiler uses."""
+
+import centrosome.cpmorphology
+import centrosome.fastemd
+import centrosome.filter
+import centrosome.propagate
+import numpy
+import pytest
+import scipy.ndimage
+from skimage.measure import label
+from skimage.segmentation import expand_labels
+
+from cp_measure.multimask.measureobjectoverlap import (
+    _branchpoint_table,
+    _color_labels,
+    _emd_hat,
+    _endpoint_table,
+    _neighborhood_index,
+    _poisson_equation,
+    _propagate,
+    _skeletonize,
+)
+
+SEEDS = range(2)
+
+
+def random_labels(seed, size=150):
+    """Irregular objects, many of them touching."""
+    rng = numpy.random.default_rng(seed)
+    smooth = scipy.ndimage.gaussian_filter(rng.random((size, size)), 4)
+    return expand_labels(label(smooth > numpy.percentile(smooth, 70)), 5)
+
+
+def ordering(mask):
+    """The skeleton visiting order measureobjectoverlap uses."""
+    return scipy.ndimage.distance_transform_edt(mask) * _poisson_equation(mask)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_color_labels_matches_centrosome(seed):
+    labels = random_labels(seed)
+    numpy.testing.assert_array_equal(
+        _color_labels(labels), centrosome.cpmorphology.color_labels(labels)
+    )
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("size", [40, 150])  # 150 takes the half-resolution seed
+def test_poisson_equation_matches_centrosome(seed, size):
+    mask = random_labels(seed, size) > 0
+    numpy.testing.assert_array_equal(
+        _poisson_equation(mask), centrosome.filter.poisson_equation(mask)
+    )
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_skeleton_points_match_centrosome(seed):
+    """Skeleton, its branch and end points, and the spread from them.
+
+    The many seeds on a thin skeleton make equal distances meet often.
+    """
+    mask = random_labels(seed) > 0
+    mask[0, :30] = True  # the first row is never thinned
+    skel = _skeletonize(mask, ordering(mask))
+    numpy.testing.assert_array_equal(
+        skel, centrosome.cpmorphology.skeletonize(mask, ordering=ordering(mask))
+    )
+    index = _neighborhood_index(skel)
+    branch = skel & _branchpoint_table()[index]
+    end = skel & _endpoint_table()[index]
+    numpy.testing.assert_array_equal(branch, centrosome.cpmorphology.branchpoints(skel))
+    numpy.testing.assert_array_equal(end, centrosome.cpmorphology.endpoints(skel))
+
+    markers = numpy.zeros(skel.shape, numpy.int32)
+    markers[branch | end] = numpy.arange(1, (branch | end).sum() + 1)
+    got = _propagate(markers, skel)
+    want = centrosome.propagate.propagate(numpy.zeros(skel.shape), markers, skel, 1)
+    numpy.testing.assert_array_equal(got[0], want[0])
+    numpy.testing.assert_array_equal(got[1], want[1])
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("penalty", [0, 37])
+def test_emd_hat_matches_fastemd(seed, penalty):
+    rng = numpy.random.default_rng(seed)
+    n_src, n_dest = rng.integers(1, 40, 2)
+    src = rng.integers(0, 50, n_src).astype(numpy.int32)
+    dest = rng.integers(0, 50, n_dest).astype(numpy.int32)
+    points_src = rng.integers(0, 100, (n_src, 2))
+    points_dest = rng.integers(0, 100, (n_dest, 2))
+    cost = numpy.sqrt(((points_src[:, None] - points_dest[None]) ** 2).sum(-1)).astype(
+        numpy.int32
+    )
+    numpy.minimum(cost, 60, out=cost)
+    assert _emd_hat(src, dest, cost, penalty) == centrosome.fastemd.emd_hat_int32(
+        src, dest, cost, extra_mass_penalty=penalty
+    )
