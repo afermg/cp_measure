@@ -10,13 +10,14 @@ One CellProfiler option is not available at all: `measureobjectoverlap` picks it
 
 Inputs must be float images scaled to `[0, 1]` (e.g. uint16 ÷ 65535), as in CellProfiler. Beyond that:
 
-| Measurement                                                 | cp_measure default                                                                | To match CellProfiler                                               | Why the default differs                                                                                                                                               |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Intensity percentiles](#legacy-percentile-convention)      | `legacy=False`: standard linear quantiles, `(n - 1) * q`                          | `legacy=True`: CellProfiler's `n * q`                               | Standard quantiles match NumPy. CellProfiler's 3D MAD also has a bug: it uses the ⅓ quantile instead of the median. `legacy=True` reproduces that bug.                |
-| [Granularity](#granularity-of-objects-without-signal)       | `zero_signal_policy="nan"`: NaN for objects without signal                        | `zero_signal_policy="epsilon_floor"`                                | CellProfiler floors the object's mean at machine epsilon, giving 0, or values around 1e15 when a bright neighbor's signal leaks in. NaN marks the value as undefined. |
-| [Costes](#explicit-cellprofiler-costes-compatibility)       | `scope="object"`, `precision="float64"`: thresholds fitted per object, in float64 | `scope="image"`, `precision="input"`, `scale_max` matching the data | With per-object thresholds, an object's values stay the same when other objects are added. float64 reduces rounding.                                                  |
-| [RWC](#rwc-ranking-scope)                                   | `rank_scope="object"`: each object ranked on its own                              | `rank_scope="object_set"`: ranks shared across all objects          | An object's coefficient stays the same when other objects are added.                                                                                                  |
-| [Zernike, radial Zernikes](#zernike-boundary-compatibility) | `legacy_boundary=False`: includes pixels on the enclosing circle                  | `legacy_boundary=True`: strict `r² > 1` cutoff                      | The strict cutoff drops boundary pixels depending on float rounding, so values change when an unchanged object moves in the image.                                    |
+| Measurement                                                 | cp_measure default                                                                | To match CellProfiler                                                                                                                | Why the default differs                                                                                                                                               |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Intensity percentiles](#legacy-percentile-convention)      | `legacy=False`: standard linear quantiles, `(n - 1) * q`                          | `legacy=True`: CellProfiler's `n * q`                                                                                                | Standard quantiles match NumPy. CellProfiler's 3D MAD also has a bug: it uses the ⅓ quantile instead of the median. `legacy=True` reproduces that bug.                |
+| [Granularity](#granularity-of-objects-without-signal)       | `zero_signal_policy="nan"`: NaN for objects without signal                        | `zero_signal_policy="epsilon_floor"`                                                                                                 | CellProfiler floors the object's mean at machine epsilon, giving 0, or values around 1e15 when a bright neighbor's signal leaks in. NaN marks the value as undefined. |
+| [Costes](#explicit-cellprofiler-costes-compatibility)       | `scope="object"`, `precision="float64"`: thresholds fitted per object, in float64 | `scope="image"`, `precision="input"`, `scale_max` matching the data                                                                  | With per-object thresholds, an object's values stay the same when other objects are added. float64 reduces rounding.                                                  |
+| [RWC](#rwc-ranking-scope)                                   | `rank_scope="object"`: each object ranked on its own                              | `rank_scope="object_set"`: ranks shared across all objects                                                                           | An object's coefficient stays the same when other objects are added.                                                                                                  |
+| [Radial distribution](#radial-distribution-centers)         | `center_tie_break="first"`, `accumulation_dtype="float64"`                        | `center_tie_break="global_quicksort"`, `accumulation_dtype="input"` with the original full-field masks and normalized float32 images | The first tied pixel in row-major order doesn't depend on other objects. Float64 reduces rounding during accumulation.                                                |
+| [Zernike, radial Zernikes](#zernike-boundary-compatibility) | `legacy_boundary=False`: includes pixels on the enclosing circle                  | `legacy_boundary=True`: strict `r² > 1` cutoff                                                                                       | The strict cutoff drops boundary pixels depending on float rounding, so values change when an unchanged object moves in the image.                                    |
 
 Also use your pipeline's own module settings, e.g. texture `scale`. Through the featurizer:
 
@@ -30,6 +31,10 @@ config = make_featurizer_config(
     granularity_params={"zero_signal_policy": "epsilon_floor"},
     correlation_costes_params={"scope": "image", "precision": "input", "scale_max": 65535},
     correlation_rwc_params={"rank_scope": "object_set"},
+    radial_distribution_params={
+        "center_tie_break": "global_quicksort",
+        "accumulation_dtype": "input",
+    },
     zernike_params={"legacy_boundary": True},
     radial_zernikes_params={"legacy_boundary": True},
     texture_params={"scale": 15},  # your pipeline's setting
@@ -303,9 +308,24 @@ Size/shape also uses 2D measurements for singleton-Z inputs, as described above.
 
 ## Radial-distribution centers
 
-See the `get_radial_distribution` docstrings for input and binning requirements.
-The C-order center tie-break can change results for symmetric objects compared
-with older releases; see [#22](https://github.com/afermg/cp_measure/issues/22).
+A radial center is a pixel farthest from the object's edge. If several pixels
+tie, cp_measure picks the first in row-major order. This is an arbitrary but
+predictable rule: it does not depend on other objects in the field, though
+rotating or mirroring the object can change which pixel wins. CellProfiler
+4.2.8 picks the last tied pixel in a legacy whole-image sort, so a crop or a
+change to another object can move the center and change the radial features.
+Keep the default for new analyses; use the legacy tie-break to reproduce
+existing CellProfiler results. See [#22](https://github.com/afermg/cp_measure/issues/22)
+and the `get_radial_distribution` docstrings for input and binning requirements.
+
+To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
+`center_tie_break="global_quicksort"` and `accumulation_dtype="input"` to
+`get_radial_distribution`, or set both in `radial_distribution_params` in
+`make_featurizer_config`. The first option changes only tied-center selection;
+the second preserves float32 accumulation for float32 images. Use the original
+full-field masks and the same normalized float32 intensities as CellProfiler.
+Either option uses the slower NumPy path on the Numba backend. Neither affects
+radial Zernikes.
 
 ## Radial Zernike inputs and phases
 
