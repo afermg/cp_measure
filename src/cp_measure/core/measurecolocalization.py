@@ -198,6 +198,13 @@ def _overlap_pair(
         return 0.0, 0.0, 0.0
     fi_t = fi[combined]
     si_t = si[combined]
+    # Integer products wrap in the input dtype (e.g. uint16 * uint16) before
+    # numpy.sum widens them, so form products and sums in float64. Thresholds
+    # above are still applied to the original values.
+    if fi_t.dtype.kind in "biu":
+        fi_t = fi_t.astype(numpy.float64)
+    if si_t.dtype.kind in "biu":
+        si_t = si_t.astype(numpy.float64)
     # Keep NumPy float64 scalars so that a zero denominator (a channel that is
     # zero throughout the combined region) yields NaN instead of raising
     # ZeroDivisionError, matching the other percentage-threshold metrics.
@@ -1223,11 +1230,15 @@ def get_correlation_overlap(
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` (default) preserves historical dtype-dependent
-    arithmetic. ``"float64"`` widens float16 and float32 pixels before
-    calculating percentage-of-maximum thresholds, comparing pixels, and
-    computing products and sums. Comparisons remain ``>=``, but rounding can
-    change which pixels meet a threshold. Integer and wider floats are unchanged.
+    For floating-point inputs, ``precision="input"`` (default) preserves
+    historical dtype-dependent arithmetic. ``"float64"`` widens float16 and
+    float32 pixels before calculating percentage-of-maximum thresholds,
+    comparing pixels, and computing products and sums. Comparisons remain
+    ``>=``, but rounding can change which pixels meet a threshold. Wider
+    floating-point inputs are unchanged.
+    Integer and boolean inputs use their original values for thresholds and
+    comparisons; selected pixels always widen to float64 before products and
+    sums, regardless of ``precision``, to prevent integer overflow.
     """
     validate_precision(precision)
     overlap_list: list[float] = []

@@ -3,13 +3,13 @@
 ``get_radial_zernikes`` mirrors :func:`cp_measure.core.measureobjectintensitydistribution.get_radial_zernikes`
 but replaces its per-moment Horner array operations and ``bincount`` reductions
 with a single fused Numba kernel
-(:func:`cp_measure.core.numba._zernike.zernike_moments`). Centrosome still provides
-the radial LUT (degree-only); the enclosing circles and pixel coordinates are numba
-kernels too. Batch handling is :func:`cp_measure.core.numba._zernike.zernike_per_image`.
+(:func:`cp_measure.core.numba._zernike.zernike_moments`). The radial LUT
+(degree-only) comes from :mod:`cp_measure.utils`; the enclosing circles and pixel
+coordinates are numba kernels too. Batch handling is :func:`cp_measure.core.numba._zernike.zernike_per_image`.
 
 ``get_radial_distribution`` processes each object on its bounding-box crop,
-grown by one pixel and clipped to the image. It replaces centrosome's
-``propagate`` with a numba chamfer geodesic plus centre and histogram/wedge
+grown by one pixel and clipped to the image. It replaces the NumPy
+backend's geodesic distance with a numba chamfer geodesic plus centre and histogram/wedge
 reductions, fused into one per-crop kernel
 (:func:`cp_measure.core.numba._radial.radial_object`). The exact Euclidean
 distance transform is the bit-identical numba port in
@@ -70,8 +70,8 @@ def get_radial_zernikes(
     modulo 2π; near-zero moments have numerically unstable phases. ``max_workers``
     caps the batch thread pool (default: the CPUs this process may use); pass it when nesting
     under an outer parallel map.
-    ``legacy_boundary=True`` restores the historical centrosome coordinates and
-    strict unit-disk cutoff. The default includes rounded boundary pixels.
+    ``legacy_boundary=True`` restores CellProfiler's enclosing circle (the NumPy
+    backend's coordinates) and the strict unit-disk cutoff. The default includes rounded boundary pixels.
     """
     return zernike_per_image(
         labels,
@@ -118,6 +118,9 @@ def get_radial_distribution(
     scaled: bool = True,
     bin_count: int = 4,
     maximum_radius: int = 100,
+    *,
+    center_tie_break: str = "first",
+    accumulation_dtype: str = "float64",
 ):
     """Radial intensity distribution (FracAtD / MeanFrac / RadialCV) per object.
 
@@ -128,7 +131,20 @@ def get_radial_distribution(
     ``bin_count`` must be a non-negative integer. Intensities are accumulated in
     float64. For unscaled bins with zero or NaN radius, nonempty measured entries
     use the NumPy reference and inherit its result or exception.
+    ``center_tie_break="global_quicksort"`` or ``accumulation_dtype="input"``
+    uses the full-field NumPy implementation. Use both to match CellProfiler
+    4.2.8; see the NumPy docstring for input and center selection details.
     """
+    if center_tie_break != "first" or accumulation_dtype != "float64":
+        return _numpy_radial_distribution(
+            labels,
+            pixels,
+            scaled=scaled,
+            bin_count=bin_count,
+            maximum_radius=maximum_radius,
+            center_tie_break=center_tie_break,
+            accumulation_dtype=accumulation_dtype,
+        )
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and numpy.ndim(labels) == 3 and labels.shape[0] != 1:
         return {}

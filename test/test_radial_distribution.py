@@ -4,33 +4,19 @@ import numpy
 import pytest
 
 from cp_measure.core.measureobjectintensitydistribution import (
-    _maximum_position_of_labels,
+    _center_distances,
     get_radial_distribution,
 )
 
 
 def test_radial_center_uses_first_c_order_maximum_per_label():
-    """Unique and tied maxima have an explicit, deterministic center policy."""
-    image = numpy.array(
-        [
-            [0.0, 1.0, 3.0, 0.0],
-            [0.0, 2.0, 1.0, 0.0],
-            [0.0, 4.0, 4.0, 0.0],
-            [0.0, 4.0, 4.0, 0.0],
-        ]
-    )
-    labels = numpy.array(
-        [
-            [0, 1, 1, 0],
-            [0, 1, 1, 0],
-            [0, 2, 2, 0],
-            [0, 2, 2, 0],
-        ]
-    )
-
-    rows, columns = _maximum_position_of_labels(image, labels, nobjects=2)
-    numpy.testing.assert_array_equal(rows, [0, 2])
-    numpy.testing.assert_array_equal(columns, [2, 1])
+    """Tied distances to the edge pick the first position in C order."""
+    labels = numpy.zeros((6, 9), int)
+    labels[1:3, 1:5] = 1  # 2 pixels thick: every pixel ties
+    labels[3:5, 3:8] = 2  # touches object 1
+    _, (rows, columns), _, _ = _center_distances(labels, 2)
+    numpy.testing.assert_array_equal(rows, [1, 3])
+    numpy.testing.assert_array_equal(columns, [1, 3])
 
 
 @pytest.mark.parametrize(

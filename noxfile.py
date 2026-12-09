@@ -13,7 +13,7 @@ def tests(session: nox.Session) -> None:
             "pytest",
             "pytest-cov",
             "pytest-markdown-docs",
-            ".[numba]",  # exercise the numba backend + correctness harness in CI
+            ".[numba,test]",  # numba backend + centrosome, the tests' reference
         )
     except Exception:
         session.skip(
@@ -28,7 +28,7 @@ def mypy(session: nox.Session) -> None:
     """Run static type checking against each supported Python version."""
     # Install mypy + numpy only; cp_measure installed without its C-extension
     # dependencies so mypy can resolve the package source without needing
-    # mahotas/centrosome wheels (--ignore-missing-imports covers the rest).
+    # mahotas wheels (--ignore-missing-imports covers the rest).
     session.install("mypy>=1.0,<1.20", "pathspec>=0.10,<1.0", "numpy")
     session.install("--no-deps", ".")
     session.run(

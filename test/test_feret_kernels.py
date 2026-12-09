@@ -117,6 +117,13 @@ def _centrosome_feret(masks):
     return centrosome.cpmorphology.feret_diameter(chulls, counts, idx)
 
 
+def _numpy_feret(masks):
+    from cp_measure.core.measureobjectsizeshape import get_feret
+
+    result = get_feret(masks, None)
+    return result["MinFeretDiameter"], result["MaxFeretDiameter"]
+
+
 def _numba_feret(masks):
     from cp_measure.core.numba._feret import _boundary_ijv, _feret_ijv
 
@@ -151,17 +158,23 @@ _SHAPES = {
 }
 
 
-@requires_numba
+FERETS = [
+    pytest.param(_numpy_feret, id="numpy"),
+    pytest.param(_numba_feret, id="numba", marks=requires_numba),
+]
+
+
+@pytest.mark.parametrize("feret", FERETS)
 @pytest.mark.parametrize("name", list(_SHAPES))
-def test_feret_matches_centrosome(name):
+def test_feret_matches_centrosome(name, feret):
     """Diameters are bit-identical to centrosome; absent labels give 0."""
     masks = _SHAPES[name]
-    for got, ref in zip(_numba_feret(masks), _centrosome_feret(masks)):
+    for got, ref in zip(feret(masks), _centrosome_feret(masks)):
         np.testing.assert_array_equal(got, ref)
 
 
-@requires_numba
-def test_feret_matches_centrosome_random_labels():
+@pytest.mark.parametrize("feret", FERETS)
+def test_feret_matches_centrosome_random_labels(feret):
     """Scattered (disconnected) and blobby random labels, many small hulls."""
     rng = get_rng(11)
     for trial in range(300):
@@ -176,5 +189,5 @@ def test_feret_matches_centrosome_random_labels():
         masks[rng.random((side, side)) < rng.random()] = 0
         if masks.max() == 0:
             continue
-        for got, ref in zip(_numba_feret(masks), _centrosome_feret(masks)):
+        for got, ref in zip(feret(masks), _centrosome_feret(masks)):
             np.testing.assert_array_equal(got, ref)

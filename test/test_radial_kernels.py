@@ -36,6 +36,46 @@ def _seed(m):
     return int(i[0]), int(j[0])
 
 
+@pytest.mark.parametrize("seed", range(3))
+def test_numpy_center_distances_match_centrosome(seed):
+    """Touching objects, a label split in two parts, a single pixel and objects on
+    the image edge: the NumPy backend's distances equal centrosome's."""
+    from skimage.measure import label
+    from skimage.segmentation import expand_labels
+
+    from cp_measure.core.measureobjectintensitydistribution import _center_distances
+
+    rng = np.random.default_rng(seed)
+    smooth = scipy.ndimage.gaussian_filter(rng.random((120, 120)), 4)
+    labels = expand_labels(label(smooth > 0.5), 3)
+    labels[labels == 1] = 0
+    labels[0:5, 0:5] = 1
+    labels[110:115, 110:115] = 1
+    labels[60, 60] = labels.max() + 1
+    n = int(labels.max())
+
+    d_to_edge = centrosome.cpmorphology.distance_to_edge(labels)
+    # First maximum in C order per object
+    first = [np.argmax(np.where(labels == k, d_to_edge, -1)) for k in range(1, n + 1)]
+    i, j = np.unravel_index(first, labels.shape)
+    centers = np.zeros(labels.shape, int)
+    centers[i, j] = labels[i, j]
+    colors = centrosome.cpmorphology.color_labels(labels)
+    d_from_center = np.zeros(labels.shape)
+    cl = np.zeros(labels.shape, int)
+    for color in range(1, colors.max() + 1):
+        mask = colors == color
+        l_, d = centrosome.propagate.propagate(np.zeros(labels.shape), centers, mask, 1)
+        d_from_center[mask] = d[mask]
+        cl[mask] = l_[mask]
+
+    got_d_to_edge, got_centers, got_d_from_center, got_cl = _center_distances(labels, n)
+    np.testing.assert_array_equal(got_d_to_edge, d_to_edge)
+    np.testing.assert_array_equal(got_centers, (i, j))
+    np.testing.assert_array_equal(got_cl, cl)
+    np.testing.assert_array_equal(got_d_from_center[cl > 0], d_from_center[cl > 0])
+
+
 @requires_numba
 @pytest.mark.parametrize("name", ["square", "L", "U", "ring", "tiny"])
 def test_geodesic_matches_centrosome_propagate(name):
