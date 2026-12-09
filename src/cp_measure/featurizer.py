@@ -22,6 +22,7 @@ Example
 
 from __future__ import annotations
 
+import inspect
 import itertools
 import warnings
 from collections.abc import Callable
@@ -35,10 +36,11 @@ from cp_measure.primitives.parallel import map_images
 # Feature groups that only support 2D spatial data.
 _Measurement = Callable[..., list[dict[str, np.ndarray]]]  # batch in, one dict per item
 _Feature = tuple[_Measurement, dict]  # measurement function, keyword arguments
-_CorrelationFeature = tuple[_Measurement, dict, bool]  # plus once-per-pair flag
-# Shape and radial Zernike measured together:
-# (function, kwargs, shape function, radial function)
-_FusedZernike = tuple[Callable, dict, _Measurement, _Measurement]
+# (family name, function, kwargs, once-per-pair flag)
+_CorrelationFeature = tuple[str, _Measurement, dict, bool]
+# A private numba call measuring several families (or mask types) at once:
+# (function, kwargs, {family name: the public function its results stand in for})
+_Fused = tuple[Callable, dict, dict[str, _Measurement]]
 _CHANNEL_FEATURE_NAMES = (
     "intensity",
     "texture",
@@ -240,7 +242,9 @@ def _featurize_batch(
     shape_feats: list[_Feature],
     channel_feats: list[_Feature],
     corr_feats: list[_CorrelationFeature],
-    fused_zernike: _FusedZernike | None = None,
+    fused_corr: _Fused | None = None,
+    fused_zernike: _Fused | None = None,
+    fused_granularity: _Fused | None = None,
 ) -> tuple[dict[int, tuple[list[np.ndarray], list[tuple]]], list[str]]:
     """Measure the batch items ``batch_idx`` with pre-resolved names and features.
 
@@ -255,9 +259,13 @@ def _featurize_batch(
 
     ``shape_feats`` and ``channel_feats`` contain ``(function, kwargs)`` pairs:
     shape measurements run once per mask type, channel measurements once per mask
-    type and channel. ``corr_feats`` contains ``(function, kwargs, once_per_pair)``
-    triples. The flag selects channel-index combinations versus permutations;
-    it describes execution policy, not numerical symmetry.
+    type and channel. ``corr_feats`` contains ``(name, function, kwargs,
+    once_per_pair)`` entries. The flag selects channel-index combinations versus
+    permutations; it describes execution policy, not numerical symmetry.
+    ``fused_corr``, ``fused_zernike`` and ``fused_granularity`` (see
+    :func:`_fused_correlation`, :func:`_fused_zernike`, :func:`_fused_granularity`)
+    measure several families in one call; the loops take the replaced functions'
+    outputs from them, so columns keep their place.
     """
     n_ch = len(channels)
     out: dict[int, tuple[list[np.ndarray], list[tuple]]] = {
@@ -265,15 +273,44 @@ def _featurize_batch(
     }
     columns: list[str] | None = None
 
-    for mask_idx, object_name in enumerate(objects):
+    def sanitize_set(mask_idx):
         # Relabel arbitrary IDs to 1..N once up front; keep originals for rows.
         # Relabelled on the thread pool: one image after another on the calling
         # thread left the workers idle (sort and relabel release the GIL).
-        sanitized = map_images(
+        return map_images(
             lambda b: sanitize_masks(masks[b, mask_idx]),
             batch_idx,
             pixels=len(batch_idx) * masks[0, mask_idx].size,
         )
+
+    # ``fused_granularity`` (see :func:`_fused_granularity`) measures every mask
+    # type's granularity in one call, so it needs all mask types up front. With one
+    # mask type there is nothing to share, so the plain call runs instead.
+    granularity_out = sanitized_sets = None
+    if fused_granularity is not None and n_ch and len(objects) > 1:
+        func, params, _ = fused_granularity
+        sanitized_sets = [sanitize_set(j) for j in range(len(objects))]
+        entries = [
+            (k, b, c, [j for j in range(len(objects)) if sanitized_sets[j][k][1].size])
+            for k, b in enumerate(batch_idx)
+            for c in range(n_ch)
+        ]
+        outputs = func(
+            [[sanitized_sets[j][k][0] for j in js] for k, _, _, js in entries],
+            [image[b, c] for _, b, c, _ in entries],
+            **params,
+        )
+        granularity_out = {  # (mask type, image, channel) -> features
+            (j, b, c): features
+            for (_, b, c, js), per_mask in zip(entries, outputs, strict=True)
+            for j, features in zip(js, per_mask, strict=True)
+        }
+
+    for mask_idx, object_name in enumerate(objects):
+        if sanitized_sets:  # free each mask type's set once it is measured
+            sanitized, sanitized_sets[mask_idx] = sanitized_sets[mask_idx], None
+        else:
+            sanitized = sanitize_set(mask_idx)
         items = [
             (b, clean, ids) for b, (clean, ids) in zip(batch_idx, sanitized) if ids.size
         ]
@@ -281,25 +318,70 @@ def _featurize_batch(
             continue
         results: list[dict[str, np.ndarray]] = [{} for _ in items]
 
-        # ``fused_zernike`` (see :func:`_fused_zernike`) measures shape and radial
-        # Zernike in one call; its results replace both features' calls in place.
-        shape_zernike = radial_zernike = None
+        def measure_pairs(func, params, pairs):
+            return _batch_results(
+                measure(
+                    func,
+                    pixels_1=[image[b, c] for b, _, _ in items for c, _ in pairs],
+                    pixels_2=[image[b, c] for b, _, _ in items for _, c in pairs],
+                    masks=[clean for _, clean, _ in items for _ in pairs],
+                    **params,
+                ),
+                len(pairs),
+                expected_rows=len(items),
+            )
+
+        # Outputs of the fused calls, keyed by the public function they stand in
+        # for: the loops below take a function's outputs from here instead of
+        # calling it.
+        fused: dict[Callable, list] = {}
+
+        def measure(func, *args, **params):
+            return fused.pop(func) if func in fused else func(*args, **params)
+
+        if granularity_out is not None:
+            fused[fused_granularity[2]["granularity"]] = [
+                granularity_out.pop((mask_idx, b, c))
+                for b, _, _ in items
+                for c in range(n_ch)
+            ]
         if fused_zernike is not None and n_ch:
-            func, params, shape_zernike, radial_zernike = fused_zernike
-            radial_out, shape_out = func(
+            func, params, replaced = fused_zernike
+            radial, shape = func(
                 [clean for _, clean, _ in items for _ in range(n_ch)],
                 [image[b, c] for b, _, _ in items for c in range(n_ch)],
                 **params,
             )
-            shape_out = shape_out[::n_ch]  # one per image
+            fused[replaced["radial_zernikes"]] = radial
+            fused[replaced["zernike"]] = shape[::n_ch]  # one per image
+        # The fused kernel takes float pixels; other dtypes fall back to the NumPy
+        # references, which separate calls run (and warn) family by family.
+        if (
+            fused_corr is not None
+            and n_ch > 1
+            and image.dtype.newbyteorder("=") in (np.float32, np.float64)
+        ):
+            func, params, replaced = fused_corr
+            unordered = _channel_pairs(n_ch, once_per_pair=True)
+            by_pair = [
+                dict(zip(unordered, row))
+                for row in measure_pairs(func, params, unordered)
+            ]
+            for name, public, _, once_per_pair in corr_feats:
+                if name in replaced:
+                    # Pearson's reversed pairs come from the same unordered pair.
+                    fused[public] = [
+                        by_pair[i][ch_i, ch_j][name]
+                        if ch_i < ch_j
+                        else by_pair[i][ch_j, ch_i][f"{name}_swapped"]
+                        for i in range(len(items))
+                        for ch_i, ch_j in _channel_pairs(n_ch, once_per_pair)
+                    ]
 
         # Shape features are purely geometric and ignore pixel values. One call
         # per feature over the whole batch.
         for func, params in shape_feats:
-            if func is shape_zernike:
-                outputs = shape_out
-            else:
-                outputs = func([clean for _, clean, _ in items], None, **params)
+            outputs = measure(func, [clean for _, clean, _ in items], None, **params)
             for result, output in zip(results, outputs, strict=True):
                 result.update(output)
 
@@ -309,9 +391,8 @@ def _featurize_batch(
         # fails if the backend returned the wrong count. Columns stay channel-major.
         per_feature = [
             _batch_results(
-                radial_out
-                if func is radial_zernike
-                else func(
+                measure(
+                    func,
                     [clean for _, clean, _ in items for _ in range(n_ch)],
                     [image[b, c] for b, _, _ in items for c in range(n_ch)],
                     **params,
@@ -329,23 +410,11 @@ def _featurize_batch(
 
         # One call per correlation feature, returned pair-major (image i, pair p);
         # reshaped to one row of len(pairs) per image so the scatter indexes [i][p].
-        for func, params, once_per_pair in corr_feats:
-            iter_fn = (
-                itertools.combinations if once_per_pair else itertools.permutations
-            )
-            pairs = list(iter_fn(range(n_ch), 2))
+        for _, func, params, once_per_pair in corr_feats:
+            pairs = _channel_pairs(n_ch, once_per_pair)
             if not pairs:
                 continue
-            pair_rows = _batch_results(
-                func(
-                    pixels_1=[image[b, c] for b, _, _ in items for c, _ in pairs],
-                    pixels_2=[image[b, c] for b, _, _ in items for _, c in pairs],
-                    masks=[clean for _, clean, _ in items for _ in pairs],
-                    **params,
-                ),
-                len(pairs),
-                expected_rows=len(items),
-            )
+            pair_rows = measure_pairs(func, params, pairs)
             for i, result in enumerate(results):
                 for p, (ch_i, ch_j) in enumerate(pairs):
                     for key, values in pair_rows[i][p].items():
@@ -503,7 +572,9 @@ def featurize(
         shape_feats,
         channel_feats,
         corr_feats,
+        _fused_correlation(config, corr_feats),
         _fused_zernike(config, core_funcs),
+        None if is_3d else _fused_granularity(config, core_funcs),
     )
     # Rows stay image-major, then mask type, as when measuring image by image.
     all_blocks = [block for b in batch_idx for block in measured[b][0]]
@@ -643,7 +714,7 @@ def _collect_shape_features(config: dict, core_funcs: dict) -> list[_Feature]:
     return feats
 
 
-def _fused_zernike(config: dict, core_funcs: dict) -> _FusedZernike | None:
+def _fused_zernike(config: dict, core_funcs: dict) -> _Fused | None:
     """Shape and radial Zernike in one numba call per mask type, or ``None``.
 
     With the numba backend, when both are enabled with the same degree and boundary
@@ -651,49 +722,84 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _FusedZernike | None:
     so each mask's Zernike basis is evaluated once. The results equal the separate
     calls exactly.
     """
-    from cp_measure import _ACCELERATOR
-
-    # Before any numba import: the default backend must work when numba is
-    # installed but cannot be imported.
-    if not (
-        _ACCELERATOR == "numba" and config["zernike"] and config["radial_zernikes"]
-    ):
+    funcs = {name: core_funcs.get(name) for name in ("zernike", "radial_zernikes")}
+    if not (config["zernike"] and config["radial_zernikes"]):
         return None
-    from cp_measure.core.numba.measureobjectintensitydistribution import (
-        _radial_and_shape_zernikes,
-        get_radial_zernikes,
-    )
-    from cp_measure.core.numba.measureobjectsizeshape import get_zernike
-
-    # Only when the featurizer measures with these numba functions.
-    if (
-        core_funcs.get("zernike") is not get_zernike
-        or core_funcs.get("radial_zernikes") is not get_radial_zernikes
-    ):
+    if not _numba_measures(funcs, "core"):
         return None
-    shape = dict(config["zernike_params"])
-    radial = dict(config["radial_zernikes_params"])
-    if not set(shape) <= {"zernike_numbers", "legacy_boundary"} or not set(radial) <= {
+    shape, radial = config["zernike_params"], config["radial_zernikes_params"]
+    if set(shape) - {"zernike_numbers", "legacy_boundary"} or set(radial) - {
         "zernike_degree",
         "legacy_boundary",
     }:
         return None
-    degree = radial.get("zernike_degree", 9)
-    legacy = radial.get("legacy_boundary", False)
-    shape_degree = shape.get("zernike_numbers", 9)
+    shape = _with_defaults(funcs["zernike"], shape)
+    radial = _with_defaults(funcs["radial_zernikes"], radial)
+    degree, legacy = radial["zernike_degree"], radial["legacy_boundary"]
     # Same type too: a float degree must fail in shape Zernike as it does alone.
     if (
-        type(shape_degree) is not type(degree)
-        or shape_degree != degree
-        or shape.get("legacy_boundary", False) != legacy
+        type(shape["zernike_numbers"]) is not type(degree)
+        or shape["zernike_numbers"] != degree
+        or shape["legacy_boundary"] != legacy
     ):
         return None
-    return (
+    from cp_measure.core.numba.measureobjectintensitydistribution import (
         _radial_and_shape_zernikes,
-        {"zernike_degree": degree, "legacy_boundary": legacy},
-        core_funcs["zernike"],
-        core_funcs["radial_zernikes"],
     )
+
+    params = {"zernike_degree": degree, "legacy_boundary": legacy}
+    return _radial_and_shape_zernikes, params, funcs
+
+
+def _fused_granularity(config: dict, core_funcs: dict) -> _Fused | None:
+    """Granularity of every mask type in one numba call, or ``None``.
+
+    Only the per-object readback of the granularity spectrum depends on the mask;
+    the subsampled image, its background and the spectrum steps depend on the image
+    alone. With the numba backend and 2D images, the call computes them once per
+    image and channel and reads back every mask type; the results equal the
+    per-mask-type calls exactly.
+    """
+    funcs = {"granularity": core_funcs.get("granularity")}
+    if not config["granularity"] or not _numba_measures(funcs, "core"):
+        return None
+    from cp_measure.core.numba.measuregranularity import _granularity_shared
+
+    return _granularity_shared, config["granularity_params"], funcs
+
+
+def _numba_measures(funcs: dict[str, Callable | None], kind: str) -> bool:
+    """Whether the numba backend is selected and each of ``funcs`` (family name to
+    function) is that family's numba function, so a fused numba call can stand in
+    for it. Checked before any numba import: the default backend must work when
+    numba is installed but cannot be imported."""
+    from cp_measure import _ACCELERATOR
+
+    if _ACCELERATOR != "numba":
+        return False
+    from cp_measure.bulk import _numba_registries
+
+    registry = _numba_registries()[kind]
+    return all(
+        func is not None and registry.get(name) is func for name, func in funcs.items()
+    )
+
+
+def _with_defaults(func: Callable, params: dict) -> dict:
+    """``params`` over ``func``'s keyword defaults, so a fused call's conditions
+    read the defaults from the public function instead of repeating them."""
+    defaults = {
+        name: p.default
+        for name, p in inspect.signature(func).parameters.items()
+        if p.default is not p.empty
+    }
+    return {**defaults, **params}
+
+
+def _channel_pairs(n_ch: int, once_per_pair: bool) -> list[tuple[int, int]]:
+    """Channel-index pairs: unordered (combinations) or both orders (permutations)."""
+    iter_fn = itertools.combinations if once_per_pair else itertools.permutations
+    return list(iter_fn(range(n_ch), 2))
 
 
 def _warn_2d_only_in_3d(config: dict) -> None:
@@ -721,7 +827,7 @@ def _collect_correlation_features(
 ) -> list[_CorrelationFeature]:
     """Collect enabled correlation feature functions.
 
-    The third element selects one execution per unordered pair (combinations)
+    The fourth element selects one execution per unordered pair (combinations)
     or both channel orders (permutations). Costes is order-sensitive even when
     configured to run once per pair. Configs without a mode use the new default.
     """
@@ -759,5 +865,69 @@ def _collect_correlation_features(
     for cfg_key, func_key, params_key, once_per_pair in specs:
         if config[cfg_key]:
             params = config[params_key] if params_key else {}
-            feats.append((corr_funcs[func_key], params, once_per_pair))
+            feats.append((func_key, corr_funcs[func_key], params, once_per_pair))
     return feats
+
+
+def _fused_correlation(
+    config: dict, corr_feats: list[_CorrelationFeature]
+) -> _Fused | None:
+    """Pearson, Manders fold, RWC and Costes in one numba call per mask type, when it
+    gives the same results as their separate calls, else ``None``.
+
+    The numba call groups each mask once and runs one kernel pass per unordered
+    channel pair for Pearson, Manders and RWC (Pearson's other channel order comes
+    from the same sums), then Costes on the same grouped pixels. Manders and RWC
+    share that pass only with the same threshold, at the default
+    ``precision="input"``; Costes only once per unordered pair, at its default
+    Faster search, object scope and float64 precision. A family that cannot share
+    the call runs on its own.
+    """
+    funcs = {name: func for name, func, _, _ in corr_feats}
+    if not _numba_measures(funcs, "correlation"):
+        return None
+    from cp_measure.core.numba.measurecolocalization import _featurize_pairs
+
+    given = {name: params for name, _, params, _ in corr_feats}
+    families, kwargs = set(), {}
+    if "pearson" in funcs:
+        families.add("pearson")
+    for name, allowed in (("manders_fold", {"thr"}), ("rwc", {"thr", "rank_scope"})):
+        if name not in funcs or set(given[name]) - allowed - {"precision"}:
+            continue
+        params = _with_defaults(funcs[name], given[name])
+        if params["precision"] != "input":
+            continue
+        # Same type too: under NumPy 2 a NumPy scalar ``thr`` rounds differently
+        # from an equal Python number (see _float32_fraction).
+        shared = kwargs.setdefault("thr", params["thr"])
+        if type(shared) is not type(params["thr"]) or shared != params["thr"]:
+            continue
+        families.add(name)
+        if name == "rwc":
+            kwargs["rank_scope"] = params["rank_scope"]
+    once = {name: flag for name, _, _, flag in corr_feats}
+    costes_keys = {
+        "fast_costes",
+        "thr",
+        "scale_max",
+        "scipy_ties",
+        "precision",
+        "scope",
+    }
+    if "costes" in funcs and once["costes"] and not set(given["costes"]) - costes_keys:
+        params = _with_defaults(funcs["costes"], given["costes"])
+        if (params["fast_costes"], params["precision"], params["scope"]) == (
+            "Faster",
+            "float64",
+            "object",
+        ):
+            families.add("costes")
+            kwargs["costes"] = dict(given["costes"])
+    # Costes alone shares nothing worth a coarser task per image.
+    if not families or families == {"costes"}:
+        return None
+    kwargs.update(
+        {name: name in families for name in ("pearson", "manders_fold", "rwc")}
+    )
+    return _featurize_pairs, kwargs, {name: funcs[name] for name in families}

@@ -62,6 +62,10 @@ Both raw functions require contiguous labels. The featurizer and default bulk wr
 
 `featurize` calls each enabled measurement once per mask type over the supplied FOVs and channels or channel pairs. Numba can schedule these items together and reuse per-mask preparation; NumPy measures them serially through the shared batch wrappers. Shape-only calls with no image channels skip channel measurements. Output remains a C-contiguous float64 matrix, with rows ordered by image, mask type and original label.
 
+With the Numba backend and float32 or float64 images, `featurize` measures Pearson, Manders fold, RWC and Costes of one mask type in one private call when their parameters allow it (Manders and RWC with the same threshold at `precision="input"`; Costes once per unordered pair at its default Faster search, object scope and float64 precision). Each image's mask is grouped by object once and each channel gathered, ranked and summed once; each unordered channel pair then runs one kernel pass, and Costes runs on the same grouped pixels. Pearson's reversed channel order comes from the same sums. The output is bit-identical to calling the families separately. The fused call runs one task per image; when a batch has fewer images than worker threads, each image's channel pairs are split over several tasks, which gather their channels again. A fused task holds its image's grouped channels, sums and ranks, so its memory grows with the channel count.
+
+With the Numba backend, 2D images and more than one mask type, `featurize` measures granularity of all mask types in one private call. The subsampled image, its background and the spectrum steps depend only on the image, so they run once per image and channel, and each step is read back for every mask type. The output is bit-identical to measuring each mask type separately. The call keeps the readback tables of every mask type in the batch at once, so its mask memory grows with the number of mask types.
+
 Larger batches expose more parallel work but retain more intermediate results and worker scratch, especially with many channel pairs. Split large workloads into smaller calls to limit peak memory, passing explicit `image_ids` to preserve provenance. The batch layout alone does not establish a speedup over the current `main` implementation; the original PR's whole-stack timings used an older baseline.
 
 ## Featurizer Costes pair mode
@@ -492,6 +496,8 @@ acquisition-grid encodings therefore follow the same division encoding in the
 NumPy and Numba paths; arbitrary off-grid floats are unchanged. This is the
 normalization rule described above, not an epsilon-based threshold adjustment.
 
-No fused `get_correlation_all` dispatch is introduced. Costes supports matching
+There is no public `get_correlation_all` dispatch: each public function measures
+its own family. Only `featurize` fuses them privately (see Featurizer batch
+execution). Costes supports matching
 2D, singleton-Z and true 3D inputs, and the existing explicit batch convention;
 it does not repeat masks or select an intensity plane implicitly.
