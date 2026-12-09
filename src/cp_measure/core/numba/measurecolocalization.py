@@ -390,10 +390,15 @@ def get_correlation_overlap(
 ) -> dict[str, NDArray[numpy.float64]]:
     """Measure per-object overlap and k1/k2 coefficients.
 
-    ``precision="input"`` (default) preserves historical arithmetic.
+    For floating-point inputs, ``precision="input"`` (default) preserves
+    historical arithmetic.
     ``"float64"`` widens float16 and float32 pixels before computing and applying
     thresholds. This can change which pixels pass the threshold; see the
     NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_overlap` API.
+    Integer and boolean inputs use their original values for thresholds and
+    comparisons; selected pixels always widen to float64 before products and
+    sums, regardless of ``precision``, to prevent integer overflow. Floating-point
+    behavior is unchanged.
     """
 
     def build(res):

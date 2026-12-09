@@ -1230,11 +1230,15 @@ def get_correlation_overlap(
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` (default) preserves historical dtype-dependent
-    arithmetic. ``"float64"`` widens float16 and float32 pixels before
-    calculating percentage-of-maximum thresholds, comparing pixels, and
-    computing products and sums. Comparisons remain ``>=``, but rounding can
-    change which pixels meet a threshold. Integer and wider floats are unchanged.
+    For floating-point inputs, ``precision="input"`` (default) preserves
+    historical dtype-dependent arithmetic. ``"float64"`` widens float16 and
+    float32 pixels before calculating percentage-of-maximum thresholds,
+    comparing pixels, and computing products and sums. Comparisons remain
+    ``>=``, but rounding can change which pixels meet a threshold. Wider
+    floating-point inputs are unchanged.
+    Integer and boolean inputs use their original values for thresholds and
+    comparisons; selected pixels always widen to float64 before products and
+    sums, regardless of ``precision``, to prevent integer overflow.
     """
     validate_precision(precision)
     overlap_list: list[float] = []
