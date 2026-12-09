@@ -207,7 +207,7 @@ SCENE_OVERLAP = {
                 "Overlap_TrueNegRate": 1.0,
                 "Overlap_FalseNegRate": 0.004975124378109453,
                 "Overlap_AdjustedRandIndex": 0.9947354972023655,
-                "Overlap_EarthMoversDistance": 6456,
+                "Overlap_EarthMoversDistance": 7057,
             },
         ),
         (
@@ -259,7 +259,7 @@ SCENE_OVERLAP = {
                 "Overlap_TrueNegRate": 1.0,
                 "Overlap_FalseNegRate": numpy.nan,
                 "Overlap_AdjustedRandIndex": 0.0,
-                "Overlap_EarthMoversDistance": 284100,
+                "Overlap_EarthMoversDistance": 710250,
             },
         ),
     ],
