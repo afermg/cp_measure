@@ -303,7 +303,8 @@ def group_pairs(masks, pix1, pix2):
     """:func:`flatten_pairs_grouped` with its block bounds, in one GIL-free call.
 
     Returns ``(g1, g2, offsets)`` for labels ``1..masks.max()``; a missing label
-    gets an empty block. Float32 pixels are widened to float64 exactly.
+    gets an empty block. Float32 and integer pixels are widened to float64 as they
+    are gathered (exactly for float32 and integers up to 2**53 in magnitude).
     """
     offsets = group_offsets(masks)
     g1, g2 = flatten_pairs_grouped(masks, pix1, pix2, offsets)

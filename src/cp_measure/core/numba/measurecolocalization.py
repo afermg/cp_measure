@@ -4,8 +4,14 @@ One grouped flatten and a fused per-object kernel handle float32/float64 images.
 Percentage-threshold metrics opt into float16/32 promotion with precision="float64".
 The default precision="input" preserves float32 threshold rounding but uses
 float64 kernel reductions, which can differ from NumPy's float32 reductions.
-Integer/wider-float inputs use reference
-reductions, retaining their existing semantics. Nonfinite overlap/K kernel results
+Integer inputs of at most 16 bits are read as they are and each pixel is widened
+exactly to float64 as the kernel groups it, with no float64 copy of the image.
+Their float64 thresholds match the reference's. Their unweighted sums (Pearson
+means, Manders, overlap/K) are exact, so equal the reference's, for objects of up
+to 2**21 pixels; RWC's rank-weighted sums and larger objects agree to float64
+rounding, as float64 images do. Wider integers,
+float16 in input mode and wider floats use reference reductions, retaining their
+existing semantics. Nonfinite overlap/K kernel results
 use per-object reference evaluation to preserve its undefined-result conventions.
 A zero channel yields NaN for overlap and its K coefficient, not a division error.
 
@@ -85,6 +91,16 @@ _DEFAULT_BUFSIZE = 8192
 # Pixel dtypes the fused kernel reproduces: float64, and float32 (widened exactly; its
 # percentage thresholds keep NumPy's float32 rounding, see coloc_per_object).
 _KERNEL_DTYPES = (numpy.dtype(numpy.float64), numpy.dtype(numpy.float32))
+# Integer pixel dtypes the kernel reads directly, widening each value exactly to
+# float64 as it groups the pixels (numba compiles a version per dtype). Their sums
+# and products (|v| <= 2**16, squares <= 2**32) stay exact in float64 up to 2**21
+# pixels per object, so they equal the reference's exact integer / float64 sums;
+# beyond that, and for RWC's fractional weights, the serial kernel and NumPy's
+# pairwise sums round differently.
+# Wider integers can exceed float64's exact range and stay on the reference.
+_KERNEL_INTEGER_DTYPES = tuple(
+    numpy.dtype(t) for t in (numpy.uint8, numpy.int8, numpy.uint16, numpy.int16)
+)
 
 
 def _kernel_labels(masks):
@@ -96,8 +112,15 @@ def _kernel_labels(masks):
 
 
 def _kernel_pixels(pixels):
-    """Contiguous native float32/float64 pixels, without copying them if they are."""
-    dtype = pixels.dtype if pixels.dtype in _KERNEL_DTYPES else numpy.float64
+    """Contiguous native pixels the kernel reads, without copying them if they are.
+
+    Float32/float64 and the integer dtypes in ``_KERNEL_INTEGER_DTYPES`` keep their
+    dtype: the kernel widens each value exactly to float64 as it groups the pixels,
+    so no float64 copy of the image is made. Other dtypes are converted to float64.
+    """
+    dtype = pixels.dtype.newbyteorder("=")
+    if dtype not in _KERNEL_DTYPES and dtype not in _KERNEL_INTEGER_DTYPES:
+        dtype = numpy.dtype(numpy.float64)
     return numpy.ascontiguousarray(pixels, dtype=dtype)
 
 
@@ -162,6 +185,22 @@ def _kernel_dtype(dtype, precision):
     return dtype
 
 
+def _integer_kernel_dtypes(threshold, precision, thresholded):
+    """The integer pixel dtypes whose reference threshold the kernel reproduces.
+
+    The reference thresholds an integer channel at ``(thr / 100) * max``. That is
+    float64, as the kernel computes it, unless a float16/float32 NumPy ``thr`` in
+    input mode makes NumPy round it to float32; those dtypes stay on the reference.
+    """
+    if not thresholded or precision == "float64":
+        return frozenset(_KERNEL_INTEGER_DTYPES)
+    return frozenset(
+        dtype
+        for dtype in _KERNEL_INTEGER_DTYPES
+        if ((threshold / 100) * numpy.ones(1, dtype)).dtype == numpy.float64
+    )
+
+
 def _float32_fraction(threshold):
     """The reference's float32 threshold fraction, or ``None``.
 
@@ -200,6 +239,14 @@ def _featurize(
     # float32 rounding. Only the opt-in mode widens before dividing.
     frac = (float(threshold) if precision == "float64" else threshold) / 100.0
     frac32 = _float32_fraction(threshold)
+    integer_dtypes = _integer_kernel_dtypes(
+        threshold, precision, ref is not reference.get_correlation_pearson
+    )
+
+    def kernel_ready(dtype):
+        """Whether ``compute`` hands pixels of (native) ``dtype`` to the kernel."""
+        return dtype in _KERNEL_DTYPES or dtype in integer_dtypes
+
     chunk = numpy_sum_chunk()  # on the calling thread: np.setbufsize is per thread
     # Views, no batch copy. each_volume checks that each image's labels and pixels
     # match in shape and rank before unchecked JIT indexing (no mask broadcasting).
@@ -216,7 +263,7 @@ def _featurize(
                 promote_float_pixels(p1, precision),
                 promote_float_pixels(p2, precision),
             )
-        if p1.dtype not in _KERNEL_DTYPES or p2.dtype not in _KERNEL_DTYPES:
+        if not (kernel_ready(p1.dtype) and kernel_ready(p2.dtype)):
             return m, p1, p2, None
         compute_pearson = ref is reference.get_correlation_pearson
         res = _run(m, p1, p2, frac, compute_rwc, compute_pearson, frac32, ranks, chunk)
@@ -270,7 +317,7 @@ def _featurize(
         channels = {}
         for (m, p1, p2), pair in zip(items, keys):
             for p, key in zip((p1, p2), pair):
-                if _kernel_dtype(p.dtype, precision) in _KERNEL_DTYPES:
+                if kernel_ready(_kernel_dtype(p.dtype, precision)):
                     channels.setdefault(key, (m, p))
         unique = list(channels)
         rank = _object_set_ranks if object_set else _channel_ranks
