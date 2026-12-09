@@ -1,5 +1,8 @@
 """The Overlap EMD helpers must reproduce centrosome, which CellProfiler uses."""
 
+import subprocess
+import sys
+
 import centrosome.cpmorphology
 import centrosome.fastemd
 import centrosome.filter
@@ -95,3 +98,34 @@ def test_emd_hat_matches_fastemd(seed, penalty):
     assert _emd_hat(src, dest, cost, penalty) == centrosome.fastemd.emd_hat_int32(
         src, dest, cost, extra_mass_penalty=penalty
     )
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith(("linux", "darwin")), reason="counts native threads"
+)
+def test_emd_starts_no_solver_threads():
+    """In a fresh process, the EMD's linear program runs without HiGHS starting a
+    thread pool of its own (one sized to the machine, by default)."""
+    script = """
+import os, subprocess, sys
+import numpy
+from cp_measure.multimask.measureobjectoverlap import measureobjectoverlap
+
+def threads():
+    if sys.platform.startswith("linux"):
+        return len(os.listdir("/proc/self/task"))
+    ps = subprocess.run(["ps", "-M", str(os.getpid())], capture_output=True, text=True)
+    return len(ps.stdout.strip().splitlines()) - 1
+
+masks = numpy.zeros((40, 40), int)
+masks[5:15, 5:15] = 1
+masks[20:30, 20:35] = 2
+before = threads()
+measureobjectoverlap(masks, numpy.roll(masks, 2, axis=1), wants_emd=True)
+print(before, threads())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    before, after = map(int, result.stdout.split())
+    assert after == before

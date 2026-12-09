@@ -59,6 +59,7 @@ import heapq
 import itertools
 import math
 import struct
+import warnings
 from functools import cache, reduce
 from typing import Union
 
@@ -68,6 +69,16 @@ import scipy.optimize
 import scipy.sparse
 
 from cp_measure.utils import labels_to_binmasks, masks_to_ijv
+
+# HiGHS, the solver behind scipy's linprog, otherwise starts a thread pool sized
+# to the machine, whatever the process's CPU affinity. scipy passes the `threads`
+# option on to HiGHS but warns that it doesn't know it; silence only that.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Unrecognized options detected: \{'threads': 1\}",
+    category=scipy.optimize.OptimizeWarning,
+    module=__name__,
+)
 
 C_IMAGE_OVERLAP = "Overlap"
 FTR_F_FACTOR = "Ffactor"
@@ -642,6 +653,7 @@ def _emd_hat(src_weights, dest_weights, cost, extra_mass_penalty):
         A_eq=numpy.vstack([moved, kept]),
         b_eq=[min(src_total, dest_total), 0],
         method="highs",
+        options={"threads": 1},
     )
     if not result.success:
         raise RuntimeError(f"Earth mover's distance did not converge: {result.message}")
