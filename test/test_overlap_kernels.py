@@ -103,12 +103,16 @@ def test_emd_hat_matches_fastemd(seed, penalty):
 @pytest.mark.skipif(
     not sys.platform.startswith(("linux", "darwin")), reason="counts native threads"
 )
-def test_emd_starts_no_solver_threads():
-    """In a fresh process, the EMD's linear program runs without HiGHS starting a
-    thread pool of its own (one sized to the machine, by default)."""
-    script = """
-import os, subprocess, sys
+@pytest.mark.parametrize(
+    "earlier_highs_options", [None, {}, {"threads": 2}], ids=["fresh", "default", "2"]
+)
+def test_emd_starts_no_solver_threads(earlier_highs_options):
+    """In a fresh process, the EMD's linear program starts no threads of its own,
+    also when another HiGHS call already started HiGHS's shared thread pool."""
+    script = f"""
+import os, subprocess, sys, warnings
 import numpy
+from scipy.optimize import linprog
 from cp_measure.multimask.measureobjectoverlap import measureobjectoverlap
 
 def threads():
@@ -117,15 +121,20 @@ def threads():
     ps = subprocess.run(["ps", "-M", str(os.getpid())], capture_output=True, text=True)
     return len(ps.stdout.strip().splitlines()) - 1
 
+options = {earlier_highs_options!r}
+if options is not None:
+    warnings.simplefilter("ignore")
+    linprog([1.0, 2.0], A_eq=[[1.0, 1.0]], b_eq=[1.0], method="highs", options=options)
 masks = numpy.zeros((40, 40), int)
 masks[5:15, 5:15] = 1
 masks[20:30, 20:35] = 2
 before = threads()
-measureobjectoverlap(masks, numpy.roll(masks, 2, axis=1), wants_emd=True)
-print(before, threads())
+emd = measureobjectoverlap(masks, numpy.roll(masks, 2, axis=1), wants_emd=True)
+print(before, threads(), emd["Overlap_EarthMoversDistance"])
 """
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=True
     )
-    before, after = map(int, result.stdout.split())
+    before, after, emd = map(int, result.stdout.split())
     assert after == before
+    assert emd == 445

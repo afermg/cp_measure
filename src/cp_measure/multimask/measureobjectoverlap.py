@@ -71,11 +71,12 @@ import scipy.sparse
 from cp_measure.utils import labels_to_binmasks, masks_to_ijv
 
 # HiGHS, the solver behind scipy's linprog, otherwise starts a thread pool sized
-# to the machine, whatever the process's CPU affinity. scipy passes the `threads`
-# option on to HiGHS but warns that it doesn't know it; silence only that.
+# to the machine, whatever the process's CPU affinity. scipy passes HiGHS's
+# `threads` and `parallel` options on but warns that it doesn't know them;
+# silence only that warning, for _emd_hat's calls.
 warnings.filterwarnings(
     "ignore",
-    message=r"Unrecognized options detected: \{'threads': 1\}",
+    message=r"Unrecognized options detected: \{'threads': ",
     category=scipy.optimize.OptimizeWarning,
     module=__name__,
 )
@@ -644,8 +645,8 @@ def _emd_hat(src_weights, dest_weights, cost, extra_mass_penalty):
     kept[to_transfer] = 1
     kept[from_transfer] = -1
     src_total, dest_total = int(src_weights.sum()), int(dest_weights.sum())
-    result = scipy.optimize.linprog(
-        numpy.concatenate(
+    problem = dict(
+        c=numpy.concatenate(
             [cost[src, dest], numpy.full(n_src, cap), numpy.zeros(n_dest)]
         ),
         A_ub=capacity,
@@ -653,8 +654,16 @@ def _emd_hat(src_weights, dest_weights, cost, extra_mass_penalty):
         A_eq=numpy.vstack([moved, kept]),
         b_eq=[min(src_total, dest_total), 0],
         method="highs",
-        options={"threads": 1},
     )
+    # One solver thread. HiGHS's thread pool is shared by the whole process: if
+    # another call already started it with a different size, HiGHS does not run
+    # and reports the model status "Not Set". Then solve serially on the
+    # existing pool, which starts no threads either.
+    result = scipy.optimize.linprog(**problem, options={"threads": 1})
+    if result.status == 4 and "HiGHS Status 0:" in result.message:
+        result = scipy.optimize.linprog(
+            **problem, options={"threads": 0, "parallel": "off"}
+        )
     if not result.success:
         raise RuntimeError(f"Earth mover's distance did not converge: {result.message}")
     return round(result.fun) + abs(src_total - dest_total) * extra_mass_penalty
