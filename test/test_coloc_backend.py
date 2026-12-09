@@ -138,7 +138,12 @@ def test_matches_numpy_3d(name):
 @pytest.mark.parametrize("name", FUNCS)
 @pytest.mark.parametrize(
     "dtype,precision",
-    [(np.float64, "input"), (np.float32, "input"), (np.float32, "float64")],
+    [
+        (np.float64, "input"),
+        (np.float32, "input"),
+        (np.float32, "float64"),
+        (np.uint16, "input"),
+    ],
 )
 def test_channel_pairs_sharing_masks_match_per_pair_calls(name, dtype, precision):
     """The featurizer passes every ordered channel pair of every image as views into
@@ -149,7 +154,11 @@ def test_channel_pairs_sharing_masks_match_per_pair_calls(name, dtype, precision
         m, a, b = _data_2d(regime)
         masks.append(m)
         image.append(np.stack([a, b, 0.5 * a + 0.25 * b]))
-    image = np.stack(image).astype(dtype)  # (B, C, Y, X)
+    image = np.stack(image)  # (B, C, Y, X)
+    if np.issubdtype(dtype, np.integer):
+        # Scale before truncating: [0, 1) floats would all become 0.
+        image = image * 1000
+    image = image.astype(dtype)
     pairs = [(i, j) for i in range(3) for j in range(3) if i != j]
     items = [(b, i, j) for b in range(2) for i, j in pairs]
     if name == "pearson" and precision == "float64":
