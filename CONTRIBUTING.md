@@ -74,6 +74,27 @@ CI will check for all these before it can be merged into the main branch.
    - Explain what changes you've made and why
    - Reference any related issues
    - Include any relevant test results or benchmarks
+5. Give the PR a title that reads as a release-note line, and one of these labels.
+   GitHub's generated release notes list each PR under the section of its label:
+   - `breaking`: changes a default, removes or renames public API, or changes
+     results that users have already computed
+   - `enhancement`: a new feature or option
+   - `bug`: a bug fix
+   - `performance`: a speedup or memory saving with unchanged results
+   - `documentation`: documentation only
+   - `ignore-for-release`: CI, tests, release preparation and other internal changes
+6. If users need to act on the change, for example recompute features or pass an
+   option to keep the old behavior, add a section to `docs/releases/unreleased.md`.
+
+### Making a release
+
+1. Run `gh release create vX.Y.Z --draft --generate-notes`. Without `--draft` the
+   release is published at once, and publishing uploads it to PyPI.
+2. In the draft, add the sections from `docs/releases/unreleased.md` and check that
+   every PR merged since the last release is listed. A PR whose commit reached
+   `main` without its PR link (for example a stacked PR merged into another PR's
+   branch) is missing from the generated notes.
+3. Publish the draft, then empty `docs/releases/unreleased.md`.
 
 ## Testing Guidelines
 

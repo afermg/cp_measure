@@ -1,5 +1,23 @@
 # Unreleased
 
+## Corrected `neighbors` counts and centroids (#186)
+
+Expanded neighbor counts now use the expanded boundaries, while closest-object IDs
+and distances use the original centroids. Empty masks return empty results, and a
+missing closest distance or an undefined angle is NaN instead of 0. Sparse labels
+produce one result per label present in the reference mask, so results are no
+longer indexed by `label - 1`; closest-object IDs refer to the original
+neighbor-mask labels.
+
+## Faster Numba colocalization with CellProfiler's settings (#196)
+
+The Numba backend now runs Costes with `scope="image"`, `precision="input"` and the
+default Faster search, and RWC with `rank_scope="object_set"`, compiled and in
+parallel across a batch, with the same values as the NumPy backend. It used to call
+the serial reference for these settings. A NumPy error policy that traps underflow
+keeps the serial reference. With the default settings, Costes and RWC are also
+faster, with unchanged results.
+
 ## Corrected integer overlap coefficients
 
 Overlap, K1 and K2 now widen selected integer and boolean pixels to float64 before
