@@ -294,3 +294,14 @@ def test_overlap_emd_label_dtypes(dtype):
         masks.astype(dtype), moved.astype(dtype), wants_emd=True
     )
     assert result == pytest.approx(expected)
+
+
+def test_overlap_both_masks_empty():
+    """Two empty masks give every feature (NaN where undefined), not None."""
+    empty = numpy.zeros((40, 40), int)
+    result = measureobjectoverlap(empty, empty, wants_emd=True)
+    assert result.keys() == SCENE_OVERLAP.keys() | {"Overlap_EarthMoversDistance"}
+    assert result["Overlap_TrueNegRate"] == 1.0
+    assert result["Overlap_FalsePosRate"] == 0.0
+    assert numpy.isnan(result["Overlap_Recall"])
+    assert result["Overlap_EarthMoversDistance"] == 0
