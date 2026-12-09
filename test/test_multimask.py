@@ -176,7 +176,7 @@ def get_overlap_scene(shift: int = 0, size: int = 120):
     return masks
 
 
-# Recorded with the centrosome implementation (cp_measure 0.3, centrosome 1.3.4)
+# Recorded with the centrosome implementation (cp_measure 0.4.2, centrosome 1.3.4)
 SCENE_OVERLAP = {
     "Overlap_Ffactor": 0.9117314221048661,
     "Overlap_Precision": 0.9821210889882162,
