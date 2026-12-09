@@ -118,6 +118,28 @@ def _maximum_position_of_labels(
     return positions[0], positions[1]
 
 
+_LEGACY_RADIAL_SORT_DTYPE = (
+    numpy.longdouble
+    if numpy.finfo(numpy.longdouble).nmant > numpy.finfo(numpy.float64).nmant
+    else numpy.dtype([("distance", numpy.float64)])
+)
+
+
+def _legacy_radial_centers(image, labels, nobjects):
+    """Select the last maximum per label in the legacy global scalar sort.
+
+    Extended precision and single-field records both keep the sort off the
+    float64 SIMD path, which permutes ties differently. Include background
+    and all labels, as in SciPy 1.9's list-index maximum-position calculation.
+    """
+    if nobjects == 0:
+        return _maximum_position_of_labels(image, labels, nobjects)
+    order = image.ravel().astype(_LEGACY_RADIAL_SORT_DTYPE).argsort(kind="quicksort")
+    last_rank = numpy.zeros(nobjects + 1, dtype=numpy.intp)
+    numpy.maximum.at(last_rank, labels.ravel()[order], numpy.arange(order.size))
+    return numpy.unravel_index(order[last_rank[1:]], labels.shape)
+
+
 @batch_dispatch
 def get_radial_distribution(
     labels: NDArray[numpy.integer],
@@ -125,18 +147,21 @@ def get_radial_distribution(
     scaled: bool = True,
     bin_count: int = 4,
     maximum_radius: int = 100,
+    *,
+    center_tie_break: str = "first",
+    accumulation_dtype: str = "float64",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
 
     For measured inputs, labels and intensities must have matching shapes and
     spatial rank. Singleton-Z volumes use the 2D calculation; volumes with more
-    than one slice return an empty result. Intensities are accumulated in float64.
+    than one slice return an empty result. By default, intensities are accumulated
+    in float64.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    When several pixels are tied for the greatest distance from an object's edge,
-    the first in C order is used as its center. This deterministic tie-break keeps
-    each object's measurements independent of other labels in the image.
+    By default, ties for the greatest distance from an object's edge are resolved
+    independently for each object by choosing the first pixel in C order.
 
     scaled : bool
         Scale the bins?
@@ -164,7 +189,26 @@ def get_radial_distribution(
         creates the number of bins that you specify and creates equally spaced bin
         boundaries up to the maximum radius. Parts of the object that are beyond this
         radius will be counted in an overflow bin. The radius is measured in pixels.
+
+    center_tie_break : {"first", "global_quicksort"}
+        ``"first"`` selects the first maximum in C order. ``"global_quicksort"``
+        selects the last maximum per label in the legacy whole-field scalar
+        quicksort order. Cropping or changing other objects can move tied centers.
+
+    accumulation_dtype : {"float64", "input"}
+        ``"float64"`` always accumulates in double precision. ``"input"`` uses
+        float32 for float32 images and float64 otherwise, avoiding overflow on
+        integer images.
+
+    Use ``center_tie_break="global_quicksort"`` and ``accumulation_dtype="input"``
+    together with the original masks and normalized float32 images to match
+    CellProfiler 4.2.8 radial bins centered on the measured objects. Neither
+    option changes radial Zernikes.
     """
+    if center_tie_break not in ("first", "global_quicksort"):
+        raise ValueError("center_tie_break must be 'first' or 'global_quicksort'")
+    if accumulation_dtype not in ("float64", "input"):
+        raise ValueError("accumulation_dtype must be 'float64' or 'input'")
     measured = as_2d_pair(labels, pixels)
     if measured is None:
         return {}
@@ -174,7 +218,14 @@ def get_radial_distribution(
         labels = labels.astype(numpy.int64)
     # The histograms below sum in the pixel dtype, so integer images would wrap
     # around (uint8: 300 x 200 sums to 96) and float32 would lose precision.
-    pixels = numpy.asarray(pixels, dtype=numpy.float64)
+    if (
+        accumulation_dtype == "input"
+        and pixels.dtype.kind == "f"
+        and pixels.dtype.itemsize == 4
+    ):
+        pixels = numpy.asarray(pixels, dtype=numpy.float32)
+    else:
+        pixels = numpy.asarray(pixels, dtype=numpy.float64)
 
     nobjects = int(labels.max())
     d_to_edge = centrosome.cpmorphology.distance_to_edge(labels)
@@ -185,9 +236,12 @@ def get_radial_distribution(
     # * The center tends to be an interesting point, like the
     #   center of the nucleus or the center of one or the other
     #   of two touching cells.
-    # Tied maxima use the first position in C order so an object's center is
-    # independent of values under other labels (SciPy gh-25279 / Issue #22).
-    i, j = _maximum_position_of_labels(d_to_edge, labels, nobjects)
+    select_centers = (
+        _legacy_radial_centers
+        if center_tie_break == "global_quicksort"
+        else _maximum_position_of_labels
+    )
+    i, j = select_centers(d_to_edge, labels, nobjects)
 
     center_labels = numpy.zeros(labels.shape, int)
 
