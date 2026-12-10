@@ -579,7 +579,9 @@ def test_costes_image_kernel_returns_pixels_only_for_replays():
     chunk = numpy_sum_chunk()
     for defer, replayed in ((True, True), (False, False)):
         a, b = (tie[:, i : i + 1] / 255 for i in (0, 1))
-        got = costes_faster_image(masks, a, b, 255.0, defer, chunk)
+        got = costes_faster_image(
+            masks, a, b, np.empty(0, np.int64), 255.0, defer, chunk
+        )
         g1, g2, offsets = group_pairs(masks, a, b)
         expected = costes_faster(g1, g2, offsets, 255.0, defer, chunk)
         for value, want in zip(got[:3], expected[:3]):

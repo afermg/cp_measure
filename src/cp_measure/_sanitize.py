@@ -15,35 +15,48 @@ from skimage.segmentation import relabel_sequential
 _MASK_PARAMS = ("masks", "labels", "mask")
 
 
-def sanitize_masks(masks: NDArray) -> tuple[NDArray, NDArray[numpy.int64]]:
+def sanitize_masks(masks: NDArray) -> tuple[NDArray, NDArray[numpy.integer]]:
     """Relabel positive labels to contiguous ``1..N``.
 
     Returns ``(clean, ids)`` where ``clean`` has labels ``1..N`` (the input is
-    returned unchanged when already contiguous) and ``ids[i]`` is the original
-    label of rank ``i + 1``. Never mutates the input. Raises ``ValueError`` for
-    non-integer (non-boolean) or negative labels.
+    returned unchanged when already contiguous and neither bool nor uint64) and
+    ``ids[i]`` is the original
+    label of rank ``i + 1`` (int64, or uint64 for labels beyond int64). ``clean``
+    is never bool or uint64, which NumPy's bincount refuses. Never mutates the
+    input. Raises ``ValueError`` for non-integer (non-boolean) or negative labels.
     """
     if masks.dtype != bool and not numpy.issubdtype(masks.dtype, numpy.integer):
         raise ValueError(f"labels must be an integer array, got dtype {masks.dtype!r}")
     if masks.min(initial=0) < 0:
         raise ValueError("labels must be non-negative")
     mx = int(masks.max(initial=0))
+    needs_signed = masks.dtype == bool or masks.dtype.type is numpy.uint64
     if mx == 0:
-        return masks, numpy.empty(0, dtype=numpy.int64)
+        clean = masks.astype(numpy.intp) if needs_signed else masks
+        return clean, numpy.empty(0, dtype=numpy.int64)
     # bincount is faster than unique but needs a bounded range; fall back for huge labels.
     if mx <= masks.size:
-        ids = numpy.flatnonzero(numpy.bincount(masks.ravel(), minlength=mx + 1))
+        # bincount refuses uint64; labels <= size fit intp
+        flat = masks.ravel().astype(numpy.intp, copy=False)
+        ids = numpy.flatnonzero(numpy.bincount(flat, minlength=mx + 1))
     else:
         ids = numpy.unique(masks)
-    ids = ids[ids > 0].astype(numpy.int64)
+    id_dtype = numpy.uint64 if mx >= 2**63 else numpy.int64
+    ids = ids[ids > 0].astype(id_dtype, copy=False)
     if ids.size == mx:
-        # already 1..N: no copy (cast only a bool mask up to an integer dtype)
-        return (masks if masks.dtype != bool else masks.astype(numpy.intp)), ids
-    # skimage's Cython relabeler can require a writable source buffer even
-    # though it only reads it. Copy only sparse readonly labels; dense inputs
-    # keep the zero-copy fast path above, including readonly views and batches.
-    source = masks if masks.flags.writeable else masks.copy()
-    clean, _forward, _inverse = relabel_sequential(source)
+        clean = masks  # already 1..N: no copy
+    else:
+        # skimage's Cython relabeler can require a writable source buffer even
+        # though it only reads it. Copy only sparse readonly labels; dense inputs
+        # keep the zero-copy fast path above, including readonly views and batches.
+        if not masks.dtype.isnative:
+            source = masks.astype(masks.dtype.newbyteorder("="))
+        else:
+            source = masks if masks.flags.writeable else masks.copy()
+        clean, _forward, _inverse = relabel_sequential(source)
+    if needs_signed:
+        # downstream bincounts refuse both; labels are now <= N, which fits intp
+        clean = clean.astype(numpy.intp)
     return clean, ids
 
 

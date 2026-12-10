@@ -68,3 +68,35 @@ def test_enclosing_circles_match_centrosome(seed):
         numpy.testing.assert_array_equal(numpy.isnan(got_c), numpy.isnan(want_c))
         numpy.testing.assert_allclose(got_c, want_c, rtol=0, atol=1e-12)
         numpy.testing.assert_allclose(got_r, want_r, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("legacy_boundary", [False, True])
+def test_object_moments_do_not_depend_on_other_objects(legacy_boundary):
+    """Each object's sums are taken over its own pixels in a fixed order, so removing
+    another object, or changing its size, leaves them bit for bit unchanged."""
+    pytest.importorskip("numba")
+    from cp_measure.core.numba._zernike import zernike_moments_per_object
+
+    rng = numpy.random.default_rng(7)
+    labels = numpy.zeros((80, 160), numpy.intp)
+    labels[10:13, 5 : 5 + 37] = 1  # a strip ahead of the others in label order
+    yy, xx = numpy.mgrid[:80, :160]
+    labels[(yy - 40) ** 2 / 300 + (xx - 60) ** 2 / 500 < 1] = 2
+    labels[(yy - 50) ** 2 / 200 + (xx - 125) ** 2 / 150 < 1] = 3
+    pixels = [rng.random(labels.shape)]
+    indexes = centrosome.zernike.get_zernike_indexes(10)
+    coeffs = zernike_coeffs(indexes)
+    full = zernike_moments_per_object(
+        labels, pixels, coeffs, legacy_boundary=legacy_boundary
+    )
+    shorter = labels.copy()
+    shorter[10:13, 30:42] = 0  # strip of another length
+    fewer = labels.copy()
+    fewer[labels == 3] = 0
+    for other in (shorter, fewer):
+        part = zernike_moments_per_object(
+            other, pixels, coeffs, legacy_boundary=legacy_boundary
+        )
+        for k in (1, 2) if other is shorter else (0, 1):
+            numpy.testing.assert_array_equal(part[0][:, k], full[0][:, k])
+            numpy.testing.assert_array_equal(part[1][:, k], full[1][:, k])

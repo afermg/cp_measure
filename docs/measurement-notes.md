@@ -4,17 +4,20 @@ For essential input and performance guidance, see the [README](../README.md#impo
 
 ## Matching CellProfiler
 
-Some cp_measure defaults intentionally differ from CellProfiler 4.2.8. Each difference has an option that restores CellProfiler's behavior. The featurizer's top-level `legacy=True` covers **only** the intensity percentiles; set the others yourself.
+Some cp_measure defaults intentionally differ from CellProfiler 4.2.8. Each difference in the table below has an option that restores CellProfiler's behavior. The featurizer's top-level `legacy=True` covers **only** the intensity percentiles; set the others yourself.
+
+One CellProfiler option is not available at all: `measureobjectoverlap` picks its Earth mover's distance points only by skeleton ("Skeleton" in CellProfiler). CellProfiler's default point selection, "K Means", is not implemented.
 
 Inputs must be float images scaled to `[0, 1]` (e.g. uint16 ÷ 65535), as in CellProfiler. Beyond that:
 
-| Measurement                                                 | cp_measure default                                                                | To match CellProfiler                                               | Why the default differs                                                                                                                                               |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Intensity percentiles](#legacy-percentile-convention)      | `legacy=False`: standard linear quantiles, `(n - 1) * q`                          | `legacy=True`: CellProfiler's `n * q`                               | Standard quantiles match NumPy. CellProfiler's 3D MAD also has a bug: it uses the ⅓ quantile instead of the median. `legacy=True` reproduces that bug.                |
-| [Granularity](#granularity-of-objects-without-signal)       | `zero_signal_policy="nan"`: NaN for objects without signal                        | `zero_signal_policy="epsilon_floor"`                                | CellProfiler floors the object's mean at machine epsilon, giving 0, or values around 1e15 when a bright neighbor's signal leaks in. NaN marks the value as undefined. |
-| [Costes](#explicit-cellprofiler-costes-compatibility)       | `scope="object"`, `precision="float64"`: thresholds fitted per object, in float64 | `scope="image"`, `precision="input"`, `scale_max` matching the data | With per-object thresholds, an object's values stay the same when other objects are added. float64 reduces rounding.                                                  |
-| [RWC](#rwc-ranking-scope)                                   | `rank_scope="object"`: each object ranked on its own                              | `rank_scope="object_set"`: ranks shared across all objects          | An object's coefficient stays the same when other objects are added.                                                                                                  |
-| [Zernike, radial Zernikes](#zernike-boundary-compatibility) | `legacy_boundary=False`: includes pixels on the enclosing circle                  | `legacy_boundary=True`: strict `r² > 1` cutoff                      | The strict cutoff drops boundary pixels depending on float rounding, so values change when an unchanged object moves in the image.                                    |
+| Measurement                                                 | cp_measure default                                                                | To match CellProfiler                                                                                                                | Why the default differs                                                                                                                                               |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Intensity percentiles](#legacy-percentile-convention)      | `legacy=False`: standard linear quantiles, `(n - 1) * q`                          | `legacy=True`: CellProfiler's `n * q`                                                                                                | Standard quantiles match NumPy. CellProfiler's 3D MAD also has a bug: it uses the ⅓ quantile instead of the median. `legacy=True` reproduces that bug.                |
+| [Granularity](#granularity-of-objects-without-signal)       | `zero_signal_policy="nan"`: NaN for objects without signal                        | `zero_signal_policy="epsilon_floor"`                                                                                                 | CellProfiler floors the object's mean at machine epsilon, giving 0, or values around 1e15 when a bright neighbor's signal leaks in. NaN marks the value as undefined. |
+| [Costes](#explicit-cellprofiler-costes-compatibility)       | `scope="object"`, `precision="float64"`: thresholds fitted per object, in float64 | `scope="image"`, `precision="input"`, `scale_max` matching the data                                                                  | With per-object thresholds, an object's values stay the same when other objects are added. float64 reduces rounding.                                                  |
+| [RWC](#rwc-ranking-scope)                                   | `rank_scope="object"`: each object ranked on its own                              | `rank_scope="object_set"`: ranks shared across all objects                                                                           | An object's coefficient stays the same when other objects are added.                                                                                                  |
+| [Radial distribution](#radial-distribution-centers)         | `center_tie_break="first"`, `accumulation_dtype="float64"`                        | `center_tie_break="global_quicksort"`, `accumulation_dtype="input"` with the original full-field masks and normalized float32 images | The first tied pixel in row-major order doesn't depend on other objects. Float64 reduces rounding during accumulation.                                                |
+| [Zernike, radial Zernikes](#zernike-boundary-compatibility) | `legacy_boundary=False`: includes pixels on the enclosing circle                  | `legacy_boundary=True`: strict `r² > 1` cutoff                                                                                       | The strict cutoff drops boundary pixels depending on float rounding, so values change when an unchanged object moves in the image.                                    |
 
 Also use your pipeline's own module settings, e.g. texture `scale`. Through the featurizer:
 
@@ -28,6 +31,10 @@ config = make_featurizer_config(
     granularity_params={"zero_signal_policy": "epsilon_floor"},
     correlation_costes_params={"scope": "image", "precision": "input", "scale_max": 65535},
     correlation_rwc_params={"rank_scope": "object_set"},
+    radial_distribution_params={
+        "center_tie_break": "global_quicksort",
+        "accumulation_dtype": "input",
+    },
     zernike_params={"legacy_boundary": True},
     radial_zernikes_params={"legacy_boundary": True},
     texture_params={"scale": 15},  # your pipeline's setting
@@ -62,17 +69,27 @@ Both raw functions require contiguous labels. The featurizer and default bulk wr
 
 `featurize` calls each enabled measurement once per mask type over the supplied FOVs and channels or channel pairs. Numba can schedule these items together and reuse per-mask preparation; NumPy measures them serially through the shared batch wrappers. Shape-only calls with no image channels skip channel measurements. Output remains a C-contiguous float64 matrix, with rows ordered by image, mask type and original label.
 
+With the Numba backend and float32 or float64 images, `featurize` measures Pearson, Manders fold, RWC and Costes of one mask type in one private call when their parameters allow it (Manders and RWC with the same threshold at `precision="input"`; Costes once per unordered pair at its default Faster search, object scope and float64 precision). Each image's mask is grouped by object once and each channel gathered, ranked and summed once; each unordered channel pair then runs one kernel pass, and Costes runs on the same grouped pixels. Pearson's reversed channel order comes from the same sums. The output is bit-identical to calling the families separately. The fused call runs one task per image; when a batch has fewer images than worker threads, each image's channel pairs are split over several tasks, which gather their channels again. A fused task holds its image's grouped channels, sums and ranks, so its memory grows with the channel count.
+
+With the Numba backend, 2D images and more than one mask type, `featurize` measures granularity of all mask types in one private call. The subsampled image, its background and the spectrum steps depend only on the image, so they run once per image and channel, and each step is read back for every mask type. The output is bit-identical to measuring each mask type separately. The call keeps the readback tables of every mask type in the batch at once, so its mask memory grows with the number of mask types.
+
 Larger batches expose more parallel work but retain more intermediate results and worker scratch, especially with many channel pairs. Split large workloads into smaller calls to limit peak memory, passing explicit `image_ids` to preserve provenance. The batch layout alone does not establish a speedup over the current `main` implementation; the original PR's whole-stack timings used an older baseline.
+
+## Featurizer Costes pair mode
+
+Since 0.4.2, `featurize` fits Costes once per unordered channel pair, oriented by channel order (image axis 1), and keeps both coefficients from that fit. The 0.4.1 featurizer also fitted the reverse order, which added extra coefficients. Pass `costes_pair_mode="ordered"` to `make_featurizer_config` to keep them. Other correlation measurements are unchanged.
 
 ## Numba intensity batches
 
 The direct Numba `get_intensity` function accepts matching 2D or 3D images and returns one feature dictionary. Matching `(B, Z, Y, X)` arrays or lists/tuples of equally shaped 2D/3D images return a list of dictionaries. A 3D array is one image, never an implicit batch. Empty or ragged batches and mismatched input ranks/shapes are rejected; masks are not broadcast or repeated.
 
-`legacy` and `edge_measurements` apply to every image. Legacy MAD depends on the original spatial rank: a 2D list item uses the 2D convention, while a `(B, 1, Y, X)` batch contains singleton-Z volumes and retains the 3D convention. Batch items run on a thread pool, each with the existing kernels and per-item views. The NumPy direct function accepts the same batch forms and measures each item in turn; featurizer input conventions are unchanged.
+`legacy` and `edge_measurements` apply to every image. Legacy MAD depends on the original spatial rank: a 2D list item uses the 2D convention, while a `(B, 1, Y, X)` batch contains singleton-Z volumes and retains the 3D convention. Batch items run on a thread pool with per-item views. For 2D items, each distinct mask's row-run layout is built once (on the same pool) and shared by every image measured with it. The NumPy direct function accepts the same batch forms and measures each item in turn; featurizer input conventions are unchanged.
 
 Both intensity backends require matching label and image shapes. The NumPy function previously broadcast a 2D mask across a 3D image; callers who want that measurement can now pass `np.broadcast_to(mask_2d, pixels_3d.shape)` explicitly. Each repeated label is measured as one object across the volume.
 
 For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. NumPy previously selected the first one, so `Location_MaxIntensity_X/Y/Z` can change on tied inputs; the intensity value itself does not change.
+
+The Numba backend measures 2D images by reading the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.
 
 ## Numba granularity batches
 
@@ -131,6 +148,14 @@ For integer images, Costes divides by `scale_max`; normalized floats require the
 By default, both public Costes functions recognize **exact** reciprocal-multiply encodings of integer acquisition-grid levels, as produced by `img_as_float`, and map them to the existing division encoding before fitting thresholds and computing coefficients. This is performed per object, without modifying caller inputs. Other float values are left unchanged: there is no blanket quantization or epsilon-based snapping of nearby values. Explicit lower-bit-depth scales, such as `4095` for 12-bit images in `uint16`, use the same rule. The explicit compatibility path below does not apply this canonicalization.
 
 This normalization correction resolves conversion-path differences for these grid encodings; it does not promise continuity for genuinely different pixel values, identical results across floating-point precisions, or equivalence between different Costes search modes. It does not itself change threshold comparisons or NaN rules. The separate boundary-policy rollback is described below.
+
+## Costes search mode performance
+
+See the `get_correlation_costes` docstring for guidance on choosing a search
+mode and [#139](https://github.com/afermg/cp_measure/issues/139) for examples of
+how the results can differ. Runtime depends on the workload in both backends.
+In one example with the NumPy backend, `Accurate` took 3× as long as `Faster`
+for Costes alone but added only about 2% to total featurization time.
 
 ## Costes boundary results and downstream quality control
 
@@ -230,9 +255,16 @@ The compatibility arithmetic has these rules:
   normalized float32/float64 arrays retain their values and dtype; no grid
   canonicalization, epsilon snapping or output rounding is applied. Other float
   precisions are rejected rather than silently treated as a reference format.
-- Use the same serial reference implementation from NumPy and Numba, including
-  for batches and volumes. `scipy_ties` has no effect in this mode: the
-  compatibility search always uses the historical Pearson calculation.
+- Return the same values and warnings from NumPy and Numba, including for
+  batches and volumes. `scipy_ties` has no effect in this mode, because the
+  compatibility search always makes the historical Pearson decisions.
+- Numba runs the image-scope Faster search compiled, one image per thread, and
+  measures an image with the serial reference when it cannot decide a step like
+  SciPy (r within rounding error of zero, or a nearly constant background) or the
+  regression is degenerate. Object scope, the Fast and Accurate searches, and
+  calls whose NumPy error policy does not ignore underflow use the serial
+  reference. Other error policies, e.g. `np.seterr(all="ignore")`, keep the
+  compiled search and apply to its final division as in the reference.
 - Keep the current feature keys and float64 output arrays. Reference boundary
   outcomes can include zeros for undefined regressions or an empty joint
   threshold mask, and NaNs for individual zero denominators. Do not interpret
@@ -276,27 +308,52 @@ Size/shape also uses 2D measurements for singleton-Z inputs, as described above.
 
 ## Radial-distribution centers
 
-Center ties use the first pixel in C order, so symmetric objects may differ from older releases. See [#22 discussion](https://github.com/afermg/cp_measure/issues/22). Intensities are accumulated in float64 by both backends, avoiding integer overflow.
+A radial center is a pixel farthest from the object's edge. If several pixels
+tie, cp_measure picks the first in row-major order. This is an arbitrary but
+predictable rule: it does not depend on other objects in the field, though
+rotating or mirroring the object can change which pixel wins. CellProfiler
+4.2.8 picks the last tied pixel in a legacy whole-image sort, so a crop or a
+change to another object can move the center and change the radial features.
+Keep the default for new analyses; use the legacy tie-break to reproduce
+existing CellProfiler results. See [#22](https://github.com/afermg/cp_measure/issues/22)
+and the `get_radial_distribution` docstrings for input and binning requirements.
 
-Labels and intensities must have matching shapes and spatial rank. Singleton-Z and multi-slice eligibility is specified above. Bin counts must be non-negative integers. For nonempty 2D inputs with zero or NaN unscaled radii, the Numba wrapper delegates to the NumPy reference: its non-finite-to-integer bin conversion can produce results or raise depending on the installed NumPy/platform. These exceptional inputs never reach the unchecked kernel; regular radii remain accelerated.
+To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
+`center_tie_break="global_quicksort"` and `accumulation_dtype="input"` to
+`get_radial_distribution`, or set both in `radial_distribution_params` in
+`make_featurizer_config`. The first option changes only tied-center selection;
+the second preserves float32 accumulation for float32 images. Use the original
+full-field masks and the same normalized float32 intensities as CellProfiler.
+Either option uses the slower NumPy path on the Numba backend. Neither affects
+radial Zernikes.
 
 ## Radial Zernike inputs and phases
 
-Radial Zernikes measure one intensity channel at a time. For a 2D label image `(Y, X)`, pass a matching 2D intensity image. Both backends reject mismatched shapes, including `(C, Y, X)` or `(1, Y, X)` intensities paired with a 2D mask, rather than selecting the first plane. This also applies to 2D entries in list/tuple batches. Stacked singleton-Z batches use matching `(B, 1, Y, X)` arrays. The same eligibility rule applies to individual volume masks: use the 2D measurements for `Z=1`, and return an empty result for `Z>1`.
-
-Phases follow CellProfiler's `arctan2(real, imag)` convention, not the usual reversed argument order. Compare meaningful phases modulo `2π`: `+π` and `-π` represent the same angle. Near-zero moments have numerically unstable phases, which can differ across backends, platforms, or even repeated NumPy calls. NumPy-computed azimuthal powers reduce these differences in the Numba backend but do not guarantee identical phases.
+See the `get_radial_zernikes` docstrings for input shapes and phase conventions.
+The Numba backend evaluates the Zernike basis for blocks of pixels, with the azimuthal
+powers by recurrence, and sums each object's pixels in vectorized runs, so its shape
+and radial sums equal the NumPy backend's to rounding but not bit for bit (they also
+differ in the last bits from releases before this change, and can differ in the last
+bits between CPU types). A moment whose real part is zero by symmetry, as for a
+mirror-symmetric object of constant intensity, can then report a phase of `pi` where
+the other gives `-pi`, so compare phases modulo `2*pi`. With the Numba
+backend, `featurize` measures shape `zernike` as one more weight row of ones in the
+`radial_zernikes` pass when both use the same degree and boundary mode; the result
+equals separate calls exactly.
 
 Backend parity tests compare finite moments' phases only when their magnitude exceeds `1e-9` times the largest finite magnitude **of the same object**, with wrapped angular tolerance `1e-6` radians. This object-local threshold prevents a bright or nonfinite object from hiding phase errors in another object. Magnitudes and phase NaN patterns are checked regardless of the threshold. These are comparison rules only: returned phases are not rounded, zeroed, or masked.
 
 ## Percentage-of-maximum colocalization thresholds
 
-Manders, overlap/K and RWC accept keyword-only `precision="input"` (default) or `precision="float64"`, including NumPy's single-mask `_ind` APIs and Numba batches. Unknown modes raise `ValueError`, even without objects.
+See the `get_correlation_manders_fold`, `get_correlation_overlap`, and
+`get_correlation_rwc` docstrings for the `precision` contract. The default
+`"input"` path preserves behavior immediately before #129 (main `8513bf3`,
+including #124), not necessarily that of release 0.3.0 or CellProfiler.
 
-`"input"` retains the dtype/arithmetic paths immediately before #129 (main `8513bf3`, including #124). This is **not** a promise of exact released-0.3.0 or universal CellProfiler parity. It does not force every intermediate to the input dtype. Threshold maxima remain array-valued as in #124; stored float32 values retain float32 threshold rounding.
-
-`"float64"` opts into widening float16/float32 pixels **before** threshold calculation, comparison, products and sums. Explicit threshold-scalar conversion avoids NumPy 1.x/2.x promotion ambiguities in this mode. Stored values are widened exactly, not renormalized from acquisition integers; inputs are not mutated. Float64 inputs need no promotion, and wider floats are not narrowed. Integer pixels are not promoted; their product/reduction dtype conventions remain unchanged.
-
-Opting in may change boundary membership substantially: the documented float32 fixture's Manders coefficient changes from approximately 1/3 to 1. Comparisons remain `>=`; there is no epsilon, clipping or final rounding. RWC remains object-local. Pearson, Costes and unrelated families are unaffected. True undefined/zero-denominator conventions remain; artifacts caused solely by float32 product overflow/underflow can disappear in float64 mode.
+In the documented float32 fixture, `precision="float64"` changes the Manders
+coefficient from approximately 1/3 to 1. It removes NumPy 1.x/2.x promotion
+ambiguities at the threshold and can avoid float32 product overflow or underflow
+without changing the genuinely undefined or zero-denominator conventions.
 
 ## Granularity intermediate precision
 
@@ -326,6 +383,15 @@ config = make_featurizer_config(
 ## Floating-point differences
 
 Some features differ by approximately `1e-16` when using one versus multiple masks. See the [#18 explanation](https://github.com/afermg/cp_measure/issues/18#issuecomment-4593709963) for the upstream centrosome discrepancy.
+
+### Non-native byte order
+
+Convert at the operation that requires native byte order, not globally in the
+featurizer. Shared label sanitization converts non-native sparse masks before
+calling the relabeler; dense masks still pass through without copying. Native
+byte order required by compiled measurement kernels remains the responsibility
+of the backend boundary (for example, Numba Feret), so supported raw and bulk
+calls use the same conversion. No conversion modifies caller-owned arrays.
 
 ## Numba colocalization
 
@@ -375,9 +441,9 @@ checked against the historical boundary behavior. The original CellProfiler
 fixture remains unchanged; the float64 expectation is a separate oracle, not a
 rewritten reference. No separate JIT threshold policy is introduced.
 
-Both backends accept `rank_scope="object_set"`. The Numba wrapper delegates this
-opt-in scope to the NumPy reference per image, including in explicit batches;
-it does not rank across batch items. The default `rank_scope="object"` retains
+Both backends accept `rank_scope="object_set"`, with equal results. Numba ranks
+each channel's foreground once per mask and shares the ranks between the channel
+pairs of a batch; it does not rank across batch items. The default `rank_scope="object"` retains
 its accelerated object-local calculation. Bulk and featurizer calls forward
 the explicit scope without changing the default.
 
@@ -429,9 +495,13 @@ SciPy as a dependency nor disables unrelated exceptional-case reference fallback
 
 The fused searches share #167's exact positive-slope entry calculation: a
 pixel joins the sorted background at the first representable threshold that
-satisfies the original strict comparisons. Bisection uses bounded grid buckets
-for objects with at least 32768 pixels when the acquisition scale is small
-enough relative to the object's size, otherwise its one-pass moment scan.
+satisfies the original strict comparisons. For positive slopes, Bisection
+answers its steps from a grid over each object's own entry steps (binned so it
+has at most one row per pixel) for objects with at least 64 pixels and an
+acquisition scale up to 2**20; other objects use its one-pass moment scan. The
+float32-rounded thresholds of the image-wide CellProfiler recipe need
+full-scale tables, so there the grid needs at least 32768 pixels and an
+acquisition scale small enough relative to the object's size.
 Sorting ordinary objects slowed Faster mode relative to the fused scan in
 matched tests, so that #167 dispatch is deliberately not carried over.
 Long linear searches retain
@@ -448,6 +518,8 @@ acquisition-grid encodings therefore follow the same division encoding in the
 NumPy and Numba paths; arbitrary off-grid floats are unchanged. This is the
 normalization rule described above, not an epsilon-based threshold adjustment.
 
-No fused `get_correlation_all` dispatch is introduced. Costes supports matching
+There is no public `get_correlation_all` dispatch: each public function measures
+its own family. Only `featurize` fuses them privately (see Featurizer batch
+execution). Costes supports matching
 2D, singleton-Z and true 3D inputs, and the existing explicit batch convention;
 it does not repeat masks or select an intensity plane implicitly.

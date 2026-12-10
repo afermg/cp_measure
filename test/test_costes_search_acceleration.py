@@ -30,18 +30,19 @@ def test_sorted_and_grid_preserve_fused_boundary_policy(kind, seed, defer):
     slope, intercept = kernel._regression_ab(first, second, 0, size, numpy_sum_chunk())
     assert slope > 0
     table = kernel._sweep_prep(first, second, slope, intercept)
-    totals = table[0]
-    grid = kernel._grid_background(
-        first, second, 0, size, slope, intercept, 255, totals
-    )
-    for step in np.arange(grid[4] - 3, grid[5] + 4):
+    grid = kernel._grid_background(first, second, 0, size, slope, intercept, 255)
+    # The entry steps and just past them, plus steps outside the padded range,
+    # which the exact kernel answers.
+    pad = kernel._GRID_PAD
+    steps = np.r_[grid[2] - 3 : grid[3] + 4, -pad - 2 : -pad + 1, 255 + pad : 258 + pad]
+    for step in steps:
         threshold = step / 255
         other = slope * threshold + intercept
         expected_count, expected = kernel._count_pearson_combt(
             first, second, 0, size, threshold, other, kernel._SIGN_CUTOFF, defer
         )
         count, actual = kernel._grid_count_pearson(
-            first, second, 0, size, slope, intercept, 255, step, grid, totals, defer
+            first, second, 0, size, slope, intercept, 255, step, grid, defer
         )
         assert count == expected_count
         if count <= 2:
@@ -136,6 +137,7 @@ def test_bisection_paths_preserve_scan_state(monkeypatch, scale, size, seed, def
     for path in ("scan", "grid"):
         with monkeypatch.context() as patch:
             patch.setattr(kernel, "_use_grid", lambda *args: path == "grid")
+            patch.setattr(kernel, "_use_local_grid", lambda *args: False)
             if path == "scan":
                 patch.setattr(
                     kernel,
@@ -255,8 +257,10 @@ def _borderline_obj(kind, seed):
 
 
 @requires_numba
-def test_grid_entry_is_first_background_step():
-    """``_grid_entry`` returns the first integer step where the scan's test holds."""
+@pytest.mark.parametrize("rounded", [False, True])
+def test_grid_entry_is_first_background_step(rounded):
+    """The grid entries return the first integer step where the scan's test holds,
+    including with the CellProfiler-compatible float32 threshold rounding."""
     from cp_measure.core.numba import _costes as K
 
     rng = np.random.default_rng(0)
@@ -269,8 +273,16 @@ def test_grid_entry_is_first_background_step():
         a = 10 ** rng.uniform(-6, 6)
         # b ≈ y cancels in (y - b) / a and forces the exact bisection path.
         b = y * (1 + rng.normal(0, 1e-12)) if rng.random() < 0.5 else rng.normal()
-        k = K._grid_entry(x, y, a, b, scale, k_lo, k_hi)
-        bg = lambda m: K._grid_background_at(x, y, m, a, b, scale)  # noqa: E731
+        if rounded:
+            t1, t2 = K._grid_thresholds(a, b, scale, k_lo, k_hi, True, True)
+            k = K._rounded_grid_entry(x, y, a, b, scale, k_lo, t1, t2)
+        else:
+            k = K._grid_entry(x, y, a, b, scale, k_lo, k_hi)
+
+        def bg(m):
+            first, second = K._thresholds_at(m, a, b, scale, rounded, rounded)
+            return x < first or y < second
+
         assert k_lo <= k <= k_hi + 1
         if k <= k_hi:
             assert bg(k)
@@ -278,6 +290,8 @@ def test_grid_entry_is_first_background_step():
             assert not bg(k - 1)
     # Pixels beyond the padded range land in the "never" row, not past it.
     assert K._grid_entry(1000.0, 1000.0, 1.0, 0.0, 3, k_lo, k_hi) == k_hi + 1
+    t1, t2 = K._grid_thresholds(1.0, 0.0, 3, k_lo, k_hi, True, True)
+    assert K._rounded_grid_entry(1000.0, 1000.0, 1.0, 0.0, 3, k_lo, t1, t2) == k_hi + 1
 
 
 @requires_numba

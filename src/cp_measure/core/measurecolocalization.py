@@ -134,20 +134,6 @@ thr : int or float, optional
     This value is used by the Overlap, Manders, and Rank Weighted Colocalization
     measurements.
 
-fast_costes : {M_FASTER, M_FAST, M_ACCURATE}, optional
-    Method for Costes thresholding (default M_FASTER).
-    This setting determines the method used to calculate the threshold for use within the
-    Costes calculations. The *{M_FAST}* and *{M_ACCURATE}* modes will test candidate thresholds
-    in descending order until the optimal threshold is reached. Selecting *{M_FAST}* will attempt
-    to skip candidates when results are far from the optimal value being sought. Selecting *{M_ACCURATE}*
-    will test every possible threshold value. When working with 16-bit images these methods can be extremely
-    time-consuming. Selecting *{M_FASTER}* will use a modified bisection algorithm to find the threshold
-    using a shrinking window of candidates. This is substantially faster but may produce slightly lower
-    thresholds in exceptional circumstances.
-    In the vast majority of instances the results of all strategies should be identical. We recommend using
-    *{M_FAST}* mode when working with 8-bit images and *{M_FASTER}* mode when using 16-bit images.
-    Alternatively, you may want to disable these specific measurements entirely
-    (available when "*Run All Metrics?*" is set to "*No*").
 """
 
 
@@ -212,6 +198,13 @@ def _overlap_pair(
         return 0.0, 0.0, 0.0
     fi_t = fi[combined]
     si_t = si[combined]
+    # Integer products wrap in the input dtype (e.g. uint16 * uint16) before
+    # numpy.sum widens them, so form products and sums in float64. Thresholds
+    # above are still applied to the original values.
+    if fi_t.dtype.kind in "biu":
+        fi_t = fi_t.astype(numpy.float64)
+    if si_t.dtype.kind in "biu":
+        si_t = si_t.astype(numpy.float64)
     # Keep NumPy float64 scalars so that a zero denominator (a channel that is
     # zero throughout the combined region) yields NaN instead of raising
     # ZeroDivisionError, matching the other percentage-threshold metrics.
@@ -500,6 +493,11 @@ def get_correlation_manders_fold_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure Manders fold coefficients for one mask.
+
+    See :func:`get_correlation_manders_fold` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     M1, M2 = _manders_pair(fi, si, thr, precision=precision)
@@ -514,6 +512,11 @@ def get_correlation_rwc_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure rank-weighted colocalization coefficients for one mask.
+
+    See :func:`get_correlation_rwc` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     RWC1, RWC2 = _rwc_pair(fi, si, thr, precision=precision)
@@ -554,6 +557,11 @@ def get_correlation_overlap_ind(
     *,
     precision: Precision = "input",
 ) -> dict[str, float]:
+    """Measure overlap and k1/k2 coefficients for one mask.
+
+    See :func:`get_correlation_overlap` for the effect of ``precision``
+    on threshold comparisons.
+    """
     fi = pixels_1[mask]
     si = pixels_2[mask]
     overlap, K1, K2 = _overlap_pair(fi, si, thr, precision=precision)
@@ -864,8 +872,11 @@ def get_correlation_manders_fold(
     """Per-object Manders fold coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     m1_list: list[float] = []
@@ -958,8 +969,11 @@ def get_correlation_rwc(
     Existing empty/absent and zero-signal return conventions are retained.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    ``precision="input"`` (default) preserves historical dtype-dependent
+    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    calculating percentage-of-maximum thresholds, comparing pixels, and
+    computing products and sums. Comparisons remain ``>=``, but rounding can
+    change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
     if rank_scope == "object_set":
@@ -999,6 +1013,13 @@ def get_correlation_costes(
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Costes coefficients with an explicit acquisition grid.
 
+    For ``fast_costes``, use ``"Faster"`` (default, bisection) for general-purpose
+    featurization. Choose ``"Accurate"`` for the original Costes descending
+    threshold search, or ``"Fast"`` for a descending search that skips some
+    candidate thresholds. The modes can produce different coefficients or
+    differ in whether they return NaN. Set this option through the featurizer
+    with ``correlation_costes_params={"fast_costes": "Accurate"}``, for example.
+
     Float pixels must already be in [0, 1] and require ``scale_max`` (e.g.
     65535 for normalized 16-bit data). Integer pixels are divided by this
     scale internally. If both images have the same unsigned integer dtype,
@@ -1022,14 +1043,15 @@ def get_correlation_costes(
 
     ``scope="object"`` fits thresholds independently for each object (default).
     ``scope="image"`` fits once over the whole image, including background.
-    Coefficients remain per-object in either scope. Image scope uses the shared
-    serial reference path on both backends, independent of ``scipy_ties``.
+    Coefficients remain per-object in either scope. Image scope is independent
+    of ``scipy_ties``.
 
     ``precision="input"`` independently selects input-precision regression and
     historical NumPy 1.x / SciPy 1.9 arithmetic. It does not change fitting scope.
     Integer images normalize to float32; float32/64 inputs retain their dtype
-    and values without grid canonicalization. Both backends use this reference
-    path, regardless of ``scipy_ties``. It is not the accelerated object path.
+    and values without grid canonicalization. Both backends return the same
+    values, regardless of ``scipy_ties``; the numba backend compiles only the
+    image-scope Faster search.
     To reproduce the tested CellProfiler 4.2.8 workflow, combine ``scope="image"``
     and ``precision="input"`` with matching normalized float32 inputs and scale.
     Image masks/cropping and bitwise reproducibility across platforms are not
@@ -1106,9 +1128,8 @@ def _image_costes(first, second, masks, scale, mode):
     }
 
 
-def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
-    from cp_measure.core._costes_compat import image_costes
-
+def _input_precision_pixels(pixels_1, pixels_2, masks, scale_max, mode):
+    """Validated ``(first, second, masks, scale)`` for input-precision Costes."""
     first, second = numpy.asarray(pixels_1), numpy.asarray(pixels_2)
     scale = _costes_scale(first, second, scale_max)
     masks = numpy.asarray(masks)
@@ -1133,6 +1154,26 @@ def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
                 "Costes expects normalized pixels in [0, 1]; check scale_max"
             )
         prepared.append(image)
+    return prepared[0], prepared[1], masks, scale
+
+
+def _reemit_warnings(recorded) -> None:
+    """Emit each distinct recorded warning once (CellProfiler's search can repeat
+    SciPy's warnings at every step)."""
+    seen = set()
+    for warning in recorded:
+        identity = warning.category, str(warning.message)
+        if identity not in seen:
+            warnings.warn(str(warning.message), warning.category, stacklevel=4)
+            seen.add(identity)
+
+
+def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
+    from cp_measure.core._costes_compat import image_costes
+
+    *prepared, masks, scale = _input_precision_pixels(
+        pixels_1, pixels_2, masks, scale_max, mode
+    )
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always", RuntimeWarning)
         if scope == "image":
@@ -1170,12 +1211,7 @@ def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
                 if reason is not None:
                     undefined[reason] = undefined.get(reason, 0) + 1
             _warn_undefined_costes(undefined)
-    seen = set()
-    for warning in recorded:
-        identity = warning.category, str(warning.message)
-        if identity not in seen:
-            warnings.warn(str(warning.message), warning.category, stacklevel=3)
-            seen.add(identity)
+    _reemit_warnings(recorded)
     return {
         f"{F_COSTES_FORMAT}_1": first_values,
         f"{F_COSTES_FORMAT}_2": second_values,
@@ -1194,8 +1230,15 @@ def get_correlation_overlap(
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` preserves the pre-policy dtype path; ``"float64"``
-    widens float16/32 before arithmetic (see measurement notes).
+    For floating-point inputs, ``precision="input"`` (default) preserves
+    historical dtype-dependent arithmetic. ``"float64"`` widens float16 and
+    float32 pixels before calculating percentage-of-maximum thresholds,
+    comparing pixels, and computing products and sums. Comparisons remain
+    ``>=``, but rounding can change which pixels meet a threshold. Wider
+    floating-point inputs are unchanged.
+    Integer and boolean inputs use their original values for thresholds and
+    comparisons; selected pixels always widen to float64 before products and
+    sums, regardless of ``precision``, to prevent integer overflow.
     """
     validate_precision(precision)
     overlap_list: list[float] = []
