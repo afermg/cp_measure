@@ -147,7 +147,7 @@ def measureobjectoverlap(
     wants_emd: bool = False,
     max_points: int = 250,
     decimation_method: str = DM_SKEL,
-    max_distance: int = 100,
+    max_distance: int = 250,
     penalize_missing: bool = False,
 ) -> dict[str, float]:
     r"""
