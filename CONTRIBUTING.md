@@ -84,17 +84,19 @@ CI will check for all these before it can be merged into the main branch.
    - `documentation`: documentation only
    - `ignore-for-release`: CI, tests, release preparation and other internal changes
 6. If users need to act on the change, for example recompute features or pass an
-   option to keep the old behavior, add a section to `docs/releases/unreleased.md`.
+   option to keep the old behavior, explain the required action in the PR
+   description so it can be included in the release notes.
 
 ### Making a release
 
 1. Run `gh release create vX.Y.Z --draft --generate-notes`. Without `--draft` the
    release is published at once, and publishing uploads it to PyPI.
-2. In the draft, add the sections from `docs/releases/unreleased.md` and check that
-   every PR merged since the last release is listed. A PR whose commit reached
+2. Review the merged PR descriptions and add any migration or recomputation
+   warnings to the draft. Check that every PR merged since the last release is
+   listed. A PR whose commit reached
    `main` without its PR link (for example a stacked PR merged into another PR's
    branch) is missing from the generated notes.
-3. Publish the draft, then empty `docs/releases/unreleased.md`.
+3. Publish the reviewed draft.
 
 ## Testing Guidelines
 
