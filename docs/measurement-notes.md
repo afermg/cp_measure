@@ -4,7 +4,9 @@ For essential input and performance guidance, see the [README](../README.md#impo
 
 ## Matching CellProfiler
 
-Some cp_measure defaults intentionally differ from CellProfiler 4.2.8. Each difference has an option that restores CellProfiler's behavior. The featurizer's top-level `legacy=True` covers **only** the intensity percentiles; set the others yourself.
+Some cp_measure defaults intentionally differ from CellProfiler 4.2.8. Each difference in the table below has an option that restores CellProfiler's behavior. The featurizer's top-level `legacy=True` covers **only** the intensity percentiles; set the others yourself.
+
+One CellProfiler option is not available at all: `measureobjectoverlap` picks its Earth mover's distance points only by skeleton ("Skeleton" in CellProfiler). CellProfiler's default point selection, "K Means", is not implemented.
 
 Inputs must be float images scaled to `[0, 1]` (e.g. uint16 ÷ 65535), as in CellProfiler. Beyond that:
 

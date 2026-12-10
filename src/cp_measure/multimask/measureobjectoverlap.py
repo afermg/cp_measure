@@ -55,19 +55,31 @@ References
 .. _(link): https://doi.org/10.1207/s15327906mbr2302_6
 """
 
-from functools import reduce
+import heapq
+import itertools
+import math
+import struct
+import warnings
+from functools import cache, reduce
 from typing import Union
 
-import centrosome.cpmorphology
-import centrosome.fastemd
-import centrosome.filter
-import centrosome.index
-import centrosome.propagate
 import numpy
 import scipy.ndimage
+import scipy.optimize
 import scipy.sparse
 
 from cp_measure.utils import labels_to_binmasks, masks_to_ijv
+
+# HiGHS, the solver behind scipy's linprog, otherwise starts a thread pool sized
+# to the machine, whatever the process's CPU affinity. scipy passes HiGHS's
+# `threads` and `parallel` options on but warns that it doesn't know them;
+# silence only that warning, for _emd_hat's calls.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Unrecognized options detected: \{'threads': ",
+    category=scipy.optimize.OptimizeWarning,
+    module=__name__,
+)
 
 C_IMAGE_OVERLAP = "Overlap"
 FTR_F_FACTOR = "Ffactor"
@@ -98,7 +110,6 @@ O_OBJ = "Segmented objects"
 L_LOAD = "Loaded from a previous run"
 L_CP = "From this CP pipeline"
 
-DM_KMEANS = "K Means"
 DM_SKEL = "Skeleton"
 
 
@@ -134,12 +145,12 @@ def measureobjectoverlap(
     masks2: numpy.ndarray,
     wants_emd: bool = False,
     max_points: int = 250,
-    decimation_method: str = DM_KMEANS,
+    decimation_method: str = DM_SKEL,
     max_distance: int = 100,
     penalize_missing: bool = False,
 ) -> dict[str, float]:
-    """
-    Assumes 2D masks shown as 
+    r"""
+    Assumes 2D masks shown as
     wants_emd:
         Calculate earth mover's distance?
         The earth mover’s distance computes the shortest distance that would
@@ -154,7 +165,7 @@ def measureobjectoverlap(
         distance is then computed for moving the foreground pixels associated
         with each representative in the test object to those in the reference
         object.
-    
+
     max_points:
         *(Used only when computing the earth mover’s distance)*
 
@@ -165,22 +176,10 @@ def measureobjectoverlap(
     decimation_method:
         Point selection method, *(Used only when computing the earth mover’s distance)*
 
-        Options: {DM_KMEANS}, {DM_SKEL}
-        The point selection setting determines how the representative points
-        are chosen.
+        Points are always picked by skeletonizing the objects and taking points
+        equidistant along the skeleton (CellProfiler's "Skeleton"), whatever the
+        value. CellProfiler's "K Means" option is not available.
 
-        -  *{DM_KMEANS}:* Select to pick representative points using a K-Means
-           clustering technique. The foregrounds of both objects are combined and
-           representatives are picked that minimize the distance to the nearest
-           representative. The same representatives are then used for the test
-           and reference objects.
-        -  *{DM_SKEL}:* Select to skeletonize the object and pick points
-           equidistant along the skeleton.
-    
-        *{DM_KMEANS}* is a choice that’s generally applicable to all
-        images. *{DM_SKEL}* is best suited to long, skinny objects such as
-        worms or neurites.
-    
     max_distance: int
         Maximum distance, *(Used only when computing the earth mover’s distance)*
 
@@ -207,12 +206,7 @@ def measureobjectoverlap(
         Set this setting to “Yes” to assess a penalty equal to the maximum
         distance times the absolute difference in number of foreground pixels in
         the two objects. Set this setting to “No” to assess no penalty.
-    """.format(
-        **{
-            "DM_KMEANS": DM_KMEANS,
-            "DM_SKEL": DM_SKEL,
-        }
-    )
+    """
     # category = "Measurement"
     # variable_revision_number = 2
     # module_name = "MeasureObjectOverlap"
@@ -242,53 +236,13 @@ def measureobjectoverlap(
     if len(iGT) == 0 and len(iID) == 0:
         intersect_matrix = numpy.zeros((0, 0), int)
     else:
-        #
-        # Build a matrix with rows of i, j, label and a GT/ID flag
-        #
-        all_ijv = numpy.column_stack(
-            (
-                numpy.hstack((iGT, iID)),
-                numpy.hstack((jGT, jID)),
-                numpy.hstack((lGT, lID)),
-                numpy.hstack((numpy.zeros(len(iGT)), numpy.ones(len(iID)))),
-            )
-        )
-        #
-        # Order it so that runs of the same i, j are consecutive
-        #
-        order = numpy.lexsort((all_ijv[:, -1], all_ijv[:, 0], all_ijv[:, 1]))
-        all_ijv = all_ijv[order, :]
-        # Mark the first at each i, j != previous i, j
-        first = numpy.where(
-            numpy.hstack(
-                (
-                    [True],
-                    ~numpy.all(all_ijv[:-1, :2] == all_ijv[1:, :2], 1),
-                    [True],
-                )
-            )
-        )[0]
-        # Count # at each i, j
-        count = first[1:] - first[:-1]
-        # First indexer - mapping from i,j to index in all_ijv
-        all_ijv_map = centrosome.index.Indexes([count])
-        # Bincount to get the # of ID pixels per i,j
-        id_count = numpy.bincount(all_ijv_map.rev_idx, all_ijv[:, -1]).astype(int)
-        gt_count = count - id_count
-        # Now we can create an indexer that has NxM elements per i,j
-        # where N is the number of GT pixels at that i,j and M is
-        # the number of ID pixels. We can then use the indexer to pull
-        # out the label values for each to populate a sparse array.
-        #
-        cross_map = centrosome.index.Indexes([id_count, gt_count])
-        off_gt = all_ijv_map.fwd_idx[cross_map.rev_idx] + cross_map.idx[0]
-        off_id = (
-            all_ijv_map.fwd_idx[cross_map.rev_idx]
-            + cross_map.idx[1]
-            + id_count[cross_map.rev_idx]
-        )
+        # Each pixel carries one GT and one ID label, so the intersection
+        # areas are the counts of (ID label, GT label) pixel pairs.
+        common = tuple(map(slice, numpy.minimum(objects_GT.shape, objects_ID.shape)))
+        gt, id_ = objects_GT[common], objects_ID[common]
+        both = (gt != 0) & (id_ != 0)
         intersect_matrix = scipy.sparse.coo_matrix(
-            (numpy.ones(len(off_gt)), (all_ijv[off_id, 2], all_ijv[off_gt, 2])),
+            (numpy.ones(numpy.count_nonzero(both)), (id_[both], gt[both])),
             shape=(ID_obj + 1, GT_obj + 1),
         ).toarray()[1:, 1:]
 
@@ -404,7 +358,6 @@ def measureobjectoverlap(
                 objects_ID,
                 objects_GT,
                 max_points,
-                decimation_method,
                 max_distance,
                 penalize_missing,
             )
@@ -494,11 +447,14 @@ def compute_rand_index_ijv(gt_ijv, test_ijv, shape):
         ]
     )
     first_coord_counts = first_coord_idxs[1:] - first_coord_idxs[:-1]
-    indexes = centrosome.index.Indexes([first_coord_counts])
+    # The coordinate that each row of u belongs to
+    coord_of_row = numpy.repeat(
+        numpy.arange(len(first_coord_counts)), first_coord_counts
+    )
     #
     # Count the number of labels at each point for both gt and test
     #
-    count_test = numpy.bincount(indexes.rev_idx, u[:, 3]).astype(numpy.int64)
+    count_test = numpy.bincount(coord_of_row, u[:, 3]).astype(numpy.int64)
     count_gt = first_coord_counts - count_test
     #
     # For each # of labels, pull out the coordinates that have
@@ -508,9 +464,7 @@ def compute_rand_index_ijv(gt_ijv, test_ijv, shape):
     labels = []
     for i in range(1, numpy.max(count_test) + 1):
         for j in range(1, numpy.max(count_gt) + 1):
-            match = (count_test[indexes.rev_idx] == i) & (
-                count_gt[indexes.rev_idx] == j
-            )
+            match = (count_test[coord_of_row] == i) & (count_gt[coord_of_row] == j)
             if not numpy.any(match):
                 continue
             #
@@ -588,7 +542,6 @@ def compute_emd(
     src_objects,
     dest_objects,
     max_points: int,
-    decimation_method: str,
     max_distance: int,
     penalize_missing: bool,
 ):
@@ -612,13 +565,8 @@ def compute_emd(
                 return numpy.sum(get_areas(demons)) * max_distance
             else:
                 return 0
-    if decimation_method == DM_KMEANS:
-        isrc, jsrc = get_kmeans_points(src_objects, dest_objects, max_points)
-        idest, jdest = isrc, jsrc
-    else:
-        isrc, jsrc = get_skeleton_points(src_objects, max_points)
-        idest, jdest = get_skeleton_points(dest_objects, max_points)
-        # TODO simplify
+    isrc, jsrc = get_skeleton_points(src_objects, max_points)
+    idest, jdest = get_skeleton_points(dest_objects, max_points)
     src_union_binmask, dest_union_binmask = [
         get_labels_mask(numpy.array(labels_to_binmasks(x)))
         for x in (src_objects, dest_objects)
@@ -644,13 +592,81 @@ def compute_emd(
     ]
     c = numpy.sqrt(ioff * ioff + joff * joff).astype(numpy.int32)
     c[c > max_distance] = max_distance
-    extra_mass_penalty = max_distance if penalize_missing else 0
-    return centrosome.fastemd.emd_hat_int32(
-        src_weights.astype(numpy.int32),
-        dest_weights.astype(numpy.int32),
-        c,
-        extra_mass_penalty=extra_mass_penalty,
+    extra_mass_penalty = int(max_distance) if penalize_missing else 0
+    return _emd_hat(src_weights, dest_weights, c, extra_mass_penalty)
+
+
+def _emd_hat(src_weights, dest_weights, cost, extra_mass_penalty):
+    """Pele and Werman's EMD-hat, as CellProfiler's FastEMD ``emd_hat_int32``.
+
+    Moves ``min(sum(src), sum(dest))`` mass at the lowest total ``cost`` and
+    charges ``extra_mass_penalty`` for every unit of mass left over. Solved as a
+    linear transportation problem; the optimum is an integer, as the inputs are.
+
+    Like FastEMD, mass that travels at the largest cost goes through a single
+    transfer point (here charged on the way in, free on the way out), so only
+    pairs closer than the cap need their own variable. This leaves the optimum
+    unchanged and keeps the problem small when ``cost`` is capped by
+    ``max_distance``.
+    """
+    n_src, n_dest = cost.shape
+    cap = cost.max()
+    src, dest = numpy.nonzero(cost < cap)
+    n_direct = len(src)
+    # Variables: direct flows, then source -> transfer, then transfer -> destination
+    n_vars = n_direct + n_src + n_dest
+    to_transfer = n_direct + numpy.arange(n_src)
+    from_transfer = n_direct + n_src + numpy.arange(n_dest)
+    direct = numpy.arange(n_direct)
+
+    # Mass leaving each source point (rows 0..n_src) and arriving at each
+    # destination point (rows n_src..n_src + n_dest)
+    capacity = scipy.sparse.coo_matrix(
+        (
+            numpy.ones(2 * n_direct + n_src + n_dest),
+            (
+                numpy.concatenate(
+                    [
+                        src,
+                        numpy.arange(n_src),
+                        n_src + dest,
+                        n_src + numpy.arange(n_dest),
+                    ]
+                ),
+                numpy.concatenate([direct, to_transfer, direct, from_transfer]),
+            ),
+        ),
+        shape=(n_src + n_dest, n_vars),
     )
+    # All the mass that can move does; the transfer point keeps none.
+    moved = numpy.zeros(n_vars)
+    moved[: n_direct + n_src] = 1
+    kept = numpy.zeros(n_vars)
+    kept[to_transfer] = 1
+    kept[from_transfer] = -1
+    src_total, dest_total = int(src_weights.sum()), int(dest_weights.sum())
+    problem = dict(
+        c=numpy.concatenate(
+            [cost[src, dest], numpy.full(n_src, cap), numpy.zeros(n_dest)]
+        ),
+        A_ub=capacity,
+        b_ub=numpy.concatenate([src_weights, dest_weights]),
+        A_eq=numpy.vstack([moved, kept]),
+        b_eq=[min(src_total, dest_total), 0],
+        method="highs",
+    )
+    # One solver thread. HiGHS's thread pool is shared by the whole process: if
+    # another call already started it with a different size, HiGHS does not run
+    # and reports the model status "Not Set". Then solve serially on the
+    # existing pool, which starts no threads either.
+    result = scipy.optimize.linprog(**problem, options={"threads": 1})
+    if result.status == 4 and "HiGHS Status 0:" in result.message:
+        result = scipy.optimize.linprog(
+            **problem, options={"threads": 0, "parallel": False}
+        )
+    if not result.success:
+        raise RuntimeError(f"Earth mover's distance did not converge: {result.message}")
+    return round(result.fun) + abs(src_total - dest_total) * extra_mass_penalty
 
 
 def get_skeleton_points(labels: numpy.ndarray, max_points: int):
@@ -658,13 +674,13 @@ def get_skeleton_points(labels: numpy.ndarray, max_points: int):
     total_skel = numpy.zeros(labels.shape, bool)
     # MODIFIED: Obviated get_labels step, which splits overlapping labels
     # as they are passed as arguments and we assume no support for overlaps
-    colors = centrosome.cpmorphology.color_labels(labels)
+    colors = _color_labels(labels)
     for color in range(1, numpy.max(colors) + 1):
         labels_mask = colors == color
-        skel = centrosome.cpmorphology.skeletonize(
+        skel = _skeletonize(
             labels_mask,
             ordering=scipy.ndimage.distance_transform_edt(labels_mask)
-            * centrosome.filter.poisson_equation(labels_mask),
+            * _poisson_equation(labels_mask),
         )
         total_skel = total_skel | skel
     n_pts = numpy.sum(total_skel)
@@ -677,18 +693,17 @@ def get_skeleton_points(labels: numpy.ndarray, max_points: int):
         # skeleton and propagating from those.
         #
         markers = numpy.zeros(total_skel.shape, numpy.int32)
-        branchpoints = centrosome.cpmorphology.branchpoints(
-            total_skel
-        ) | centrosome.cpmorphology.endpoints(total_skel)
+        neighborhoods = _neighborhood_index(total_skel)
+        branchpoints = total_skel & (
+            _branchpoint_table()[neighborhoods] | _endpoint_table()[neighborhoods]
+        )
         markers[branchpoints] = numpy.arange(numpy.sum(branchpoints)) + 1
         #
         # We compute the propagation distance to that point, then impose
         # a slightly arbitarary order to get an unambiguous ordering
         # which should number the pixels in a skeleton branch monotonically
         #
-        ts_labels, distances = centrosome.propagate.propagate(
-            numpy.zeros(markers.shape), markers, total_skel, 1
-        )
+        ts_labels, distances = _propagate(markers, total_skel)
         order = numpy.lexsort((j, i, distances[i, j], ts_labels[i, j]))
         #
         # Get a linear space of self.max_points elements with bounds at
@@ -697,31 +712,6 @@ def get_skeleton_points(labels: numpy.ndarray, max_points: int):
         order = order[numpy.linspace(0, len(order) - 1, max_points).astype(int)]
         return i[order], j[order]
     return i, j
-
-
-def get_kmeans_points(src_obj, dest_obj, max_points: int):
-    """Get representative points in the objects using K means
-
-    src_obj - get some of the foreground points from the source objects
-    dest_obj - get the rest of the foreground points from the destination
-               objects
-
-    returns a vector of i coordinates of representatives and a vector
-            of j coordinates
-    """
-    from sklearn.cluster import KMeans
-
-    ijv = numpy.vstack((src_obj.ijv, dest_obj.ijv))
-    if len(ijv) <= max_points:
-        return ijv[:, 0], ijv[:, 1]
-    random_state = numpy.random.RandomState()
-    random_state.seed(ijv.astype(int).flatten())
-    kmeans = KMeans(n_clusters=max_points, tol=2, random_state=random_state)
-    kmeans.fit(ijv[:, :2])
-    return (
-        kmeans.cluster_centers_[:, 0].astype(numpy.uint32),
-        kmeans.cluster_centers_[:, 1].astype(numpy.uint32),
-    )
 
 
 def get_weights(i, j, labels_mask):
@@ -791,3 +781,232 @@ def get_labels_mask(label_masks):
     for labels in label_masks:
         labels_mask = labels_mask | (labels > 0)
     return labels_mask
+
+
+# The skeleton helpers below reproduce CellProfiler's centrosome routines
+# exactly, so EMD point selection matches CellProfiler.
+#
+# A pixel's 3x3 neighborhood is coded as the sum of 2**k over its foreground
+# neighbors, k numbering the neighborhood row by row (the pixel itself is 16):
+#   1   2   4
+#   8  16  32
+#  64 128 256
+_NEIGHBORHOOD_WEIGHTS = 2 ** numpy.arange(9).reshape(3, 3)
+_EIGHT_CONNECT = scipy.ndimage.generate_binary_structure(2, 2)
+
+
+def _neighborhood_index(image):
+    """Code of each pixel's 3x3 neighborhood; pixels beyond the image are 0."""
+    return scipy.ndimage.correlate(
+        image.astype(int), _NEIGHBORHOOD_WEIGHTS, mode="constant"
+    )
+
+
+def _pattern(index):
+    """The 3x3 neighborhood coded by ``index``."""
+    return (index & _NEIGHBORHOOD_WEIGHTS) > 0
+
+
+@cache
+def _skeleton_table():
+    """1 to keep a foreground pixel: removing it would split or remove a
+    component, or it has fewer than two foreground neighbors."""
+    table = numpy.zeros(512, numpy.uint8)
+    for index in range(16, 512):
+        pattern = _pattern(index)
+        if pattern[1, 1]:
+            without = pattern.copy()
+            without[1, 1] = False
+            table[index] = (
+                scipy.ndimage.label(pattern, _EIGHT_CONNECT)[1]
+                != scipy.ndimage.label(without, _EIGHT_CONNECT)[1]
+                or pattern.sum() < 3
+            )
+    return table
+
+
+@cache
+def _branchpoint_table():
+    """True where removing the pixel leaves more than two 4-connected pieces."""
+    return numpy.array(
+        [
+            _pattern(index)[1, 1] and scipy.ndimage.label(_pattern(index - 16))[1] > 2
+            for index in range(512)
+        ]
+    )
+
+
+@cache
+def _endpoint_table():
+    """True for a foreground pixel with at most one foreground neighbor."""
+    return numpy.array(
+        [_pattern(index)[1, 1] and _pattern(index).sum() <= 2 for index in range(512)]
+    )
+
+
+def _skeletonize(image, ordering):
+    """Thin ``image`` to a skeleton, as ``centrosome.cpmorphology.skeletonize``.
+
+    Pixels are visited once, lowest ``ordering`` first, ties broken by most
+    foreground pixels in the 3x3 neighborhood first (so corners go last), then
+    by a fixed pseudo-random order; each is removed if that keeps the
+    connectivity. Like centrosome, pixels in the first image row are never
+    removed.
+    """
+    corner_score = 9 - scipy.ndimage.correlate(
+        image.astype(int), numpy.ones((3, 3), int), mode="constant"
+    )
+    tiebreaker = (
+        numpy.random.RandomState(0).permutation(image.size).reshape(image.shape)
+    )
+    order = numpy.lexsort((tiebreaker[image], corner_score[image], ordering[image]))
+    i, j = numpy.nonzero(image)
+    # Visit a flat, zero-padded copy so the neighbors need no bounds checks.
+    width = image.shape[1] + 2
+    pixels = numpy.pad(image, 1).astype(int).ravel().tolist()
+    table = _skeleton_table().tolist()
+    for row, p in zip(i[order].tolist(), ((i + 1) * width + j + 1)[order].tolist()):
+        if row == 0:
+            continue
+        above, below = p - width, p + width
+        pixels[p] = table[
+            16
+            + pixels[above - 1]
+            + 2 * pixels[above]
+            + 4 * pixels[above + 1]
+            + 8 * pixels[p - 1]
+            + 32 * pixels[p + 1]
+            + 64 * pixels[below - 1]
+            + 128 * pixels[below]
+            + 256 * pixels[below + 1]
+        ]
+    return numpy.array(pixels, bool).reshape(-1, width)[1:-1, 1:-1]
+
+
+def _poisson_equation(image):
+    """Estimate the solution to the Poisson equation, as
+    ``centrosome.filter.poisson_equation`` with its default settings.
+
+    Solves laplacian(x) = -4 (a distance of 1 between neighbors) inside the
+    foreground, with x = 0 on the background. Large images are seeded from a
+    half-resolution solution. Iteration stops after 100 passes, or when the
+    90th percentile of the relative change drops to 1%.
+    Gorelick et al., "Shape representation and classification using the
+    Poisson equation", IEEE TPAMI 28(12), 2006.
+    """
+    pe = numpy.zeros((image.shape[0] + 2, image.shape[1] + 2))
+    if image.shape[0] > 64 and image.shape[1] > 64:
+        sub_image = image[::2, ::2]
+        sub_pe = _poisson_equation(sub_image)
+        coordinates = (
+            numpy.mgrid[0 : (sub_pe.shape[0] * 2), 0 : (sub_pe.shape[1] * 2)].astype(
+                float
+            )
+            / 2
+        )
+        pe[1 : (sub_image.shape[0] * 2 + 1), 1 : (sub_image.shape[1] * 2 + 1)] = (
+            scipy.ndimage.map_coordinates(sub_pe, coordinates, order=1)
+        )
+        # centrosome clears the background with this unshifted, unpadded
+        # index; kept for identical results.
+        pe[: image.shape[0], : image.shape[1]][~image] = 0
+    else:
+        pe[1:-1, 1:-1] = image
+    # Iterate on flat indices: the foreground pixels and their 4 neighbors
+    flat = pe.ravel()
+    k = numpy.flatnonzero(numpy.pad(image, 1))
+    if len(k) == 0:
+        return pe[1:-1, 1:-1]
+    if len(k) == 1:
+        # An isolated pixel has the value 1
+        flat[k] = 1
+        return pe[1:-1, 1:-1]
+    width = pe.shape[1]
+    below, above, right, left = k + width, k - width, k + 1, k - 1
+    for _ in range(100):
+        next_pe = (flat[below] + flat[above] + flat[right] + flat[left]) / 4 + 1
+        difference = numpy.abs((flat[k] - next_pe) / next_pe)
+        flat[k] = next_pe
+        if numpy.percentile(difference, 90.0) <= 0.01:
+            break
+    return pe[1:-1, 1:-1]
+
+
+def _color_labels(labels):
+    """Color objects so that no two 8-connected objects share a color, as
+    ``centrosome.cpmorphology.color_labels``.
+
+    Greedy (Welsh and Powell, 1967): the objects with the most neighbors pick
+    first, each taking the lowest color its neighbors do not use.
+    """
+    # intp: bincount rejects uint64, and max() + 1 must not wrap in small dtypes
+    labels = labels.astype(numpy.intp, copy=False)
+    padded = numpy.pad(labels, 1)
+    height, width = labels.shape
+    pairs = []
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            neighbor = padded[1 + di : 1 + di + height, 1 + dj : 1 + dj + width]
+            touching = (labels > 0) & (neighbor > 0) & (labels != neighbor)
+            pairs.append(numpy.column_stack((labels[touching], neighbor[touching])))
+    pairs = numpy.unique(numpy.vstack(pairs), axis=0)
+    n_neighbors = numpy.bincount(pairs[:, 0], minlength=labels.max() + 1)
+    neighbors = numpy.split(pairs[:, 1], numpy.cumsum(n_neighbors)[:-1])
+    color = numpy.zeros(labels.max() + 1, int)
+    color[1:][n_neighbors[1:] == 0] = 1
+    connected = numpy.flatnonzero(n_neighbors[1:]) + 1
+    for label in connected[numpy.argsort(-n_neighbors[connected], kind="stable")]:
+        used = numpy.unique(color[neighbors[label]])
+        used = used[used > 0]
+        free = numpy.flatnonzero(used != numpy.arange(1, len(used) + 1))
+        color[label] = free[0] + 1 if len(free) else len(used) + 1
+    return color[labels]
+
+
+def _propagate(markers, mask):
+    """Spread ``markers`` through ``mask`` along shortest 8-connected paths, as
+    ``centrosome.propagate.propagate(zeros, markers, mask, 1)``.
+
+    Steps cost 1 (edge) or sqrt(2) (corner). Returns the labels and distances;
+    pixels not reached keep label 0 and distance -1. Pixels are settled in
+    centrosome's heap order: distance without its last bit, then label, row
+    and column.
+    """
+    labels = numpy.zeros(markers.shape, numpy.int32)
+    distances = numpy.full(markers.shape, -1.0)
+    distances[markers > 0] = 0
+    height, width = mask.shape
+    seeded = (markers != 0) & mask
+    heap = [
+        (0, label, i, j)
+        for (i, j), label in zip(
+            numpy.argwhere(seeded).tolist(), markers[seeded].tolist()
+        )
+    ]
+    heapq.heapify(heap)
+    while heap:
+        _, label, i, j = heapq.heappop(heap)
+        if labels[i, j]:
+            continue
+        labels[i, j] = label
+        for di, dj in itertools.product((-1, 0, 1), repeat=2):
+            if di == dj == 0:
+                continue
+            ni, nj = i + di, j + dj
+            if (
+                not (0 <= ni < height and 0 <= nj < width)
+                or labels[ni, nj]
+                or not mask[ni, nj]
+            ):
+                continue
+            distance = math.sqrt(abs(di) + abs(dj)) + distances[i, j]
+            if distances[ni, nj] == -1 or distances[ni, nj] > distance:
+                distances[ni, nj] = distance
+                heapq.heappush(heap, (_heap_key(distance), label, ni, nj))
+    labels[markers > 0] = markers[markers > 0]
+    return labels, distances
+
+
+def _heap_key(distance):
+    """A non-negative distance as centrosome orders it: its bits without the last."""
+    return struct.unpack("<q", struct.pack("<d", distance))[0] >> 1
