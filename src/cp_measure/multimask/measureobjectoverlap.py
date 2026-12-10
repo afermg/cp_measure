@@ -662,7 +662,7 @@ def _emd_hat(src_weights, dest_weights, cost, extra_mass_penalty):
     result = scipy.optimize.linprog(**problem, options={"threads": 1})
     if result.status == 4 and "HiGHS Status 0:" in result.message:
         result = scipy.optimize.linprog(
-            **problem, options={"threads": 0, "parallel": "off"}
+            **problem, options={"threads": 0, "parallel": False}
         )
     if not result.success:
         raise RuntimeError(f"Earth mover's distance did not converge: {result.message}")

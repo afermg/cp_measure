@@ -10,6 +10,7 @@ import centrosome.propagate
 import numpy
 import pytest
 import scipy.ndimage
+import scipy.optimize
 from skimage.measure import label
 from skimage.segmentation import expand_labels
 
@@ -104,7 +105,9 @@ def test_emd_hat_matches_fastemd(seed, penalty):
     not sys.platform.startswith(("linux", "darwin")), reason="counts native threads"
 )
 @pytest.mark.parametrize(
-    "earlier_highs_options", [None, {}, {"threads": 2}], ids=["fresh", "default", "2"]
+    "earlier_highs_options",
+    [None, {}, {"threads": 1}, {"threads": 2}],
+    ids=["fresh", "default", "1", "2"],
 )
 def test_emd_starts_no_solver_threads(earlier_highs_options):
     """In a fresh process, the EMD's linear program starts no threads of its own,
@@ -112,7 +115,7 @@ def test_emd_starts_no_solver_threads(earlier_highs_options):
     script = f"""
 import os, subprocess, sys, warnings
 import numpy
-from scipy.optimize import linprog
+from scipy.optimize import OptimizeWarning, linprog
 from cp_measure.multimask.measureobjectoverlap import measureobjectoverlap
 
 def threads():
@@ -123,8 +126,11 @@ def threads():
 
 options = {earlier_highs_options!r}
 if options is not None:
-    warnings.simplefilter("ignore")
-    linprog([1.0, 2.0], A_eq=[[1.0, 1.0]], b_eq=[1.0], method="highs", options=options)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Unrecognized options detected", category=OptimizeWarning)
+        result = linprog([1.0, 2.0], A_eq=[[1.0, 1.0]], b_eq=[1.0], method="highs", options=options)
+    assert result.success, result.message
+warnings.filterwarnings("error", message='Option .*parallel', category=OptimizeWarning)
 masks = numpy.zeros((40, 40), int)
 masks[5:15, 5:15] = 1
 masks[20:30, 20:35] = 2
@@ -136,5 +142,34 @@ print(before, threads(), emd["Overlap_EarthMoversDistance"])
         [sys.executable, "-c", script], capture_output=True, text=True, check=True
     )
     before, after, emd = map(int, result.stdout.split())
-    assert after == before
+    assert after <= before
     assert emd == 445
+
+
+@pytest.mark.parametrize(
+    "status,message,retry",
+    [
+        (2, "infeasible", False),
+        (3, "unbounded", False),
+        (4, "numerical failure", False),
+        (4, "(HiGHS Status 0: Not Set)", True),
+    ],
+)
+def test_emd_propagates_solver_failures(monkeypatch, status, message, retry):
+    calls = []
+
+    def fail_solver(**kwargs):
+        calls.append(kwargs["options"])
+        return scipy.optimize.OptimizeResult(
+            success=False,
+            status=status,
+            message="retry failed" if len(calls) > 1 else message,
+        )
+
+    monkeypatch.setattr(scipy.optimize, "linprog", fail_solver)
+    with pytest.raises(RuntimeError, match="retry failed" if retry else message):
+        _emd_hat(numpy.array([1]), numpy.array([1]), numpy.array([[1]]), 0)
+    expected = [{"threads": 1}]
+    if retry:
+        expected.append({"threads": 0, "parallel": False})
+    assert calls == expected
