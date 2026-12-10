@@ -147,6 +147,24 @@ class TestSmoke:
         assert any("Intensity" in c for c in columns)
         assert any("Area" in c for c in columns)
 
+    @pytest.mark.parametrize(
+        "is_3d, feature",
+        [(False, "correlation_pearson"), (True, "zernike")],
+        ids=["correlation-on-1ch", "2d-only-on-3d"],
+    )
+    def test_no_applicable_feature_keeps_rows(
+        self, image_2d_1ch, mask_2d, image_3d_1ch, mask_3d, is_3d, feature
+    ):
+        image, mask = (image_3d_1ch, mask_3d) if is_3d else (image_2d_1ch, mask_2d)
+        config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
+        with pytest.warns(UserWarning, match="returning 2 rows with 0 feature columns"):
+            data, columns, rows = featurize(
+                *_as_single_image_batch(image, mask), config, is_3d=is_3d
+            )
+        assert data.shape == (2, 0)
+        assert columns == []
+        assert [r[2] for r in rows] == [1, 2]
+
 
 # ---------------------------------------------------------------------------
 # Channel auto-naming

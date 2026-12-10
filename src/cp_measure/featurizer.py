@@ -589,6 +589,13 @@ def featurize(
             UserWarning,
             stacklevel=2,
         )
+    if not columns:
+        warnings.warn(
+            "no enabled feature applies to this input (see the warnings above); "
+            f"returning {len(all_rows)} rows with 0 feature columns",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # One C-ordered matrix; the blocks are transposed views, copied into it once.
     data = np.empty((sum(len(block) for block in all_blocks), len(columns)))
