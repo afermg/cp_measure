@@ -68,7 +68,8 @@ import scipy.ndimage
 import scipy.optimize
 import scipy.sparse
 
-from cp_measure.utils import labels_to_binmasks, masks_to_ijv
+from cp_measure.utils import labels_to_binmasks as labels_to_binmasks
+from cp_measure.utils import masks_to_ijv
 
 # HiGHS, the solver behind scipy's linprog, otherwise starts a thread pool sized
 # to the machine, whatever the process's CPU affinity. scipy passes HiGHS's
@@ -567,10 +568,7 @@ def compute_emd(
                 return 0
     isrc, jsrc = get_skeleton_points(src_objects, max_points)
     idest, jdest = get_skeleton_points(dest_objects, max_points)
-    src_union_binmask, dest_union_binmask = [
-        get_labels_mask(numpy.array(labels_to_binmasks(x)))
-        for x in (src_objects, dest_objects)
-    ]
+    src_union_binmask, dest_union_binmask = src_objects > 0, dest_objects > 0
     src_weights, dest_weights = [
         get_weights(i, j, object)
         for i, j, object in (
