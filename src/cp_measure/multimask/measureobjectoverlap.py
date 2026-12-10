@@ -150,7 +150,13 @@ def measureobjectoverlap(
     penalize_missing: bool = False,
 ) -> dict[str, float]:
     r"""
-    Assumes 2D masks shown as
+    Compare two 2D label masks.
+
+    All-background images return NaN for undefined metrics and zero EMD when
+    requested. Rand index is undefined with fewer than two pixels. If both
+    arrays contain zero pixels, every non-EMD metric is undefined. Undefined
+    metrics return NaN without floating-point division warnings.
+
     wants_emd:
         Calculate earth mover's distance?
         The earth mover’s distance computes the shortest distance that would
@@ -228,6 +234,12 @@ def measureobjectoverlap(
     GT_pixels = numpy.zeros((xGT, yGT))
     ID_pixels = numpy.zeros((xID, yID))
     total_pixels = xGT * yGT
+
+    if total_pixels == 0 and xID * yID == 0:
+        results = {measurement_name(feature): numpy.nan for feature in FTR_ALL}
+        if wants_emd:
+            results[measurement_name(FTR_EARTH_MOVERS_DISTANCE)] = 0
+        return results
 
     GT_pixels[iGT, jGT] = 1
     ID_pixels[iID, jID] = 1
@@ -510,6 +522,8 @@ def compute_rand_index_ijv(gt_ijv, test_ijv, shape):
             tbl[nhits_test, nhits_gt] += N
 
     N = numpy.sum(tbl)
+    if N == 0:
+        return numpy.float64(numpy.nan), numpy.float64(numpy.nan)
     #
     # Equation 13 from the paper
     #
@@ -527,7 +541,11 @@ def compute_rand_index_ijv(gt_ijv, test_ijv, shape):
     #
     # Equation 16 is the adjusted index
     #
-    adjusted_rand_index = (rand_index - e_omega) / (1 - e_omega)
+    adjusted_rand_index = (
+        numpy.float64(numpy.nan)
+        if e_omega == 1
+        else (rand_index - e_omega) / (1 - e_omega)
+    )
     return rand_index, adjusted_rand_index
 
 
@@ -553,7 +571,7 @@ def compute_emd(
         (src_objects, dest_objects),
         (dest_objects, src_objects),
     ):
-        if angels.max() == 0:
+        if angels.size == 0 or angels.max() == 0:
             if penalize_missing:
                 return numpy.sum(get_areas(demons)) * max_distance
             else:
