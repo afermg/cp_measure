@@ -55,7 +55,9 @@ def test_measurements(
     for name, v in get_core_measurements().items():
         result = v(mask, pixels.copy())
         if (mask_name, name) not in exceptions:
-            text = f"Feature {name} returned zero/null on mask {mask_name}"
+            text = (
+                f"Feature {name} returned no finite nonzero value on mask {mask_name}"
+            )
             if isinstance(result, dict):
                 # Test that at least one item contains a valid value
                 assert any(
@@ -67,7 +69,7 @@ def test_measurements(
                     f"Input-Output size does not match: Feature {name}, mask {mask_name}"
                 )
             else:
-                assert result != 0 and not numpy.isnan(result), text
+                assert numpy.isfinite(result) and result != 0, text
 
 
 def test_3d_measurements(accelerator):
@@ -93,7 +95,7 @@ def test_3d_measurements(accelerator):
             assert any(
                 numpy.any(numpy.isfinite(values) & (values != 0))
                 for values in result.values()
-            ), f"{name} returned zero/null on 3D input"
+            ), f"{name} returned no finite nonzero value on 3D input"
             assert all(len(x) == masks.max() for x in result.values()), (
                 f"{name}: output length doesn't match number of objects"
             )
