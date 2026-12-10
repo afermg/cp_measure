@@ -14,6 +14,7 @@ import scipy.optimize
 from skimage.measure import label
 from skimage.segmentation import expand_labels
 
+from cp_measure.multimask import measureobjectoverlap as overlap
 from cp_measure.multimask.measureobjectoverlap import (
     _branchpoint_table,
     _color_labels,
@@ -26,6 +27,27 @@ from cp_measure.multimask.measureobjectoverlap import (
 )
 
 SEEDS = range(2)
+
+
+def test_overlap_mask_helpers_remain_importable():
+    labels = numpy.array([[0, 1, 1], [2, 0, 2]])
+    masks = overlap.labels_to_binmasks(labels)
+    numpy.testing.assert_array_equal(overlap.get_labels_mask(masks), labels > 0)
+
+
+def test_compute_emd_avoids_per_object_mask_stack(monkeypatch):
+    def unexpected_mask_stack(*args, **kwargs):
+        pytest.fail("EMD must use the foreground mask directly")
+
+    monkeypatch.setattr(overlap, "labels_to_binmasks", unexpected_mask_stack)
+    monkeypatch.setattr(overlap, "get_labels_mask", unexpected_mask_stack)
+    source = numpy.zeros((8, 8), dtype=numpy.int32)
+    destination = numpy.zeros_like(source)
+    source[1, 1] = 1
+    destination[1, 5] = 1
+    source.setflags(write=False)
+    destination.setflags(write=False)
+    assert overlap.compute_emd(source, destination, 10, 100, False) == 4
 
 
 def random_labels(seed, size=150):

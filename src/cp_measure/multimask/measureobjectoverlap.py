@@ -68,6 +68,7 @@ import scipy.ndimage
 import scipy.optimize
 import scipy.sparse
 
+from cp_measure.utils import labels_to_binmasks as labels_to_binmasks
 from cp_measure.utils import masks_to_ijv
 
 # HiGHS, the solver behind scipy's linprog, otherwise starts a thread pool sized
@@ -768,6 +769,16 @@ def get_areas(masks: numpy.ndarray):
     unique_vals = numpy.unique(masks)
     unique_vals = sorted(unique_vals[unique_vals > 0])
     return numpy.array([(masks == i).sum() for i in unique_vals])
+
+
+def get_labels_mask(label_masks):
+    """
+    Transform a set of masks into the union of all binary masks. Results in a binary 2D mask.
+    """
+    labels_mask = numpy.zeros(label_masks.shape[1:], bool)
+    for labels in label_masks:
+        labels_mask = labels_mask | (labels > 0)
+    return labels_mask
 
 
 # The skeleton helpers below reproduce CellProfiler's centrosome routines
