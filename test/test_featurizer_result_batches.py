@@ -46,7 +46,6 @@ def test_measurements_require_one_result_per_requested_item(family, extra_rows):
         _featurize_batch(
             images,
             masks,
-            [0, 1],
             ["first", "second"],
             ["a", "b", "c"],
             ["object"],
