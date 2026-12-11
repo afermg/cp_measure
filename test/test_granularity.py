@@ -1,228 +1,352 @@
-"""Equivalence tests for the fused-upsample ``get_granularity``.
+"""Granularity: frozen and CellProfiler references, regressions, and backend edge cases."""
 
-The optimisation replaces the per-spectrum-step ``scipy.ndimage.map_coordinates`` upsample +
-``scipy.ndimage.mean`` (repeated with identical geometry every iteration) with a single
-precomputed sparse operator. These lock **numerical fidelity to the original implementation**:
-``_reference_unfused`` reproduces the pre-optimisation path, and each test asserts the fused
-output matches it. Comparing the two on the *same* installed scipy/skimage isolates the change,
-so the assertion holds regardless of library version (residual is sparse-accumulation order,
-~1e-12).
-"""
+import hashlib
+import json
+from pathlib import Path
 
 import numpy
 import pytest
-import scipy.ndimage
-import skimage.morphology
 
-from cp_measure.core.measuregranularity import get_granularity
-from cp_measure.utils import _ensure_np_array as fix
+from conftest import ALL_OFF, assert_results_equal, requires_numba
+from cp_measure import set_accelerator
+from cp_measure.bulk import get_core_measurements
+from cp_measure.core.measuregranularity import get_granularity as numpy_granularity
+from cp_measure.featurizer import featurize, make_featurizer_config
+from make_granularity_reference import CASES, case_inputs, sha256
 
-RTOL = 1e-6  # granularity values are percentages; the fused operator matches to ~1e-12
-
-
-def _reference_unfused(
-    mask,
-    pixels,
-    subsample_size=0.25,
-    image_sample_size=0.25,
-    element_size=10,
-    granular_spectrum_length=16,
-):
-    """Reproduce the pre-optimisation implementation: upsample + ndimage.mean inside the loop."""
-    orig_shape = numpy.array(pixels.shape)
-    orig_pixels = pixels
-    orig_mask = mask
-    new_shape = orig_shape.copy()
-    if subsample_size < 1:
-        new_shape = (orig_shape * subsample_size).astype(int)
-        if pixels.ndim == 2:
-            i, j = (
-                numpy.mgrid[0 : new_shape[0], 0 : new_shape[1]].astype(float)
-                / subsample_size
-            )
-            pixels = scipy.ndimage.map_coordinates(pixels, (i, j), order=1)
-            mask = scipy.ndimage.map_coordinates(mask, (i, j), order=0).astype(
-                orig_mask.dtype
-            )
-        else:
-            k, i, j = (
-                numpy.mgrid[
-                    0 : new_shape[0], 0 : new_shape[1], 0 : new_shape[2]
-                ].astype(float)
-                / subsample_size
-            )
-            pixels = scipy.ndimage.map_coordinates(pixels, (k, i, j), order=1)
-            mask = scipy.ndimage.map_coordinates(mask, (k, i, j), order=0).astype(
-                orig_mask.dtype
-            )
-    else:
-        pixels = pixels.copy()
-        mask = mask.copy()
-    if image_sample_size < 1:
-        back_shape = new_shape * image_sample_size
-        if pixels.ndim == 2:
-            i, j = (
-                numpy.mgrid[0 : back_shape[0], 0 : back_shape[1]].astype(float)
-                / image_sample_size
-            )
-            back_pixels = scipy.ndimage.map_coordinates(pixels, (i, j), order=1)
-            back_mask = numpy.ones(back_pixels.shape, dtype=bool)
-        else:
-            k, i, j = (
-                numpy.mgrid[
-                    0 : new_shape[0], 0 : new_shape[1], 0 : new_shape[2]
-                ].astype(float)
-                / subsample_size
-            )
-            back_pixels = scipy.ndimage.map_coordinates(pixels, (k, i, j), order=1)
-            back_mask = numpy.ones(back_pixels.shape, dtype=bool)
-    else:
-        back_pixels = pixels
-        back_mask = numpy.ones(back_pixels.shape, dtype=bool)
-        back_shape = new_shape
-    radius = element_size
-    if pixels.ndim == 2:
-        footprint = skimage.morphology.disk(radius, dtype=bool)
-    else:
-        footprint = skimage.morphology.ball(radius, dtype=bool)
-    back_pixels_mask = numpy.zeros_like(back_pixels)
-    back_pixels_mask[back_mask == 1] = back_pixels[back_mask == 1]
-    back_pixels = skimage.morphology.erosion(back_pixels_mask, footprint=footprint)
-    back_pixels_mask = numpy.zeros_like(back_pixels)
-    back_pixels_mask[back_mask == 1] = back_pixels[back_mask == 1]
-    back_pixels = skimage.morphology.dilation(back_pixels_mask, footprint=footprint)
-    if image_sample_size < 1:
-        if pixels.ndim == 2:
-            i, j = numpy.mgrid[0 : new_shape[0], 0 : new_shape[1]].astype(float)
-            i *= float(back_shape[0] - 1) / float(new_shape[0] - 1)
-            j *= float(back_shape[1] - 1) / float(new_shape[1] - 1)
-            back_pixels = scipy.ndimage.map_coordinates(back_pixels, (i, j), order=1)
-        else:
-            k, i, j = numpy.mgrid[
-                0 : new_shape[0], 0 : new_shape[1], 0 : new_shape[2]
-            ].astype(float)
-            k *= float(back_shape[0] - 1) / float(new_shape[0] - 1)
-            i *= float(back_shape[1] - 1) / float(new_shape[1] - 1)
-            j *= float(back_shape[2] - 1) / float(new_shape[2] - 1)
-            back_pixels = scipy.ndimage.map_coordinates(back_pixels, (k, i, j), order=1)
-    pixels -= back_pixels
-    pixels[pixels < 0] = 0
-
-    ng = granular_spectrum_length
-    if pixels.ndim == 2:
-        footprint = skimage.morphology.disk(1, dtype=bool)
-    else:
-        footprint = skimage.morphology.ball(1, dtype=bool)
-    ero = pixels.copy()
-    range_ = numpy.arange(1, numpy.max(orig_mask) + 1)
-    current_mean = fix(scipy.ndimage.mean(orig_pixels, orig_mask, range_))
-    eps = numpy.finfo(float).eps
-    start_mean = numpy.where(current_mean > eps, current_mean, numpy.nan)  # #132
-
-    results = {}
-    for granularity_id in range(1, ng + 1):
-        ero_mask = ero.copy()
-        ero = skimage.morphology.erosion(ero_mask, footprint=footprint)
-        rec = skimage.morphology.reconstruction(ero, pixels, footprint=footprint)
-        if pixels.ndim == 2:
-            i, j = numpy.mgrid[0 : orig_shape[0], 0 : orig_shape[1]].astype(float)
-            i *= float(new_shape[0] - 1) / float(orig_shape[0] - 1)
-            j *= float(new_shape[1] - 1) / float(orig_shape[1] - 1)
-            rec_orig = scipy.ndimage.map_coordinates(rec, (i, j), order=1)
-        else:
-            k, i, j = numpy.mgrid[
-                0 : orig_shape[0], 0 : orig_shape[1], 0 : orig_shape[2]
-            ].astype(float)
-            k *= float(new_shape[0] - 1) / float(orig_shape[0] - 1)
-            i *= float(new_shape[1] - 1) / float(orig_shape[1] - 1)
-            j *= float(new_shape[2] - 1) / float(orig_shape[2] - 1)
-            rec_orig = scipy.ndimage.map_coordinates(rec, (k, i, j), order=1)
-        gss = numpy.zeros((0,))
-        if range_.size:
-            new_mean = fix(scipy.ndimage.mean(rec_orig, orig_mask, range_))
-            gss = (current_mean - new_mean) * 100 / start_mean
-            current_mean = new_mean
-        results[f"Granularity_{granularity_id}"] = gss
-    return results
+DATA = Path(__file__).parent / "data"
+# (rtol, atol) against NumPy-made values; Numba sums in another order.
+TOLERANCE = {None: (1e-9, 1e-9), "numba": (1e-7, 1e-10)}
 
 
-def _assert_matches(mask, pixels, **kw):
-    ref = _reference_unfused(mask, pixels, **kw)
-    got = get_granularity(mask, pixels, **kw)
-    assert list(got) == list(ref), "key set / order changed"
-    for k in ref:
-        assert got[k].shape == ref[k].shape, k
-        assert numpy.allclose(got[k], ref[k], rtol=RTOL, atol=1e-9, equal_nan=True), (
-            f"{k}: max|diff|={numpy.nanmax(numpy.abs(got[k] - ref[k]))}"
-        )
+def granularity(*args, **kwargs):
+    """``get_granularity`` of the selected backend."""
+    return get_core_measurements(sanitize=False)["granularity"](*args, **kwargs)
 
 
-def _generate_textured(shape, seed=0):
+def _assert_close(got, expected, accelerator):
+    rtol, atol = TOLERANCE[accelerator]
+    assert_results_equal(got, expected, rtol=rtol, atol=atol)
+
+
+def _scene(seed=0):
+    """A textured 80 x 80 image and four 12 x 12 objects."""
     rng = numpy.random.default_rng(seed)
-    base = scipy.ndimage.gaussian_filter(rng.random(shape), 3)
-    return (base + 0.3 * rng.random(shape)).astype(numpy.float64)
+    pixels = rng.random((80, 80)) + 0.3 * numpy.add.outer(
+        numpy.sin(numpy.arange(80) / 4), numpy.cos(numpy.arange(80) / 5)
+    )
+    mask = numpy.zeros((80, 80), numpy.int32)
+    for k in range(4):
+        mask[16 * k + 10 : 16 * k + 22, 8 + 15 * k : 20 + 15 * k] = k + 1
+    return mask, pixels
 
 
-def _generate_disks(size, centers_radii):
-    masks = numpy.zeros((size, size), numpy.int32)
-    yy, xx = numpy.mgrid[0:size, 0:size]
-    for lab, (cy, cx, r) in enumerate(centers_radii, 1):
-        masks[(yy - cy) ** 2 + (xx - cx) ** 2 < r * r] = lab
-    return masks
+def _volume(depth=9, seed=0):
+    """A textured volume whose objects touch every face; label 3 is absent."""
+    rng = numpy.random.default_rng(seed)
+    z, y, x = numpy.indices((depth, 48, 40))
+    pixels = rng.random(z.shape) + 0.3 * numpy.sin(z / 2 + y / 4) * numpy.cos(x / 5)
+    mask = numpy.zeros(z.shape, numpy.int32)
+    mask[:, 5:20, 4:16] = 1
+    mask[2:, 30:, 20:] = 2
+    mask[0:3, 0:6, 30:] = 4
+    return mask, pixels
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case[0] for case in CASES])
+def test_matches_frozen_reference(accelerator, case):
+    name, shape, objects, options = case
+    reference = json.loads((DATA / "granularity_reference.json").read_text())
+    stored = next(c for c in reference["cases"] if c["name"] == name)
+    labels, pixels = case_inputs(shape, objects)
+    assert sha256(labels) == stored["labels_sha256"]
+    assert sha256(pixels) == stored["pixels_sha256"]
+    expected = {
+        key: numpy.array(values, dtype=float)  # None -> NaN
+        for key, values in stored["expected"].items()
+    }
+    _assert_close(granularity(labels, pixels, **options), expected, accelerator)
 
 
 @pytest.mark.parametrize(
-    "kw",
-    [
-        {},
-        dict(
-            subsample_size=0.5,
-            image_sample_size=0.5,
-            element_size=6,
-            granular_spectrum_length=8,
-        ),
-    ],
+    "case_index",
+    range(3),
+    ids=["resample-both", "resample-background", "no-background-resampling"],
 )
-def test_granularity_matches_reference(kw):
-    # Multi-object mask, default and non-default parameters.
-    masks = _generate_disks(
-        160, [(45, 45, 25), (45, 115, 25), (115, 45, 25), (115, 115, 25)]
+def test_float32_matches_cellprofiler(accelerator, case_index):
+    reference = json.loads(
+        (DATA / "granularity_float32_cellprofiler_reference.json").read_text()
     )
-    _assert_matches(masks, _generate_textured((160, 160)), **kw)
-
-
-def test_granularity_overshoot_boundary_object():
-    # orig 160 -> new 64 (subsample 0.4) floats the last-row source coordinate just past new-1
-    # (63.0000000000001), so map_coordinates(mode='constant') zeros those pixels; the fused
-    # operator must do the same. Object on the last rows is the regression guard for the boundary
-    # fix (pre-fix the fused mean diverged ~0.08 from the reference for such objects).
-    masks = numpy.zeros((160, 160), numpy.int32)
-    masks[153:160, 30:90] = 1  # touches the last row
-    masks[10:40, 10:40] = 2  # interior control object
-    _assert_matches(masks, _generate_textured((160, 160)), subsample_size=0.4)
-
-
-def test_granularity_3d_unchanged():
-    # The 3D path stays on the direct interpolation; guards that the loop restructure kept it.
-    rng = numpy.random.default_rng(2)
-    masks = numpy.zeros((24, 48, 48), numpy.int32)
-    zz, yy, xx = numpy.mgrid[0:24, 0:48, 0:48]
-    masks[(zz - 12) ** 2 + (yy - 24) ** 2 + (xx - 24) ** 2 < 100] = 1
-    pixels = scipy.ndimage.gaussian_filter(rng.random((24, 48, 48)), 2).astype(
-        numpy.float64
+    y, x = numpy.indices((64, 80))
+    raw = ((73 * y + 157 * x + ((13 * x + 29 * y) % 31) * 101) % 40000 + 1000).astype(
+        numpy.uint16
     )
-    _assert_matches(masks, pixels, element_size=4, granular_spectrum_length=6)
+    pixels = raw.astype(numpy.float32) / numpy.float32(65535)
+    labels = numpy.zeros(raw.shape, numpy.int32)
+    labels[8:28, 8:28] = 1
+    labels[32:58, 37:68] = 2
+    assert hashlib.sha256(pixels.tobytes()).hexdigest() == reference["pixels_sha256"]
+    assert hashlib.sha256(labels.tobytes()).hexdigest() == reference["labels_sha256"]
+    case = reference["cases"][case_index]
+    before = pixels.copy()
+    got = granularity(
+        labels,
+        pixels,
+        subsample_size=case["subsample_size"],
+        image_sample_size=case["image_sample_size"],
+        element_size=2,
+        granular_spectrum_length=6,
+    )
+    expected = {key: numpy.array(value) for key, value in case["expected"].items()}
+    assert_results_equal(got, expected, rtol=1e-7, atol=1e-10)
+    numpy.testing.assert_array_equal(pixels, before)
 
 
-def test_granularity_empty_mask():
-    # No objects -> every feature is an empty (0,) array; _assert_matches covers keys + shapes.
-    _assert_matches(numpy.zeros((64, 64), numpy.int32), _generate_textured((64, 64)))
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_objects_without_signal_are_nan(accelerator, ndim):
+    # #132: object 2 has no signal but touches textured object 1, whose signal
+    # leaks into it through upsampling; object 3 has no signal and is isolated.
+    # Both are NaN; "epsilon_floor" restores CellProfiler's ~1e15 and 0.
+    rng = numpy.random.default_rng(0)
+    pixels = numpy.zeros((128, 128), numpy.float32)
+    pixels[10:40, 10:40] = rng.random((30, 30))
+    mask = numpy.zeros((128, 128), numpy.int32)
+    mask[10:40, 10:40] = 1
+    mask[40:60, 10:40] = 2
+    mask[70:90, 10:40] = 3
+    if ndim == 3:
+        mask, pixels = numpy.stack([mask] * 12), numpy.stack([pixels] * 12)
+    new = numpy.stack(list(granularity(mask, pixels).values()))
+    old = granularity(mask, pixels, zero_signal_policy="epsilon_floor")
+    old = numpy.stack(list(old.values()))
+    assert numpy.isnan(new[:, 1:]).all()
+    numpy.testing.assert_array_equal(new[:, 0], old[:, 0])
+    assert numpy.abs(old[:, 1]).max() > 1e14
+    assert (old[:, 2] == 0).all()
 
 
-def test_returns_nan_when_subsampling_collapses_axis():
-    # #91: subsampling shrinks an axis below the 2 samples bilinear interpolation needs -> NaN.
+def test_nan_when_subsampling_collapses_an_axis(accelerator):
+    # #91: 7 * 0.25 leaves fewer than the 2 samples bilinear interpolation needs.
     mask = numpy.zeros((7, 17), dtype=int)
     mask[:, 1:-1] = 1
-    out = get_granularity(mask, numpy.ones((7, 17)))  # signal: NaN is not #132's
-    for v in out.values():
-        assert numpy.isnan(v).all()
+    for values in granularity(mask, numpy.ones((7, 17))).values():
+        assert numpy.isnan(values).all()
+
+
+def test_absent_label_is_nan(accelerator):
+    mask = numpy.zeros((50, 50), numpy.int32)
+    mask[5:15, 5:15] = 1
+    mask[30:40, 30:40] = 3
+    pixels = numpy.random.default_rng(3).random((50, 50))
+    for values in granularity(mask, pixels).values():
+        assert values.shape == (3,)
+        assert numpy.isnan(values[1]) and not numpy.isnan(values[[0, 2]]).any()
+
+
+@pytest.mark.parametrize("depth", [0, 6], ids=["2d", "3d"])
+@pytest.mark.parametrize("sample_size", [1.0, 0.5])
+def test_integer_images_measure_as_float64(accelerator, depth, sample_size):
+    # Sparse bright spots make the background exceed some pixels: the subtraction
+    # must not wrap around (or round) in the integer dtype.
+    mask = _volume(depth * 2, seed=3)[0] if depth else _scene(seed=3)[0]
+    rng = numpy.random.default_rng(3)
+    pixels = rng.integers(500, 1500, mask.shape).astype(numpy.uint16)
+    pixels[rng.random(mask.shape) < 0.01] = 60000
+    params = dict(
+        subsample_size=sample_size, image_sample_size=sample_size, element_size=2
+    )
+    assert_results_equal(
+        granularity(mask, pixels, **params),
+        granularity(mask, pixels.astype(numpy.float64), **params),
+    )
+
+
+@pytest.mark.parametrize("dtype", [numpy.float16, numpy.float32])
+@pytest.mark.parametrize("sample_size", [1.0, 0.25])
+def test_float64_precision_measures_widened_input(accelerator, dtype, sample_size):
+    mask, pixels = _scene()
+    pixels = pixels.astype(dtype)
+    params = dict(
+        subsample_size=sample_size, image_sample_size=sample_size, precision="float64"
+    )
+    got = granularity(mask, pixels, **params)
+    expected = numpy_granularity(mask, pixels.astype(numpy.float64), **params)
+    if accelerator is None:
+        assert_results_equal(got, expected)
+    else:
+        _assert_close(got, expected, accelerator)
+
+
+def test_thin_volume_background_is_deterministic(accelerator):
+    # 8 slices at the default sizes leave a 2-sample background grid along Z; the
+    # opening must not read outside it.
+    pixels = numpy.random.default_rng(0).random((8, 16, 16))
+    mask = numpy.ones(pixels.shape, numpy.int32)
+    mask[:, :8] = 2
+    expected = numpy_granularity(mask, pixels)
+    for _ in range(3):
+        assert_results_equal(granularity(mask, pixels), expected)
+
+
+@pytest.mark.parametrize("policy", ["nan", "epsilon_floor"])
+def test_zero_signal_policy_in_batches_and_featurizer(accelerator, policy):
+    mask = numpy.ones((32, 32), dtype=numpy.int32)
+    pixels = numpy.zeros((32, 32), dtype=numpy.float32)
+    params = dict(
+        zero_signal_policy=policy,
+        granular_spectrum_length=2,
+        element_size=2,
+        subsample_size=1,
+        image_sample_size=1,
+    )
+    config = make_featurizer_config(
+        ["DNA"], granularity_params=params, **{**ALL_OFF, "granularity": True}
+    )
+    values, _, _ = featurize(
+        numpy.stack([pixels, pixels])[:, None],
+        numpy.stack([mask, mask])[:, None],
+        config,
+    )
+    batch = granularity([mask, mask], [pixels, pixels], **params)
+    values = [values, *(v for result in batch for v in result.values())]
+    for value in values:
+        assert (numpy.isnan(value) if policy == "nan" else value == 0).all()
+
+
+@pytest.mark.parametrize("policy,batched", [("zero", False), (None, True)])
+def test_invalid_zero_signal_policy(accelerator, policy, batched):
+    mask, pixels = numpy.ones((16, 16), dtype=numpy.int32), numpy.zeros((16, 16))
+    if batched:
+        mask, pixels = [mask, mask], [pixels, pixels]
+    with pytest.raises(ValueError, match="zero_signal_policy must be"):
+        granularity(mask, pixels, zero_signal_policy=policy)
+
+
+def _assert_numba_matches_numpy(mask, pixels, exact, **params):
+    """Numba gives NumPy's values, or raises NumPy's error."""
+    try:
+        expected = numpy_granularity(mask, pixels, **params)
+    except Exception as error:
+        set_accelerator("numba")
+        with pytest.raises(type(error), match=str(error)):
+            granularity(mask, pixels, **params)
+        return
+    set_accelerator("numba")
+    got = granularity(mask, pixels, **params)
+    if exact:
+        assert_results_equal(got, expected)
+    else:
+        _assert_close(got, expected, "numba")
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "shape,label,element_size",
+    [
+        ((0, 17), 1, 1),
+        ((1, 17), 1, 1),
+        ((7, 17), 1, 1),
+        ((17, 7), 1, 1),
+        ((17, 7), 0, 1),
+        ((17, 7), 1, 0),
+        ((1, 17, 15), 1, 1),
+        ((2, 17, 15), 1, 1),
+        ((3, 1, 15), 1, 1),
+        ((4, 17, 15), 0, 1),
+        ((4, 17, 15), 1, 0),
+    ],
+)
+@pytest.mark.parametrize("subsample_size", [0.25, 0.5, 1.0])
+def test_numba_small_and_collapsing_shapes(shape, label, element_size, subsample_size):
+    """Thin, empty, collapsing and singleton-Z images, and no background opening."""
+    mask = numpy.full(shape, label, dtype=numpy.int32)
+    pixels = numpy.random.default_rng(0).random(shape)
+    params = dict(
+        subsample_size=subsample_size, image_sample_size=1.0, element_size=element_size
+    )
+    _assert_numba_matches_numpy(mask, pixels, exact=len(shape) == 3, **params)
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "subsample_size,image_sample_size,dtype,precision",
+    [
+        (1.0, 1.0, numpy.float64, "input"),
+        (0.5, 0.5, numpy.float32, "input"),
+        (0.5, 0.25, numpy.float64, "input"),
+        (0.25, 1.0, numpy.float32, "float64"),
+        (1.0, 0.5, numpy.float32, "input"),
+        (0.5, 0.5, numpy.float16, "float64"),
+        (1.0, 0.5, numpy.float16, "input"),
+    ],
+)
+def test_numba_3d_matches_numpy_bit_for_bit(
+    subsample_size, image_sample_size, dtype, precision
+):
+    mask, pixels = _volume(depth=12 if subsample_size < 0.5 else 9)
+    _assert_numba_matches_numpy(
+        mask,
+        pixels.astype(dtype),
+        exact=True,
+        subsample_size=subsample_size,
+        image_sample_size=image_sample_size,
+        element_size=2,
+        granular_spectrum_length=6,
+        precision=precision,
+    )
+
+
+@requires_numba
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("dtype", [numpy.uint8, numpy.uint64, ">i4"])
+def test_numba_label_dtypes_match_int32(ndim, dtype):
+    set_accelerator("numba")
+    mask, pixels = _scene() if ndim == 2 else _volume()
+    assert_results_equal(
+        granularity(mask.astype(dtype), pixels), granularity(mask, pixels)
+    )
+
+
+@requires_numba
+@pytest.mark.parametrize("image_sample_size", [1.0, 0.5])
+def test_numba_float16_input_precision(image_sample_size):
+    mask, pixels = _scene()
+    mask, pixels = mask[::2, ::2], pixels.astype(numpy.float16)[::2, ::2]
+    params = dict(
+        subsample_size=1.0,
+        image_sample_size=image_sample_size,
+        element_size=1,
+        granular_spectrum_length=3,
+        precision="input",
+    )
+    expected = numpy_granularity(mask, pixels.astype(numpy.float64), **params)
+    set_accelerator("numba")
+    _assert_close(granularity(mask, pixels, **params), expected, "numba")
+
+
+@requires_numba
+def test_numba_float16_subsampling_is_unsupported():
+    mask, pixels = _scene()
+    set_accelerator("numba")
+    with pytest.raises(RuntimeError, match="data type not supported"):
+        granularity(mask, pixels.astype(numpy.float16), subsample_size=0.5)
+
+
+@requires_numba
+@pytest.mark.parametrize("precision", ["input", "float64"])
+def test_numba_mixed_dtype_batch_uses_common_precision(precision):
+    y, x = numpy.mgrid[:80, :80]
+    first = (0.5 + 0.4 * numpy.sin(x / 11) * numpy.cos(y / 13)).astype(numpy.float32)
+    pixels = [first, first.astype(numpy.float64)]
+    mask = numpy.ones(first.shape, numpy.int32)
+    params = dict(subsample_size=0.3, element_size=2, precision=precision)
+    set_accelerator("numba")
+    batch = granularity([mask, mask], pixels, **params)
+    expected = granularity(mask, pixels[1], **params)
+    for result in batch:
+        assert_results_equal(result, expected)
+        assert all(result[key].dtype == expected[key].dtype for key in expected)
+    if precision == "input":
+        # The float32 item is measured in float64, unlike a call on its own.
+        alone = granularity(mask, first, **params)
+        assert any(not numpy.array_equal(batch[0][k], alone[k]) for k in alone)

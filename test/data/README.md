@@ -32,6 +32,24 @@ explicitly widened reference inputs. No live CellProfiler dependency is needed.
 granularity outputs for float32 inputs (#125); its generator lives outside this
 repository, as for the other CellProfiler references.
 
+## Frozen granularity reference
+
+`granularity_reference.json` holds the NumPy `get_granularity` outputs for seven
+small cases: 2D with default and non-default options, objects on the last rows
+and columns at `subsample_size=0.4` (the subsampled grid's last coordinate rounds
+just past its edge), an empty mask, and two 3D volumes. It records the cp_measure
+commit whose `src/` produced it and the NumPy, SciPy and scikit-image versions.
+Before freezing, these outputs were checked against a step-by-step copy of the
+earlier unfused implementation (`map_coordinates` + `ndimage.mean` in the
+spectrum loop) to within 2e-12. It is a regression anchor for the NumPy default
+path, **not** a CellProfiler reference. The inputs are integer patterns rebuilt by
+the tests and checked against stored hashes. Regenerate it, only for an
+intended change of values, from a clean checkout:
+
+```bash
+python test/make_granularity_reference.py --out test/data/granularity_reference.json
+```
+
 ## Costes reference fixtures
 
 `costes_cellprofiler_reference.json` contains 18 cases: three fixed synthetic
