@@ -2,7 +2,6 @@
 
 Size/shape also falls back to 2D for singleton Z; other 3D families retain rank.
 A batch axis is never Z.
-NumPy raw functions remain per-image APIs; Numba additionally accepts batches.
 """
 
 import warnings
@@ -10,7 +9,6 @@ import warnings
 import numpy as np
 import pytest
 
-import cp_measure
 from cp_measure.bulk import get_core_measurements, get_correlation_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
 from conftest import ALL_OFF
@@ -55,27 +53,6 @@ def test_multislice_is_ineligible_even_when_all_slices_are_equal(accelerator, fe
     assert (
         fn(np.repeat(masks[None], 2, axis=0), np.repeat(pixels[None], 2, axis=0)) == {}
     )
-
-
-@pytest.mark.parametrize("feature", TWO_D_ONLY)
-@pytest.mark.parametrize(
-    "container", [list, tuple, np.stack], ids=["list", "tuple", "stacked"]
-)
-@pytest.mark.parametrize("depth", [1, 3])
-def test_numba_batch_matches_individual_volumes(feature, container, depth):
-    pytest.importorskip("numba")
-    cp_measure.set_accelerator("numba")
-    fn = get_core_measurements()[feature]
-    masks, pixels = scene()
-    masks = np.repeat(masks[None], depth, axis=0)
-    pixels = np.repeat(pixels[None], depth, axis=0)
-    # Distinct image contents and object counts must not leak across B.
-    other = np.where(masks == 7, 300, 0).astype(np.int32)
-    ms, ps = [masks, other], [pixels, pixels * 2]
-    got = fn(container(ms), container(ps))
-    assert isinstance(got, list) and len(got) == 2
-    for result, m, p in zip(got, ms, ps):
-        assert_same(result, fn(m, p))
 
 
 @pytest.mark.parametrize("feature", ["radial_distribution", "radial_zernikes"])
@@ -164,21 +141,6 @@ def test_3d_capable_families_preserve_rank_through_featurizer(accelerator, featu
         atol=1e-8,
         equal_nan=True,
     )
-
-
-@pytest.mark.parametrize(
-    "container", [list, tuple, np.stack], ids=["list", "tuple", "stacked"]
-)
-def test_granularity_singleton_z_batch_preserves_numpy_3d_behavior(container):
-    pytest.importorskip("numba")
-    from cp_measure.core.measuregranularity import get_granularity as ref
-    from cp_measure.core.numba.measuregranularity import get_granularity as got
-
-    masks, pixels = scene()
-    masks = np.where(masks == 7, 1, np.where(masks == 91, 2, 0)).astype(np.int32)[None]
-    pixels = pixels[None]
-    for result in got(container([masks, masks]), container([pixels, pixels])):
-        assert_same(result, ref(masks, pixels))
 
 
 @pytest.mark.parametrize(
