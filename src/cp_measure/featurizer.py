@@ -591,7 +591,7 @@ def featurize(
         )
     if not columns:
         warnings.warn(
-            "no enabled feature applies to this input (see the warnings above); "
+            "no enabled feature applies to this input; "
             f"returning {len(all_rows)} rows with 0 feature columns",
             UserWarning,
             stacklevel=2,
