@@ -402,7 +402,10 @@ not change these ranks.
 
 The accelerated path groups paired pixels once per measurement and uses a fused
 float64 kernel. Pearson retains NumPy's mean reductions, including their behavior
-for constant signals. With `precision="float64"`, percentage-threshold metrics
+for nonconstant signals. Pearson returns NaN for singleton objects or a constant
+first channel, including for the slope. With a varying first channel and a
+constant second channel, the slope is zero even though the correlation is
+undefined. With `precision="float64"`, percentage-threshold metrics
 promote float16/float32 inputs per image and use the same float64 kernel.
 
 Float32 inputs, including one float32 channel paired with a float64 one, are also

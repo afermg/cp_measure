@@ -22,6 +22,19 @@ def functions(name):
     return tuple(getattr(mod, f"get_correlation_{name}") for mod in (ref, nb))
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_pearson_undefined_predictor_has_no_runtime_warning(dtype):
+    first = np.array([[0.1, 0.1, 0.1, 0.5, 1.0, 2.0]], dtype=dtype)
+    second = np.array([[1, 2, 3, 4, 3, 3]], dtype=dtype)
+    masks = np.array([[1, 1, 1, 2, 3, 3]], dtype=np.int32)
+    for measure in functions("pearson"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            result = measure(first, second, masks)
+        np.testing.assert_array_equal(result["Correlation_Pearson"], [np.nan] * 3)
+        np.testing.assert_array_equal(result["Correlation_Slope"], [np.nan, np.nan, 0])
+
+
 def assert_parity(name, first, second, masks, **kwargs):
     reference, accelerated = functions(name)
     originals = [x.copy() for x in (first, second, masks)]
