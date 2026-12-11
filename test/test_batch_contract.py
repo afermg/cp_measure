@@ -13,13 +13,13 @@ from inspect import Parameter, signature
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
-from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize
 from cp_measure.bulk import _numba_registries
 from cp_measure.primitives import parallel
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 CORE = [
     "sizeshape",
     "radial_distribution",

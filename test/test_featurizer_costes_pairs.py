@@ -8,18 +8,11 @@ import pytest
 
 import cp_measure
 from cp_measure import bulk, featurizer
-from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.featurizer import featurize, make_featurizer_config
 
-from conftest import ALL_OFF
+from conftest import ALL_OFF, requires_numba
 
-BACKENDS = [
-    pytest.param(None, id="numpy"),
-    pytest.param(
-        "numba", marks=pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
-    ),
-]
 CHANNELS = ["Zeta", "Alpha", "Mu"]  # Orientation follows axis order, not sorting.
 OBJECTS = ["cells", "nuclei"]
 KEYS = {
@@ -62,7 +55,6 @@ def pairs_for(name, mode):
     return list(iterator(range(len(CHANNELS)), 2))
 
 
-@pytest.mark.parametrize("accelerator", BACKENDS)
 @pytest.mark.parametrize("mode", ["unordered", "ordered"])
 @pytest.mark.parametrize("scope", ["object", "image"])
 @pytest.mark.parametrize("precision", ["input", "float64"])
@@ -70,7 +62,6 @@ def pairs_for(name, mode):
 def test_execution_and_direct_values(
     monkeypatch, accelerator, mode, scope, precision, is_3d
 ):
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
     # The per-family call plan; the fused numba path has its own test.
     monkeypatch.setattr(featurizer, "_fused_correlation", lambda *_: None)
     funcs = bulk.get_correlation_measurements(sanitize=False)
@@ -190,9 +181,7 @@ def test_default_keeps_both_forward_coefficients_without_reverse_calls(monkeypat
     np.testing.assert_array_equal(values, [[12, 102, 13, 103, 23, 203]])
 
 
-@pytest.mark.parametrize("accelerator", BACKENDS)
-def test_new_default_is_exact_subset_of_ordered_results(monkeypatch, accelerator):
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
+def test_new_default_is_exact_subset_of_ordered_results(accelerator):
     image, masks = inputs()
     cfg = config()
     values, columns, rows = featurize(image, masks, cfg)
@@ -231,9 +220,7 @@ def test_invalid_plain_config_even_with_costes_disabled(mode, nchannels):
         featurize(image[:, :nchannels], masks, cfg)
 
 
-@pytest.mark.parametrize("accelerator", BACKENDS)
-def test_empty_fov_and_auto_names(monkeypatch, accelerator):
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
+def test_empty_fov_and_auto_names(accelerator):
     image, masks = inputs()
     masks[0] = 0
     cfg = config()
@@ -248,7 +235,7 @@ def test_empty_fov_and_auto_names(monkeypatch, accelerator):
     assert "Correlation_Costes_2__ch2__ch0" not in columns
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@requires_numba
 @pytest.mark.parametrize("dtype", [np.uint8, np.float16, np.float32, ">f8"])
 @pytest.mark.parametrize(
     "options",
@@ -266,7 +253,7 @@ def test_empty_fov_and_auto_names(monkeypatch, accelerator):
 def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, options):
     # Pearson, Manders, RWC and Costes share one numba call per mask; families whose
     # parameters differ run on their own. Either way the output is bit-identical.
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    cp_measure.set_accelerator("numba")
     image, masks = inputs(False)
     masks[:, 0, 6:12, :] = 42  # 78 pixels: Costes runs its grid search
     if dtype is not np.uint8:
@@ -294,10 +281,10 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
     np.testing.assert_array_equal(fused[0], separate[0])
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
-def test_fused_numba_correlations_reject_invalid_rank_scope(monkeypatch):
+@requires_numba
+def test_fused_numba_correlations_reject_invalid_rank_scope():
     # The fused call must raise like the public RWC, not fall back to "object".
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    cp_measure.set_accelerator("numba")
     image, masks = inputs(False)
     cfg = config(
         correlation_costes=False, correlation_rwc_params={"rank_scope": "bogus"}
@@ -306,12 +293,12 @@ def test_fused_numba_correlations_reject_invalid_rank_scope(monkeypatch):
         featurize(image.astype(np.float32), masks, cfg)
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@requires_numba
 @pytest.mark.parametrize("scale_max", [255, 2**21])  # 2**21: no grid search
 def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max):
     # The fused call canonicalizes each channel once and shares its grid entries
     # across the pairs it is first in; objects of 64+ pixels take the grid search.
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    cp_measure.set_accelerator("numba")
     rng = np.random.default_rng(3)
     base = rng.random((1, 1, 40, 40))
     image = np.clip(base + 0.3 * rng.random((1, 5, 40, 40)), 0, 1)

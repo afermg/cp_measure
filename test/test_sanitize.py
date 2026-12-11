@@ -2,9 +2,9 @@
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 import cp_measure
-from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize, sanitize_masks
 from cp_measure.bulk import get_core_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
@@ -190,14 +190,12 @@ def test_sanitize_dense_batch_is_not_copied():
     "backend",
     [
         None,
-        pytest.param(
-            "numba", marks=pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
-        ),
+        pytest.param("numba", marks=requires_numba),
     ],
     ids=["numpy", "numba"],
 )
-def test_featurizer_accepts_uint64_masks(monkeypatch, dtype, backend):
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", backend)
+def test_featurizer_accepts_uint64_masks(dtype, backend):
+    cp_measure.set_accelerator(backend)
     image = np.random.default_rng(0).random((1, 2, 64, 64), dtype=np.float32)
     masks = _three_objects((1, 3, 2))[None, None]
     labels = (5, 2**63 + 9, 2**64 - 1)

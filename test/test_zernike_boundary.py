@@ -204,24 +204,20 @@ def test_featurizer_forwards_boundary_policy(
 ):
     masks, pixels = scene
     expected = measurement(masks, pixels, legacy_boundary=legacy_boundary)
-    previous = cp_measure._ACCELERATOR
-    try:
-        cp_measure.set_accelerator(None if backend == "numpy" else "numba")
-        config = make_featurizer_config(
-            ["DNA"],
-            **{
-                **ALL_OFF,
-                feature: True,
-                feature + "_params": {"legacy_boundary": legacy_boundary},
-            },
-        )
-        values, columns, rows = featurize(
-            pixels[None, None],
-            masks[None, None],
-            config,
-        )
-    finally:
-        cp_measure.set_accelerator(previous)
+    cp_measure.set_accelerator(None if backend == "numpy" else "numba")
+    config = make_featurizer_config(
+        ["DNA"],
+        **{
+            **ALL_OFF,
+            feature: True,
+            feature + "_params": {"legacy_boundary": legacy_boundary},
+        },
+    )
+    values, columns, rows = featurize(
+        pixels[None, None],
+        masks[None, None],
+        config,
+    )
     assert len(rows) == 2
     assert len(columns) == len(expected)
     np.testing.assert_allclose(

@@ -4,9 +4,8 @@ import numpy
 import pytest
 import skimage.measure
 
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+from conftest import requires_numba
 
 
 def _square_objects(size, n, gap_frac=0.7):
@@ -431,23 +430,19 @@ def test_get_sizeshape_bulk_and_featurizer_label_mapping():
     before = masks.copy()
     pixels = numpy.ones(masks.shape)
     config = make_featurizer_config(["DNA"], **{**ALL_OFF, "sizeshape": True})
-    previous = cp_measure._ACCELERATOR
-    try:
-        cp_measure.set_accelerator(None)
-        ref = get_core_measurements()["sizeshape"](masks, pixels)
-        ref_data, ref_columns, ref_rows = featurize(
-            pixels[None, None], masks[None, None], config
-        )
-        cp_measure.set_accelerator("numba")
-        got = get_core_measurements()["sizeshape"](masks, pixels)
-        data, columns, rows = featurize(pixels[None, None], masks[None, None], config)
-        _assert_features_equal(got, ref)
-        assert columns == ref_columns
-        assert rows == ref_rows
-        assert [row[-1] for row in rows] == [7, 99]
-        numpy.testing.assert_allclose(
-            data, ref_data, rtol=1e-12, atol=1e-12, equal_nan=True
-        )
-    finally:
-        cp_measure.set_accelerator(previous)
+    cp_measure.set_accelerator(None)
+    ref = get_core_measurements()["sizeshape"](masks, pixels)
+    ref_data, ref_columns, ref_rows = featurize(
+        pixels[None, None], masks[None, None], config
+    )
+    cp_measure.set_accelerator("numba")
+    got = get_core_measurements()["sizeshape"](masks, pixels)
+    data, columns, rows = featurize(pixels[None, None], masks[None, None], config)
+    _assert_features_equal(got, ref)
+    assert columns == ref_columns
+    assert rows == ref_rows
+    assert [row[-1] for row in rows] == [7, 99]
+    numpy.testing.assert_allclose(
+        data, ref_data, rtol=1e-12, atol=1e-12, equal_nan=True
+    )
     numpy.testing.assert_array_equal(masks, before)

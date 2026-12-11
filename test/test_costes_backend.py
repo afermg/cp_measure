@@ -5,14 +5,14 @@ import warnings
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 import cp_measure
 from cp_measure import bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.core import measurecolocalization as ref
 from test_costes import FIXTURES, arrays
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 MODES = (ref.M_FASTER, ref.M_FAST, ref.M_ACCURATE)
 
 
@@ -287,19 +287,16 @@ def test_costes_bulk_and_featurizer_forwarding(is_3d, precision, scope):
             "scope": scope,
         },
     )
-    try:
-        cp_measure.set_accelerator(None)
-        expected = featurize(images, labels, config, is_3d=is_3d)
-        cp_measure.set_accelerator("numba")
-        assert (
-            "numba"
-            in bulk.get_correlation_measurements(sanitize=False)["costes"].__module__
-        )
-        actual = featurize(images, labels, config, is_3d=is_3d)
-        assert actual[1:] == expected[1:]
-        np.testing.assert_allclose(actual[0], expected[0], rtol=1e-12, atol=1e-12)
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator(None)
+    expected = featurize(images, labels, config, is_3d=is_3d)
+    cp_measure.set_accelerator("numba")
+    assert (
+        "numba"
+        in bulk.get_correlation_measurements(sanitize=False)["costes"].__module__
+    )
+    actual = featurize(images, labels, config, is_3d=is_3d)
+    assert actual[1:] == expected[1:]
+    np.testing.assert_allclose(actual[0], expected[0], rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("mode", MODES)

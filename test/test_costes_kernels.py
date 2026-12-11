@@ -11,9 +11,8 @@ import scipy.stats
 
 import cp_measure.core.measurecolocalization as ref
 from cp_measure.primitives._segment_numba import numpy_sum_chunk
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+from conftest import requires_numba
 
 
 def _obj(seed, n=200):
