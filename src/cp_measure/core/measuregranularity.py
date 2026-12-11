@@ -61,7 +61,7 @@ import skimage.morphology
 from cp_measure._precision import Precision, promote_float_pixels
 from cp_measure.utils import _ensure_np_array as fix
 from numpy.typing import NDArray
-from cp_measure.primitives.shapes import batch_dispatch
+from cp_measure.primitives.shapes import batch_dispatch, each_volume
 
 
 def _make_fused_upsample_mean(
@@ -231,6 +231,7 @@ def get_granularity(
     """
     if zero_signal_policy not in ("nan", "epsilon_floor"):
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
+    each_volume(mask, pixels)  # labels and pixels must share one shape, as in numba
     # Promote before every resampling/morphology/subtraction stage, not just
     # the final reduction. Preserve the stored acquisition values exactly.
     pixels = promote_float_pixels(pixels, precision)
