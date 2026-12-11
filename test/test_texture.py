@@ -1,0 +1,106 @@
+"""Haralick texture: degenerate objects, dimensionality and input validation."""
+
+import numpy as np
+import pytest
+from conftest import (
+    SIZE_2D,
+    _stamp_objects_2d,
+    assert_results_equal,
+    get_rng,
+    requires_numba,
+)
+
+import cp_measure
+from cp_measure.bulk import get_core_measurements
+
+
+@pytest.fixture
+def texture(accelerator):
+    return get_core_measurements()["texture"]
+
+
+def _scene():
+    masks = np.zeros((SIZE_2D, SIZE_2D), np.int32)
+    _stamp_objects_2d(masks, n_objects=3)
+    return masks, get_rng().random((SIZE_2D, SIZE_2D))
+
+
+def _feature(result, name):
+    """One feature over all directions, ``(n_directions, n_objects)``."""
+    return np.array([v for k, v in result.items() if k.split("_")[0] == name])
+
+
+@pytest.mark.parametrize(
+    "size, scale", [(12, 3), (8, 1), (10, 2)], ids=["T=216", "T=98", "T=162"]
+)
+def test_uniform_object_is_perfectly_correlated(texture, size, scale):
+    """A uniform object has zero variance: Correlation is 1 and InfoMeas1 is 0.
+
+    The pair count T decides whether ``1 / T`` round-trips exactly. At T=98 a
+    reciprocal leaves a residual variance, the zero-variance guard misses and
+    Correlation comes back ~1e15.
+    """
+    masks = np.ones((size, size), np.int32)
+    got = texture(masks, np.full(masks.shape, 5 / 255), scale=scale)
+    np.testing.assert_array_equal(_feature(got, "Correlation"), 1.0)
+    np.testing.assert_array_equal(_feature(got, "InfoMeas1"), 0.0)
+
+
+def test_object_without_pairs_is_nan(texture):
+    """Zero grey levels are not paired, so an object of zeros has no GLCM."""
+    masks = np.zeros((20, 20), np.int32)
+    masks[2:12, 2:12] = 1
+    masks[14:19, 14:19] = 2
+    pixels = np.where(masks == 2, 0.5, 0.0)
+    got = texture(masks, pixels)
+    assert all(np.isnan(values[0]) for values in got.values())
+    assert all(np.isfinite(values[1]) for values in got.values())
+
+
+def test_single_slice_volume_measures_13_directions(texture):
+    masks, pixels = _scene()
+    directions_2d = {key.split("_")[2] for key in texture(masks, pixels)}
+    volume = texture(masks[np.newaxis], pixels[np.newaxis])
+    assert directions_2d == {f"{d:02d}" for d in range(4)}
+    assert {key.split("_")[2] for key in volume} == {f"{d:02d}" for d in range(13)}
+
+
+@requires_numba
+@pytest.mark.parametrize("case", ["scale2_gray128", "independent_pairs"])
+def test_numba_matches_numpy(case):
+    if case == "scale2_gray128":
+        masks, pixels = _scene()
+        kwargs = dict(scale=2, gray_levels=128)
+    else:
+        # The horizontal GLCM is proportional to [[4, 2], [2, 1]], the outer
+        # product of its marginals, so InfoMeas2 is zero up to round-off.
+        row = np.array([1, 1, 1, 1, 1, 2, 1, 2, 2, 1], dtype=np.uint8)
+        pixels = np.tile(row, (4, 1))
+        masks = np.ones(pixels.shape, dtype=np.int32)
+        kwargs = dict(scale=1)
+    expected = get_core_measurements()["texture"](masks, pixels, **kwargs)
+    cp_measure.set_accelerator("numba")
+    got = get_core_measurements()["texture"](masks, pixels, **kwargs)
+    # Variance and Correlation use the centred form where mahotas uses
+    # dot(px, k**2) - ux**2, differing by ~1e-6 relative on low-contrast objects.
+    # InfoMeas2 amplifies round-off near zero.
+    loose = ("Variance", "Correlation")
+    rtol = {k: 1e-5 if k.startswith(loose) else 1e-6 for k in expected}
+    atol = {k: 1e-7 if k.startswith("InfoMeas2") else 1e-8 for k in expected}
+    assert_results_equal(got, expected, rtol=rtol, atol=atol)
+
+
+def test_mask_and_pixels_shape_mismatch_raises(texture):
+    """A 2D mask over a 3D stack must not measure z=0 and drop the rest."""
+    masks, _ = _scene()
+    with pytest.raises(ValueError, match="same shape"):
+        texture(masks, get_rng().random((4, SIZE_2D, SIZE_2D)))
+
+
+@pytest.mark.parametrize("scale", [0, -3])
+def test_non_positive_scale_raises(texture, scale):
+    """A negative scale would walk the other way under a ``_-3_`` key, and
+    scale 0 pairs every pixel with itself."""
+    masks, pixels = _scene()
+    with pytest.raises(ValueError, match="scale"):
+        texture(masks, pixels, scale=scale)
