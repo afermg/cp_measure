@@ -1,114 +1,460 @@
-"""Golden + edge tests for the vectorised numpy ``get_zernike``.
+"""Shape and radial Zernikes: centrosome references, boundary policy and Numba edge cases."""
 
-The vectorised implementation avoids centrosome's full (H, W, K) scatter and the per-channel
-``scipy.ndimage.sum``; it must match ``centrosome.zernike.zernike`` (called with the actual
-label values) to floating-point round-off. Existing ``test_core_measurements`` already covers
-shape / 3D-empty; here we lock the numerical result and the edge cases.
-"""
-
-import numpy
+import numpy as np
 import pytest
-from centrosome import zernike
-from conftest import onto_unit_disk
+import scipy.ndimage
+from centrosome import cpmorphology, zernike
+from skimage.measure import label
 
-from cp_measure.core.measureobjectsizeshape import get_zernike
-from cp_measure.utils import _zernike_scores
+from conftest import ALL_OFF, onto_unit_disk, requires_numba
+from cp_measure import set_accelerator
+from cp_measure.bulk import get_core_measurements
+from cp_measure.core.measureobjectintensitydistribution import (
+    M_CATEGORY,
+    get_radial_zernikes as numpy_radial,
+)
+from cp_measure.core.measureobjectsizeshape import get_zernike as numpy_shape
+from cp_measure.featurizer import featurize, make_featurizer_config
+from cp_measure.utils import masks_to_ijv
 
-ATOL = 1e-10  # >> the ~2e-16 round-off observed, << any real signal
+FEATURES = ["zernike", "radial_zernikes"]
+# (rtol, atol) against centrosome or NumPy; Numba sums in another order.
+TOLERANCE = {None: (1e-9, 1e-10), "numba": (1e-6, 1e-8)}
 
 
-def _reference(masks, zernike_numbers=9, *, legacy_boundary=False):
-    """centrosome's ``zernike.zernike`` with the real label values as indices, step by
-    step, keeping pixels that lie on the enclosing circle (see ``onto_unit_disk``)."""
-    uniq = numpy.unique(masks)
+def measure(feature, masks, pixels, *args, **kwargs):
+    """``feature`` of the selected backend."""
+    fn = get_core_measurements(sanitize=False)[feature]
+    return fn(masks, pixels, *args, **kwargs)
+
+
+def shape_reference(masks, degree=9, *, legacy_boundary=False):
+    """centrosome's ``zernike.zernike`` with the real label values as indices, step
+    by step, keeping pixels on the enclosing circle (see ``onto_unit_disk``)."""
+    uniq = np.unique(masks)
     uniq = uniq[uniq > 0]
-    zidx = zernike.get_zernike_indexes(zernike_numbers + 1)
+    zidx = zernike.get_zernike_indexes(degree + 1)
     if legacy_boundary:
         score = zernike.zernike(zidx, masks, uniq)
-        return {
-            f"Zernike_{n}_{m}": score[:, index] for index, (n, m) in enumerate(zidx)
-        }
+        return {f"Zernike_{n}_{m}": score[:, i] for i, (n, m) in enumerate(zidx)}
     centers, radii = zernike.minimum_enclosing_circle(masks, uniq)
-    reverse = numpy.full(masks.max() + 1, -1)
-    reverse[uniq] = numpy.arange(len(uniq))
+    reverse = np.full(masks.max() + 1, -1)
+    reverse[uniq] = np.arange(len(uniq))
     mask = reverse[masks] != -1
-    y, x = numpy.mgrid[0 : masks.shape[0], 0 : masks.shape[1]].astype(float)
+    y, x = np.mgrid[0 : masks.shape[0], 0 : masks.shape[1]].astype(float)
     rows = reverse[masks[mask]]
     xm, ym = onto_unit_disk(
         (x[mask] - centers[rows, 1]) / radii[rows],
         (y[mask] - centers[rows, 0]) / radii[rows],
     )
-    x, y = numpy.zeros_like(x), numpy.zeros_like(y)
+    x, y = np.zeros_like(x), np.zeros_like(y)
     x[mask], y[mask] = xm, ym
     zf = zernike.construct_zernike_polynomials(x, y, zidx, mask)
     score = zernike.score_zernike(zf, radii, masks, uniq)
     return {f"Zernike_{n}_{m}": score[:, i] for i, (n, m) in enumerate(zidx)}
 
 
-def _assert_matches(masks, zernike_numbers=9):
-    ref = _reference(masks, zernike_numbers)
-    got = get_zernike(masks, None, zernike_numbers)
-    assert list(got) == list(ref), "key set / order changed"
-    for k in ref:
-        assert got[k].shape == ref[k].shape, k
-        assert numpy.allclose(got[k], ref[k], atol=ATOL, rtol=1e-10, equal_nan=True), (
-            f"{k}: max|diff|={numpy.nanmax(numpy.abs(got[k] - ref[k]))}"
+def radial_reference(labels, pixels, degree=9, *, legacy_boundary=False):
+    """The intensity-weighted moments from centrosome's circle and basis."""
+    zidx = zernike.get_zernike_indexes(degree + 1)
+    ul = np.unique(labels)
+    ul = ul[ul > 0]
+    out = {}
+    if len(ul) == 0:
+        for n, m in zidx:
+            out[f"{M_CATEGORY}_ZernikeMagnitude_{n}_{m}"] = np.zeros(0)
+            out[f"{M_CATEGORY}_ZernikePhase_{n}_{m}"] = np.zeros(0)
+        return out
+    ij, r = cpmorphology.minimum_enclosing_circle(labels, ul)
+    ijv = masks_to_ijv(labels)
+    pos = ijv[:, 2] - 1
+    yx = (ijv[:, :2] - ij[pos]) / r[pos, np.newaxis]
+    xm, ym = yx[:, 1], yx[:, 0]
+    if not legacy_boundary:
+        xm, ym = onto_unit_disk(xm, ym)
+    z = zernike.construct_zernike_polynomials(xm, ym, zidx)
+    w = pixels[ijv[:, 0], ijv[:, 1]]
+    areas = np.bincount(pos, minlength=len(ul)).astype(float)
+    for i, (n, m) in enumerate(zidx):
+        vr = np.bincount(pos, weights=w * z[:, i].real, minlength=len(ul))
+        vi = np.bincount(pos, weights=w * z[:, i].imag, minlength=len(ul))
+        out[f"{M_CATEGORY}_ZernikeMagnitude_{n}_{m}"] = (
+            np.sqrt(vr * vr + vi * vi) / areas
         )
+        out[f"{M_CATEGORY}_ZernikePhase_{n}_{m}"] = np.arctan2(vr, vi)
+    return out
 
 
-def _generate_square_objects(size, n, gap_frac=0.75):
-    masks = numpy.zeros((size, size), numpy.int32)
-    step = size // n
-    obj = int(step * gap_frac)
-    lab = 0
-    for a in range(n):
-        for b in range(n):
-            lab += 1
-            masks[a * step : a * step + obj, b * step : b * step + obj] = lab
-    return masks
+def reference(feature, masks, pixels, degree=9, *, legacy_boundary=False):
+    if feature == "zernike":
+        return shape_reference(masks, degree, legacy_boundary=legacy_boundary)
+    return radial_reference(masks, pixels, degree, legacy_boundary=legacy_boundary)
 
 
-@pytest.mark.parametrize("zernike_numbers", [5, 9, 14])
-def test_zernike_matches_centrosome_irregular(zernike_numbers):
-    # Irregular blobs of varied size/position cover the single- and multi-object cases;
-    # sweeping the zernike number checks the basis truncation across degrees.
-    rng = numpy.random.default_rng(0)
-    masks = numpy.zeros((128, 128), numpy.int32)
-    for lab, (cy, cx) in enumerate(rng.integers(20, 108, size=(6, 2)), 1):
-        yy, xx = numpy.mgrid[0:128, 0:128]
-        masks[(yy - cy) ** 2 + (xx - cx) ** 2 < rng.integers(40, 120)] = lab
-    _assert_matches(masks, zernike_numbers)
+def assert_zernike_equal(got, expected, *, rtol=0.0, atol=0.0):
+    """Same keys, shapes and dtypes; values close, phases modulo 2 pi.
+
+    A phase is atan2 of round-off when its moment is zero by symmetry, so phases
+    are compared only above each object's noise floor.
+    """
+    assert list(got) == list(expected)
+    magnitudes = [
+        np.where(np.isfinite(v), v, 0)
+        for k, v in expected.items()
+        if "Magnitude" in k and v.size
+    ]
+    scale = np.maximum.reduce(magnitudes) if magnitudes else 0
+    for key, want in expected.items():
+        assert got[key].shape == want.shape and got[key].dtype == want.dtype, key
+        if "Phase" not in key:
+            np.testing.assert_allclose(
+                got[key], want, rtol=rtol, atol=atol, equal_nan=True, err_msg=key
+            )
+            continue
+        np.testing.assert_array_equal(np.isnan(got[key]), np.isnan(want), err_msg=key)
+        magnitude = expected[key.replace("Phase", "Magnitude")]
+        defined = np.isfinite(magnitude) & (magnitude > 1e-9 * scale)
+        wrapped = np.angle(np.exp(1j * (got[key] - want)[defined]))
+        np.testing.assert_allclose(wrapped, 0, atol=max(atol, 1e-7), err_msg=key)
 
 
-def test_zernike_object_touching_edge():
-    masks = numpy.zeros((64, 64), numpy.int32)
-    masks[0:20, 0:20] = 1  # clipped at the top-left corner
-    masks[40:64, 40:64] = 2  # clipped at the bottom-right corner
-    _assert_matches(masks)
+def mask_scene(kind):
+    m = np.zeros((32, 40), np.int32)
+    if kind == "empty":
+        return m
+    if kind == "single_pixel":
+        m[3, 4] = 1
+        m[12:22, 20:30] = 2
+    elif kind == "two_pixels":
+        m[3, 4:6] = 1
+    elif kind == "line":
+        m[3, 4:24] = 1
+    elif kind == "edge":
+        m[0:12, 0:12] = 1
+        m[18:32, 26:40] = 2
+    elif kind == "edge_hole":
+        m[:20, :15] = 1
+        m[5:12, 3:8] = 0
+        m[20:, 29:] = 2
+    elif kind == "disconnected":
+        m[2:5, 3:8] = 1
+        m[25:30, 30:35] = 1
+    elif kind == "irregular":
+        rng = np.random.default_rng(0)
+        yy, xx = np.mgrid[:32, :40]
+        for lab, (cy, cx) in enumerate(rng.integers(6, 30, size=(4, 2)), 1):
+            m[(yy - cy) ** 2 + (xx - cx) ** 2 < rng.integers(10, 40)] = lab
+    else:
+        raise ValueError(kind)
+    return m
 
 
-def test_zernike_single_pixel_object():
-    # minimum_enclosing_circle radius -> 0, so both paths divide by zero identically.
-    masks = numpy.zeros((32, 32), numpy.int32)
-    masks[16, 16] = 1
-    masks[5:15, 5:15] = 2  # a normal object alongside the degenerate one
-    _assert_matches(masks)
+def signed_pixels(shape, seed=12):
+    return np.random.default_rng(seed).random(shape) - 0.5
 
 
-def test_zernike_empty_mask():
-    masks = numpy.zeros((40, 40), numpy.int32)
-    got = get_zernike(masks, None)
-    zidx = zernike.get_zernike_indexes(9 + 1)
-    assert list(got) == [f"Zernike_{n}_{m}" for n, m in zidx]
-    assert all(v.shape == (0,) for v in got.values())
+@pytest.fixture
+def scene():
+    masks = np.zeros((24, 32), dtype=np.int32)
+    masks[3:7, 5:9] = 1
+    masks[12:19, 20:27] = 2
+    return masks, np.random.default_rng(137).random(masks.shape)
 
 
-def test_zernike_scores_unit_weight_equals_unweighted():
-    # The weight=None path (shape moments) used by get_zernike vs an explicit unit weight,
-    # the path the intensity-weighted radial Zernikes (PR #75) take.
-    masks = _generate_square_objects(128, 3)
-    zidx = zernike.get_zernike_indexes(9 + 1)
-    r0, i0, _rad0, c0 = _zernike_scores(masks, zidx)
-    r1, i1, _rad1, c1 = _zernike_scores(masks, zidx, weight=numpy.ones(masks.shape))
-    assert numpy.allclose(r0, r1) and numpy.allclose(i0, i1)
-    assert numpy.array_equal(c0, c1)
+@pytest.mark.parametrize("feature", FEATURES)
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "irregular",
+        "edge",
+        "edge_hole",
+        "single_pixel",
+        "two_pixels",
+        "line",
+        "disconnected",
+        "empty",
+    ],
+)
+def test_matches_centrosome(accelerator, feature, kind):
+    masks = mask_scene(kind)
+    pixels = signed_pixels(masks.shape)
+    with np.errstate(all="ignore"):
+        expected = reference(feature, masks, pixels)
+        got = measure(feature, masks, pixels)
+    rtol, atol = TOLERANCE[accelerator]
+    assert_zernike_equal(got, expected, rtol=rtol, atol=atol)
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+@pytest.mark.parametrize("degree", [0, 5, 14])
+def test_degree_truncates_the_basis(accelerator, feature, degree):
+    masks = mask_scene("irregular")
+    pixels = signed_pixels(masks.shape)
+    rtol, atol = TOLERANCE[accelerator]
+    assert_zernike_equal(
+        measure(feature, masks, pixels, degree),
+        reference(feature, masks, pixels, degree),
+        rtol=rtol,
+        atol=atol,
+    )
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+@pytest.mark.parametrize("degree", [0, 5, 9])
+def test_legacy_matches_unmodified_centrosome(accelerator, feature, scene, degree):
+    expected = reference(feature, *scene, degree, legacy_boundary=True)
+    actual = measure(feature, *scene, degree, legacy_boundary=True)
+    assert_zernike_equal(actual, expected, rtol=1e-9, atol=1e-10)
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+def test_legacy_keeps_pixels_on_the_circle(accelerator, feature):
+    # The corners of a 7 x 5 rectangle have r^2 of exactly 1.0, which the strict
+    # legacy cutoff keeps; a fused multiply-add in r^2 rounds them just outside.
+    masks = np.zeros((9, 7), dtype=np.int32)
+    masks[1:8, 1:6] = 1
+    pixels = np.random.default_rng(0).random(masks.shape)
+    expected = reference(feature, masks, pixels, legacy_boundary=True)
+    actual = measure(feature, masks, pixels, legacy_boundary=True)
+    assert_zernike_equal(actual, expected, rtol=1e-9, atol=1e-10)
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+def test_default_boundary_keeps_more_pixels_than_legacy(accelerator, feature, scene):
+    corrected = measure(feature, *scene, legacy_boundary=False)
+    assert_zernike_equal(measure(feature, *scene), corrected)
+    legacy = measure(feature, *scene, legacy_boundary=True)
+    name = (
+        "Zernike_0_0" if feature == "zernike" else f"{M_CATEGORY}_ZernikeMagnitude_0_0"
+    )
+    assert np.all(corrected[name] > legacy[name])
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+@pytest.mark.parametrize("legacy_boundary", [False, True])
+def test_batch_items_are_independent_of_mode_and_each_other(
+    accelerator, feature, scene, legacy_boundary
+):
+    masks, pixels = scene
+    other_pixels = pixels * 0.5
+    for array in (masks, pixels, other_pixels):
+        array.flags.writeable = False
+    batch = [masks, masks], [pixels, other_pixels]
+    options = dict(legacy_boundary=legacy_boundary)
+    if accelerator == "numba":
+        options["max_workers"] = 2
+    actual = measure(feature, *batch, **options)
+    measure(feature, *batch, legacy_boundary=not legacy_boundary)
+    repeated = measure(feature, *batch, **options)
+    for index, image in enumerate((pixels, other_pixels)):
+        expected = measure(feature, masks, image, legacy_boundary=legacy_boundary)
+        assert_zernike_equal(actual[index], expected)
+        assert_zernike_equal(repeated[index], expected)
+    for name in actual[0]:
+        assert not np.shares_memory(actual[0][name], actual[1][name])
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+@pytest.mark.parametrize(
+    "masks",
+    [np.zeros((0, 0), np.int32), np.zeros((8, 8), np.int32), np.zeros((8, 8), bool)],
+    ids=["zero-size", "no-objects", "bool"],
+)
+def test_empty_masks_give_empty_features(accelerator, feature, masks):
+    result = measure(feature, masks, np.zeros(masks.shape))
+    edge = mask_scene("edge")
+    assert list(result) == list(reference(feature, edge, signed_pixels(edge.shape)))
+    assert all(values.shape == (0,) for values in result.values())
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+def test_featurizer_forwards_boundary_policy(accelerator, feature, scene):
+    masks, pixels = scene
+    expected = measure(feature, masks, pixels, legacy_boundary=True)
+    config = make_featurizer_config(
+        ["DNA"],
+        **{**ALL_OFF, feature: True, feature + "_params": {"legacy_boundary": True}},
+    )
+    values, columns, rows = featurize(pixels[None, None], masks[None, None], config)
+    assert len(rows) == 2 and len(columns) == len(expected)
+    np.testing.assert_allclose(
+        values, np.column_stack(list(expected.values())), equal_nan=True
+    )
+
+
+def test_values_do_not_depend_on_object_position(accelerator):
+    """The enclosing circle passes exactly through 2-3 boundary pixels (r^2 == 1);
+    whether they count must not depend on how rounding falls at the object's
+    absolute coordinates."""
+    rng = np.random.default_rng(7)
+    side, n_blobs = 40, 24
+    blobs = scipy.ndimage.gaussian_filter(rng.random((n_blobs * side, side)), 2) > 0.5
+    objects = label(blobs).astype(np.int32)
+    pixels = rng.random(objects.shape)
+
+    def placed(row, col):
+        labels = np.zeros((row + objects.shape[0] + 1, col + side + 1), np.int32)
+        image = np.zeros(labels.shape)
+        labels[row : row + objects.shape[0], col : col + side] = objects
+        image[row : row + objects.shape[0], col : col + side] = pixels
+        return labels, image
+
+    near, far = placed(3, 5), placed(2003, 3001)
+    for feature in FEATURES:
+        result_near, result_far = measure(feature, *near), measure(feature, *far)
+        assert list(result_near) == list(result_far)
+        for key in result_near:
+            np.testing.assert_allclose(
+                result_near[key], result_far[key], rtol=1e-9, atol=1e-12, err_msg=key
+            )
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+@pytest.mark.parametrize("legacy_boundary", [False, True])
+def test_objects_do_not_depend_on_other_objects(accelerator, feature, legacy_boundary):
+    """Removing another object, or changing its size, leaves an object's values
+    bit for bit unchanged."""
+    labels = np.zeros((80, 160), np.int32)
+    labels[10:13, 5 : 5 + 37] = 1  # a strip ahead of the others in label order
+    yy, xx = np.mgrid[:80, :160]
+    labels[(yy - 40) ** 2 / 300 + (xx - 60) ** 2 / 500 < 1] = 2
+    labels[(yy - 50) ** 2 / 200 + (xx - 125) ** 2 / 150 < 1] = 3
+    pixels = np.random.default_rng(7).random(labels.shape)
+    shorter = labels.copy()
+    shorter[10:13, 30:42] = 0
+    fewer = labels.copy()
+    fewer[labels == 3] = 0
+    options = dict(legacy_boundary=legacy_boundary)
+    full = measure(feature, labels, pixels, **options)
+    for other, kept in ((shorter, [1, 2]), (fewer, [0, 1])):
+        part = measure(feature, other, pixels, **options)
+        for key in full:
+            np.testing.assert_array_equal(part[key][kept], full[key][kept], err_msg=key)
+
+
+def _numba(feature, *args, **kwargs):
+    set_accelerator("numba")
+    return measure(feature, *args, **kwargs)
+
+
+@requires_numba
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+@pytest.mark.parametrize("location", ["inside", "outside"])
+def test_numba_nonfinite_weights(value, location):
+    mask = mask_scene("edge_hole")
+    pixels = np.ones(mask.shape)
+    pixels[(10, 11) if location == "inside" else (31, 0)] = value
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(mask, pixels)
+        got = _numba("radial_zernikes", mask, pixels)
+    assert_zernike_equal(got, expected, rtol=1e-6, atol=1e-8)
+
+
+@requires_numba
+@pytest.mark.parametrize("scale", [0, 1e-12, 2**24])
+def test_numba_phase_across_intensity_scales(scale):
+    mask = mask_scene("irregular")
+    pixels = np.random.default_rng(41).random(mask.shape) * scale
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(mask, pixels)
+    got = _numba("radial_zernikes", mask, pixels)
+    assert_zernike_equal(got, expected, rtol=1e-6, atol=1e-8)
+
+
+@requires_numba
+@pytest.mark.parametrize("other_scale", [1e12, np.inf])
+@pytest.mark.parametrize("dim_object", [0, 1])
+def test_numba_bright_object_keeps_dim_object_phase(other_scale, dim_object):
+    mask = mask_scene("edge_hole")
+    pixels = np.random.default_rng(41).random(mask.shape)
+    pixels[mask == 2 - dim_object] *= other_scale
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(mask, pixels)
+        got = _numba("radial_zernikes", mask, pixels)
+    assert_zernike_equal(got, expected, rtol=1e-6, atol=1e-8)
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "feature,dtype", [("zernike", np.float64), ("radial_zernikes", np.float32)]
+)
+def test_numba_noncontiguous_inputs(feature, dtype):
+    mask = mask_scene("edge_hole")[::-1, ::-1]
+    pixels = (np.random.default_rng(4).random(mask.shape) * 100).astype(dtype)[:, ::-1]
+    expected = measure(feature, mask, pixels)
+    assert_zernike_equal(_numba(feature, mask, pixels), expected, rtol=1e-6, atol=1e-8)
+
+
+@requires_numba
+@pytest.mark.parametrize("legacy_boundary", [False, True])
+def test_numba_float16_pixels(scene, legacy_boundary):
+    masks, pixels = scene
+    pixels = pixels.astype(np.float16)
+    options = dict(zernike_degree=5, legacy_boundary=legacy_boundary)
+    expected = numpy_radial(masks, pixels, **options)
+    got = _numba("radial_zernikes", masks, pixels, **options)
+    assert_zernike_equal(got, expected, rtol=1e-9, atol=1e-10)
+
+
+@requires_numba
+def test_numba_shape_zernike_ignores_pixels():
+    mask = mask_scene("edge_hole")
+    expected = numpy_shape(mask, None)
+    got = _numba("zernike", mask, np.ones((2, *mask.shape)))
+    assert_zernike_equal(got, expected, rtol=1e-6, atol=1e-8)
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "batch,empty,pixel_shape",
+    [
+        ("single", False, (2, 32, 40)),
+        ("single", False, (1, 32, 40)),
+        ("list", True, (31, 40)),
+        ("single", False, (31, 40)),
+        ("stacked", False, (32, 39)),
+    ],
+    ids=["planes", "singleton-axis", "empty-list-mismatch", "height", "width"],
+)
+def test_numba_radial_rejects_mismatched_pixels(batch, empty, pixel_shape):
+    mask = mask_scene("empty" if empty else "edge")
+    pixels = np.ones(pixel_shape)
+    if batch == "list":
+        mask, pixels = [mask], [pixels]
+    elif batch == "stacked":
+        mask, pixels = mask[None, None], pixels[None, None]
+    with pytest.raises(ValueError, match="labels and pixels must have matching shapes"):
+        _numba("radial_zernikes", mask, pixels)
+
+
+@requires_numba
+def test_numba_enclosing_circles_match_centrosome():
+    """The minimum enclosing circle is unique: same centre, radius to rounding, for
+    ragged and holed objects, thin lines, single pixels and pairs, and an absent
+    label (NaN centre, radius 0)."""
+    from skimage.draw import line
+
+    from cp_measure.core.numba._zernike import enclosing_circles
+
+    rng = np.random.default_rng(0)
+    for _ in range(40):
+        side = int(rng.integers(4, 60))
+        kind = rng.integers(3)
+        if kind == 0:
+            labels = label(rng.random((side, side)) < rng.uniform(0.2, 0.6))
+        elif kind == 1:
+            labels = np.zeros((side, side), int)
+            for k in range(int(rng.integers(1, 5))):
+                rr, cc = line(*rng.integers(0, side, 4))
+                labels[rr, cc] = k + 1
+        else:
+            labels = np.zeros((side, side), int)
+            pts = rng.choice(side * side - 1, int(rng.integers(1, 6)), replace=False)
+            labels.flat[pts] = np.arange(1, pts.size + 1)
+            labels.flat[pts[::2] + 1] = np.arange(1, pts.size + 1)[::2]
+        n = int(labels.max()) + 1
+        want_c, want_r = zernike.minimum_enclosing_circle(labels, np.arange(1, n + 1))
+        got_c, got_r = enclosing_circles(labels, n)
+        np.testing.assert_array_equal(np.isnan(got_c), np.isnan(want_c))
+        np.testing.assert_allclose(got_c, want_c, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(got_r, want_r, rtol=1e-12, atol=1e-12)

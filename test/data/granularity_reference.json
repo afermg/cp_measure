@@ -1,0 +1,407 @@
+{
+ "cp_measure_commit": "88bf2f62d580ec0191d789a040c2fde9b1c0aaad",
+ "versions": {
+  "cp_measure": "0.4.3.dev25+g36ceb39ba",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "scikit-image": "0.26.0"
+ },
+ "scope": "NumPy get_granularity outputs at the commit above; null is NaN",
+ "cases": [
+  {
+   "name": "2d_defaults",
+   "options": {},
+   "labels_sha256": "c433c4994b71b75dc53700517b7eae9e518ce9242b64ed653b07fc7f06389c23",
+   "pixels_sha256": "209328e796baf7f37b377f63e7e50d810497486b0d1233d67dcf43703f58ceed",
+   "expected": {
+    "Granularity_1": [
+     15.448060530049013,
+     25.418077684940737,
+     18.94947180089415,
+     19.530897101027083
+    ],
+    "Granularity_2": [
+     10.485457445799051,
+     0.1916595351770873,
+     0.09899279488421593,
+     13.586773324220985
+    ],
+    "Granularity_3": [
+     10.819710951996852,
+     26.470233830187077,
+     29.074370692458885,
+     8.362937553164217
+    ],
+    "Granularity_4": [
+     32.5917823692093,
+     34.29342254868179,
+     41.18624214345558,
+     17.26565440205247
+    ],
+    "Granularity_5": [
+     26.917500801747057,
+     0.0,
+     0.0,
+     23.71280322245355
+    ],
+    "Granularity_6": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "Granularity_7": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "Granularity_8": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "Granularity_9": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "Granularity_10": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "Granularity_11": [
+     0.0,
+     0.0,
+     0.0,
+     0.003944182139093437
+    ],
+    "Granularity_12": [
+     0.0,
+     0.0,
+     0.0,
+     0.003944182139099666
+    ],
+    "Granularity_13": [
+     0.0,
+     0.0,
+     0.0,
+     0.004296828658733679
+    ],
+    "Granularity_14": [
+     0.0,
+     0.0,
+     0.0,
+     0.008985979208558764
+    ],
+    "Granularity_15": [
+     0.0,
+     0.0,
+     0.0,
+     0.021648824223770954
+    ],
+    "Granularity_16": [
+     0.0,
+     0.0,
+     0.0,
+     0.039358671942284186
+    ]
+   }
+  },
+  {
+   "name": "2d_options",
+   "options": {
+    "subsample_size": 0.5,
+    "image_sample_size": 0.5,
+    "element_size": 6,
+    "granular_spectrum_length": 8
+   },
+   "labels_sha256": "c433c4994b71b75dc53700517b7eae9e518ce9242b64ed653b07fc7f06389c23",
+   "pixels_sha256": "209328e796baf7f37b377f63e7e50d810497486b0d1233d67dcf43703f58ceed",
+   "expected": {
+    "Granularity_1": [
+     20.535019700094477,
+     35.93353984257703,
+     31.633092047352715,
+     38.93662434687074
+    ],
+    "Granularity_2": [
+     0.10329255242108037,
+     0.041208075328643366,
+     0.08049002870633494,
+     0.041000869242282675
+    ],
+    "Granularity_3": [
+     3.340579944764283,
+     0.03677954005143394,
+     0.0007778620833850735,
+     5.570166578700782
+    ],
+    "Granularity_4": [
+     8.11007381826044,
+     0.11377549694802458,
+     0.0007300042566265165,
+     7.888078766530552
+    ],
+    "Granularity_5": [
+     0.7878984463970731,
+     0.02308052261008473,
+     0.0013822912646340253,
+     0.1029968251700866
+    ],
+    "Granularity_6": [
+     6.726200876761267,
+     27.075588377087982,
+     27.733032721123923,
+     7.99088037484757
+    ],
+    "Granularity_7": [
+     3.836281783302641,
+     19.116598299275665,
+     0.2120520385893522,
+     1.2472178181028846
+    ],
+    "Granularity_8": [
+     29.420182175150234,
+     17.262666928651157,
+     40.15876244469663,
+     37.93623860731991
+    ]
+   }
+  },
+  {
+   "name": "2d_last_rows",
+   "options": {
+    "subsample_size": 0.4
+   },
+   "labels_sha256": "83be99fa6d4dfaa32bb6906ec0d5414e888933b7a37637570105af5b704f82c3",
+   "pixels_sha256": "209328e796baf7f37b377f63e7e50d810497486b0d1233d67dcf43703f58ceed",
+   "expected": {
+    "Granularity_1": [
+     63.87826635060465,
+     37.22402361830555
+    ],
+    "Granularity_2": [
+     0.0035658708028603763,
+     0.0073434707499871734
+    ],
+    "Granularity_3": [
+     0.006970925665992697,
+     0.013309031219947337
+    ],
+    "Granularity_4": [
+     26.065670223452276,
+     27.943534875945307
+    ],
+    "Granularity_5": [
+     0.0,
+     26.13814333408709
+    ],
+    "Granularity_6": [
+     0.0,
+     0.0
+    ],
+    "Granularity_7": [
+     0.0,
+     0.29360703705208174
+    ],
+    "Granularity_8": [
+     0.0,
+     7.779565750939834
+    ],
+    "Granularity_9": [
+     0.0,
+     0.0
+    ],
+    "Granularity_10": [
+     0.0,
+     0.0
+    ],
+    "Granularity_11": [
+     0.0,
+     0.0
+    ],
+    "Granularity_12": [
+     0.0,
+     0.0
+    ],
+    "Granularity_13": [
+     0.0,
+     0.0
+    ],
+    "Granularity_14": [
+     0.0,
+     0.0
+    ],
+    "Granularity_15": [
+     0.0,
+     0.0
+    ],
+    "Granularity_16": [
+     0.0,
+     0.0
+    ]
+   }
+  },
+  {
+   "name": "2d_last_columns",
+   "options": {
+    "subsample_size": 0.4
+   },
+   "labels_sha256": "07d4c7cd6cec89475c3cec2083264e5fbb3b97a0663724dce4e542587a605006",
+   "pixels_sha256": "209328e796baf7f37b377f63e7e50d810497486b0d1233d67dcf43703f58ceed",
+   "expected": {
+    "Granularity_1": [
+     67.7868280621535,
+     37.22402361830555
+    ],
+    "Granularity_2": [
+     0.0,
+     0.0073434707499871734
+    ],
+    "Granularity_3": [
+     0.0,
+     0.013309031219947337
+    ],
+    "Granularity_4": [
+     0.0,
+     27.943534875945307
+    ],
+    "Granularity_5": [
+     0.0010580951286455191,
+     26.13814333408709
+    ],
+    "Granularity_6": [
+     19.331784662076064,
+     0.0
+    ],
+    "Granularity_7": [
+     0.0,
+     0.29360703705208174
+    ],
+    "Granularity_8": [
+     0.0,
+     7.779565750939834
+    ],
+    "Granularity_9": [
+     0.0,
+     0.0
+    ],
+    "Granularity_10": [
+     0.0,
+     0.0
+    ],
+    "Granularity_11": [
+     0.0,
+     0.0
+    ],
+    "Granularity_12": [
+     0.0,
+     0.0
+    ],
+    "Granularity_13": [
+     0.0,
+     0.0
+    ],
+    "Granularity_14": [
+     0.0,
+     0.0
+    ],
+    "Granularity_15": [
+     0.0,
+     0.0
+    ],
+    "Granularity_16": [
+     0.0,
+     0.0
+    ]
+   }
+  },
+  {
+   "name": "2d_empty",
+   "options": {},
+   "labels_sha256": "4fe7b59af6de3b665b67788cc2f99892ab827efae3a467342b3bb4e3bc8e5bfe",
+   "pixels_sha256": "3b63727da3c6e741677b02d6728014264748e76b151a46132e450d6d8915d575",
+   "expected": {
+    "Granularity_1": [],
+    "Granularity_2": [],
+    "Granularity_3": [],
+    "Granularity_4": [],
+    "Granularity_5": [],
+    "Granularity_6": [],
+    "Granularity_7": [],
+    "Granularity_8": [],
+    "Granularity_9": [],
+    "Granularity_10": [],
+    "Granularity_11": [],
+    "Granularity_12": [],
+    "Granularity_13": [],
+    "Granularity_14": [],
+    "Granularity_15": [],
+    "Granularity_16": []
+   }
+  },
+  {
+   "name": "3d_ball",
+   "options": {
+    "element_size": 4,
+    "granular_spectrum_length": 6
+   },
+   "labels_sha256": "b6e9c4ba2b990ea8aa244eda7f6cc031521edce758a5a98ad1790d81b19b0643",
+   "pixels_sha256": "635eb138accf665aef53794dc6a89bc704d2d35ffb4abd6460c8c4bfdf17ac09",
+   "expected": {
+    "Granularity_1": [
+     0.8260547962922099
+    ],
+    "Granularity_2": [
+     6.284181135441627
+    ],
+    "Granularity_3": [
+     21.064184235096516
+    ],
+    "Granularity_4": [
+     7.17431599328217
+    ],
+    "Granularity_5": [
+     23.98263669482808
+    ],
+    "Granularity_6": [
+     18.210952398547967
+    ]
+   }
+  },
+  {
+   "name": "3d_options",
+   "options": {
+    "subsample_size": 0.5,
+    "image_sample_size": 0.5,
+    "element_size": 2,
+    "granular_spectrum_length": 4
+   },
+   "labels_sha256": "a3396843c414abd1df8405404cba8fa8da722e013acc0f718cc206f9f06e2fa4",
+   "pixels_sha256": "ea665ed2ac0df5a8155e90c0f9ceaf1e860a616effa3a3e32977e27761ba4159",
+   "expected": {
+    "Granularity_1": [
+     51.195838676446584,
+     36.5380665637231
+    ],
+    "Granularity_2": [
+     3.717665578255232,
+     4.920814446895698
+    ],
+    "Granularity_3": [
+     9.111326155333044,
+     12.827712199986767
+    ],
+    "Granularity_4": [
+     9.306388118869657,
+     14.231596839386356
+    ]
+   }
+  }
+ ]
+}

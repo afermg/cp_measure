@@ -1,36 +1,55 @@
-"""Regression tests for per-label radial-distribution independence."""
+"""Radial distribution: per-object independence, centres, input checks and Numba edge cases."""
 
-import numpy
+import numpy as np
 import pytest
+import scipy.ndimage
 
+from conftest import assert_results_equal, forbid, requires_numba
+from cp_measure import set_accelerator
+from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measureobjectintensitydistribution import (
-    _maximum_position_of_labels,
-    get_radial_distribution,
+    get_radial_distribution as numpy_radial,
 )
 
+RTOL, ATOL = 1e-6, 1e-8  # Numba against NumPy
 
-def test_radial_center_uses_first_c_order_maximum_per_label():
-    """Unique and tied maxima have an explicit, deterministic center policy."""
-    image = numpy.array(
-        [
-            [0.0, 1.0, 3.0, 0.0],
-            [0.0, 2.0, 1.0, 0.0],
-            [0.0, 4.0, 4.0, 0.0],
-            [0.0, 4.0, 4.0, 0.0],
-        ]
-    )
-    labels = numpy.array(
-        [
-            [0, 1, 1, 0],
-            [0, 1, 1, 0],
-            [0, 2, 2, 0],
-            [0, 2, 2, 0],
-        ]
-    )
 
-    rows, columns = _maximum_position_of_labels(image, labels, nobjects=2)
-    numpy.testing.assert_array_equal(rows, [0, 2])
-    numpy.testing.assert_array_equal(columns, [2, 1])
+def radial(*args, **kwargs):
+    """``get_radial_distribution`` of the selected backend."""
+    return get_core_measurements(sanitize=False)["radial_distribution"](*args, **kwargs)
+
+
+def issue22_masks():
+    """Two objects with edge asymmetries; even-sized squares put each centre on a
+    tied 2 x 2 plateau."""
+    masks = np.zeros((240, 240), np.int32)
+    masks[50:100, 50:100] = 1
+    masks[80:120, 90:120] = 1
+    masks[150:200, 150:200] = 2
+    masks[175:180, 180:210] = 2
+    return masks
+
+
+def border_masks():
+    """Objects cut by the image border and corners."""
+    masks = np.zeros((60, 60), np.int32)
+    masks[0:21, 0:31] = 1
+    masks[10:41, 50:60] = 2
+    masks[40:60, 0:25] = 3
+    return masks
+
+
+def disconnected_masks():
+    """One label in two pieces: pixels unreachable from its centre are skipped."""
+    masks = np.zeros((60, 60), np.int32)
+    masks[5:30, 5:30] = 1
+    masks[40:50, 40:50] = 1
+    masks[35:55, 5:20] = 2
+    return masks
+
+
+def random_pixels(shape):
+    return np.random.default_rng(42).random(shape)
 
 
 @pytest.mark.parametrize(
@@ -38,45 +57,283 @@ def test_radial_center_uses_first_c_order_maximum_per_label():
     [(True, 100), (False, 10)],
     ids=["scaled", "unscaled-with-overflow"],
 )
-def test_radial_distribution_is_independent_of_other_labels(scaled, maximum_radius):
-    """Issue #22: measuring objects together must equal measuring each alone."""
-    size = 240
-    pixels = numpy.random.default_rng(42).integers(1, 255, size=(size, size))
-
-    labels = numpy.zeros_like(pixels)
-    labels[50:100, 50:100] = 1
-    labels[80:120, 90:120] = 1
-    labels[150:200, 150:200] = 2
-    labels[175:180, 180:210] = 2
-
-    # Empty angular wedges in unscaled outer bins are masked downstream.
-    with numpy.errstate(divide="ignore", invalid="ignore"):
-        together = get_radial_distribution(
-            labels, pixels, scaled=scaled, maximum_radius=maximum_radius
-        )
-        separate = [
-            get_radial_distribution(
-                labels == label,
-                pixels,
-                scaled=scaled,
-                maximum_radius=maximum_radius,
-            )
-            for label in (1, 2)
-        ]
-
+def test_objects_are_independent_of_other_labels(accelerator, scaled, maximum_radius):
+    """Issue #22: measuring objects together equals measuring each alone."""
+    labels = issue22_masks().astype(np.int64)
+    pixels = np.random.default_rng(42).integers(1, 255, size=labels.shape)
+    kwargs = dict(scaled=scaled, maximum_radius=maximum_radius)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        together = radial(labels, pixels, **kwargs)
+        separate = [radial(labels == label, pixels, **kwargs) for label in (1, 2)]
     for key, actual in together.items():
-        expected = numpy.concatenate([result[key] for result in separate])
-        numpy.testing.assert_array_equal(actual, expected, err_msg=key)
+        expected = np.concatenate([result[key] for result in separate])
+        np.testing.assert_array_equal(actual, expected, err_msg=key)
 
 
-@pytest.mark.parametrize("dtype", [numpy.uint8, numpy.uint16, numpy.float32])
-def test_radial_distribution_sums_in_float64(dtype):
+def test_centre_is_first_c_order_maximum(accelerator):
+    """Each 6 x 6 square has four tied distance maxima; a sub-pixel first bin holds
+    only the first in C order."""
+    labels = np.zeros((16, 8), np.int32)
+    labels[1:7, 1:7] = 1
+    labels[9:15, 1:7] = 2
+    pixels = np.arange(1, 129, dtype=np.float64).reshape(labels.shape)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        got = radial(labels, pixels, scaled=False, bin_count=1, maximum_radius=0.5)
+    np.testing.assert_array_equal(
+        got["RadialDistribution_FracAtD_1of1"],
+        [
+            pixels[3, 3] / pixels[labels == 1].sum(),
+            pixels[11, 3] / pixels[labels == 2].sum(),
+        ],
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+def test_sums_in_float64(accelerator, dtype):
     """Integer images must not wrap around in the per-bin sums."""
-    labels = numpy.zeros((40, 40), numpy.int32)
+    labels = np.zeros((40, 40), np.int32)
     labels[2:38, 2:38] = 1
-    pixels = numpy.full(labels.shape, 200, dtype)
+    pixels = np.full(labels.shape, 200, dtype)
     pixels[::3] = 7
-    got = get_radial_distribution(labels, pixels)
-    expected = get_radial_distribution(labels, pixels.astype(numpy.float64))
-    for key in expected:
-        numpy.testing.assert_allclose(got[key], expected[key], rtol=1e-12, err_msg=key)
+    assert_results_equal(
+        radial(labels, pixels),
+        radial(labels, pixels.astype(np.float64)),
+        rtol=1e-12,
+    )
+
+
+@pytest.mark.parametrize("bin_count", [-1, 4.5])
+@pytest.mark.parametrize("empty", [False, True])
+def test_invalid_bin_count(accelerator, bin_count, empty):
+    masks = border_masks() * (not empty)
+    error = TypeError if isinstance(bin_count, float) else ValueError
+    with pytest.raises(error):
+        radial(masks, random_pixels(masks.shape), bin_count=bin_count)
+
+
+def _pixels(kind, shape):
+    pixels = random_pixels(shape)
+    if kind == "zeros":
+        return np.zeros(shape)
+    if kind == "float16":  # Numba has no float16; the backend must widen it
+        return pixels.astype(np.float16)
+    if kind == "non-finite":
+        pixels -= 0.5
+        pixels[::7, ::7] = np.nan
+        pixels[3::7, 3::7] = np.inf
+    return pixels
+
+
+@requires_numba
+@pytest.mark.parametrize("masks_fn", [issue22_masks, border_masks, disconnected_masks])
+@pytest.mark.parametrize(
+    "pixels_kind,kwargs",
+    [
+        ("random", dict(scaled=True, maximum_radius=100)),
+        ("zeros", dict(scaled=False, maximum_radius=10)),
+        ("float16", dict(scaled=True, maximum_radius=100)),
+        ("non-finite", dict(scaled=False, bin_count=9, maximum_radius=7)),
+        ("random", dict(scaled=True, maximum_radius=None, bin_count=0)),
+        ("random", dict(scaled=False, maximum_radius=np.inf, bin_count=np.int32(4))),
+    ],
+)
+def test_numba_matches_numpy(monkeypatch, masks_fn, pixels_kind, kwargs):
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    masks = masks_fn()
+    pixels = _pixels(pixels_kind, masks.shape)
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(masks, pixels, **kwargs)
+        forbid(monkeypatch, backend, "_numpy_radial_distribution")
+        set_accelerator("numba")
+        got = radial(masks, pixels, **kwargs)
+    assert_results_equal(got, expected, rtol=RTOL, atol=ATOL)
+    assert [v.dtype for v in got.values()] == [v.dtype for v in expected.values()]
+
+
+@requires_numba
+@pytest.mark.parametrize("layout", ["transpose", "strided"])
+def test_numba_strided_inputs_are_not_modified(layout):
+    masks, pixels = border_masks(), random_pixels((60, 60))
+    if layout == "transpose":
+        masks, pixels = masks.T, pixels.T
+    else:
+        masks, pixels = masks[::2, ::2], pixels[::2, ::2]
+    before = masks.copy(), pixels.copy()
+    kwargs = dict(scaled=False, bin_count=5, maximum_radius=7)
+    expected = numpy_radial(masks, pixels, **kwargs)
+    set_accelerator("numba")
+    assert_results_equal(
+        radial(masks, pixels, **kwargs), expected, rtol=RTOL, atol=ATOL
+    )
+    np.testing.assert_array_equal(masks, before[0])
+    np.testing.assert_array_equal(pixels, before[1])
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "masks,pixels,kwargs",
+    [
+        (border_masks(), random_pixels((50, 50)), {}),
+        (border_masks(), random_pixels((3, 60, 60)), {}),
+        (border_masks(), random_pixels((1, 60, 60)), {}),
+        ([border_masks() * 0], [random_pixels((1, 60, 60))], {}),
+        (
+            border_masks(),
+            random_pixels((60, 60)),
+            dict(scaled=False, maximum_radius=-1),
+        ),
+        (border_masks(), random_pixels((60, 60)), dict(bin_count=-1)),
+    ],
+    ids=[
+        "smaller-image",
+        "channel-stack",
+        "singleton-axis",
+        "list-empty-singleton-axis",
+        "negative-radius",
+        "negative-bins",
+    ],
+)
+def test_numba_rejects_inputs_the_kernel_cannot_index(masks, pixels, kwargs):
+    set_accelerator("numba")
+    with pytest.raises(ValueError):
+        radial(masks, pixels, **kwargs)
+
+
+@requires_numba
+@pytest.mark.parametrize("maximum_radius", [0, np.nan])
+@pytest.mark.parametrize("bin_count", [0, 4])
+def test_numba_nonfinite_bin_indexes_match_numpy_outcome(maximum_radius, bin_count):
+    """Non-finite-to-int casts give results or errors depending on the platform."""
+    masks, pixels = border_masks(), random_pixels((60, 60))
+    kwargs = dict(scaled=False, bin_count=bin_count, maximum_radius=maximum_radius)
+    with np.errstate(all="ignore"):
+        try:
+            expected = numpy_radial(masks, pixels, **kwargs)
+        except ValueError as error:
+            set_accelerator("numba")
+            with pytest.raises(ValueError, match=str(error)):
+                radial(masks, pixels, **kwargs)
+        else:
+            set_accelerator("numba")
+            got = radial(masks, pixels, **kwargs)
+            assert_results_equal(got, expected, rtol=RTOL, atol=ATOL)
+
+
+@requires_numba
+@pytest.mark.parametrize("maximum_radius", [0, np.nan])
+@pytest.mark.parametrize("raises", [False, True], ids=["result", "exception"])
+@pytest.mark.parametrize("batch", ["single", "stacked"])
+def test_numba_hands_exceptional_radius_to_numpy(
+    monkeypatch, maximum_radius, raises, batch
+):
+    """Both NumPy outcomes are passed through, even where the installed NumPy only
+    has one of them."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    masks = border_masks()[::2, ::-1]
+    pixels = random_pixels(masks.shape).astype(np.float32)
+    expected, error, calls = {}, ValueError("reference outcome"), []
+
+    def reference(labels, image, *, scaled, bin_count, maximum_radius):
+        calls.append(maximum_radius)
+        assert scaled is False and bin_count == 5
+        np.testing.assert_array_equal(labels, masks)
+        np.testing.assert_array_equal(image, pixels)
+        assert labels.dtype == masks.dtype and image.dtype == pixels.dtype
+        if raises:
+            raise error
+        return expected
+
+    monkeypatch.setattr(backend, "_numpy_radial_distribution", reference)
+    forbid(monkeypatch, backend, "radial_object")
+    labels, image = (
+        (masks, pixels)
+        if batch == "single"
+        else (masks[None, None], pixels[None, None])
+    )
+    kwargs = dict(scaled=False, bin_count=np.int32(5), maximum_radius=maximum_radius)
+    set_accelerator("numba")
+    if raises:
+        with pytest.raises(ValueError) as caught:
+            radial(labels, image, **kwargs)
+        assert caught.value is error
+    else:
+        got = radial(labels, image, **kwargs)
+        assert (got if batch == "single" else got[0]) is expected
+    np.testing.assert_equal(calls, [maximum_radius])
+
+
+@requires_numba
+@pytest.mark.parametrize("maximum_radius", [0, np.nan])
+def test_numba_exceptional_radius_validates_before_handing_over(
+    monkeypatch, maximum_radius
+):
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    forbid(monkeypatch, backend, "_numpy_radial_distribution")
+    set_accelerator("numba")
+    masks, pixels = border_masks(), random_pixels((60, 60))
+    kwargs = dict(scaled=False, maximum_radius=maximum_radius)
+    with pytest.raises(ValueError, match="matching shapes"):
+        radial(masks, pixels[None], **kwargs)
+    for labels in (masks, masks * 0):
+        with pytest.raises(ValueError, match="bin_count"):
+            radial(labels, pixels, bin_count=-1, **kwargs)
+    empty = radial(masks * 0, pixels, **kwargs)
+    assert len(empty) == 15 and all(value.shape == (0,) for value in empty.values())
+    volume = np.repeat(masks[None], 2, axis=0), np.repeat(pixels[None], 2, axis=0)
+    assert radial(*volume, **kwargs) == {}
+
+
+@requires_numba
+def test_numba_radial_cv_matches_numpy_ma_bitwise():
+    """RadialCV against the NumPy backend's numpy.ma expression: a ring with no
+    pixels, a single pixel, a zero mean, overflowing and non-finite sums, and
+    random rows with empty wedges."""
+    from cp_measure.core.numba._radial import radial_cv
+    from cp_measure.primitives._segment_numba import numpy_sum_chunk
+
+    rng = np.random.default_rng(0)
+    counts = rng.integers(0, 3, (500, 2, 8)).astype(float)
+    sums = rng.normal(size=counts.shape) * counts
+    counts[0, 0] = 0
+    counts[1, 0] = 0
+    counts[1, 0, 3], sums[1, 0, 3] = 1, 2.5
+    counts[2, 0], sums[2, 0] = 2, np.arange(8.0) - 3.5
+    counts[3, 0], sums[3, 0] = 1, [1e308] * 8
+    sums[4, 0, 0], sums[5, 0, 0] = np.nan, np.inf
+
+    expected = np.zeros(counts.shape[:2])
+    with np.errstate(all="ignore"):
+        for b in range(counts.shape[1]):
+            mask = counts[:, b] == 0
+            means = np.ma.MaskedArray(sums[:, b] / counts[:, b], mask)
+            cv = np.std(means, 1) / np.mean(means, 1)
+            cv[np.sum(~mask, 1) == 0] = 0
+            expected[:, b] = np.array(cv)
+    got = radial_cv(sums, counts, numpy_sum_chunk())
+    np.testing.assert_array_equal(got.view(np.uint64), expected.view(np.uint64))
+
+
+@requires_numba
+@pytest.mark.parametrize("seed", range(2))
+def test_numba_distance_transform_matches_scipy(seed):
+    """Masks touching every edge, single background pixels, thin shapes, and the
+    all-foreground fallback."""
+    from cp_measure.primitives._edt_numba import distance_transform_edt
+
+    rng = np.random.default_rng(seed)
+    for _ in range(200):
+        h, w = rng.integers(1, 40, 2)
+        mask = rng.random((h, w)) < rng.uniform(0.3, 0.995)
+        if rng.random() < 0.2:
+            mask[:] = True
+            mask.flat[rng.integers(mask.size)] = False
+        np.testing.assert_array_equal(
+            distance_transform_edt(mask), scipy.ndimage.distance_transform_edt(mask)
+        )
+    full = np.ones((4, 5), bool)
+    np.testing.assert_array_equal(
+        distance_transform_edt(full), scipy.ndimage.distance_transform_edt(full)
+    )
