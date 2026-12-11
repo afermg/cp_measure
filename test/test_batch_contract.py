@@ -242,10 +242,7 @@ def test_measured_image_shape_mismatch_rejected(
         call(*inputs)
 
 
-def test_empty_batch_policy(measurement):
-    name, call, _ = measurement
-    if name in ("feret", "texture"):
-        assert call([], [], []) == []
-    else:
-        with pytest.raises(ValueError):
-            call([], [], [])
+def test_empty_batch_raises(measurement):
+    _, call, _ = measurement
+    with pytest.raises(ValueError, match="at least one image"):
+        call([], [], [])
