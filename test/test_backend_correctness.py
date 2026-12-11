@@ -272,6 +272,7 @@ def test_set_accelerator_numba_composes_with_numpy():
     "feature,mask_name",
     [
         ("zernike", "masks"),
+        ("granularity", "mask"),
         ("radial_zernikes", "labels"),
         ("radial_distribution", "labels"),
     ],

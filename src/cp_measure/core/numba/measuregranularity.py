@@ -48,7 +48,7 @@ from cp_measure.primitives.shapes import each_volume, memory_key, native
 
 
 def get_granularity(
-    masks,
+    mask,
     pixels,
     subsample_size: float = 0.25,
     image_sample_size: float = 0.25,
@@ -80,14 +80,14 @@ def get_granularity(
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
     epsilon_floor = zero_signal_policy == "epsilon_floor"
     validate_precision(precision)
-    is_sequence = isinstance(masks, (list, tuple))
+    is_sequence = isinstance(mask, (list, tuple))
     # The kernels index the pixels with the mask's geometry: reject mismatches.
-    pairs = zip(masks, pixels) if is_sequence else [(masks, pixels)]
+    pairs = zip(mask, pixels) if is_sequence else [(mask, pixels)]
     if any(numpy.shape(m) != numpy.shape(p) for m, p in pairs):
         raise ValueError("labels and pixels must have matching shapes and rank")
     # Views of the caller's images: no whole-batch copy (stacking a featurizer
     # batch copied every image and channel on the calling thread).
-    volumes, unwrap = each_volume(masks, pixels)
+    volumes, unwrap = each_volume(mask, pixels)
     # A mixed-dtype batch is measured at its common dtype, as when it was stacked;
     # each image is cast on its own worker thread.
     dtype = numpy.result_type(*(image.dtype for _, image, _ in volumes))
