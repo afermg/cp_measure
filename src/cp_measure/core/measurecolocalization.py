@@ -89,7 +89,7 @@ import scipy.ndimage
 import scipy.stats
 
 from cp_measure._precision import Precision, promote_float_pixels, validate_precision
-from cp_measure.primitives.shapes import per_image_pair_batch
+from cp_measure.primitives.shapes import each_volume, per_image_pair_batch
 
 M_IMAGES = "Across entire image"
 M_OBJECTS = "Within objects"
@@ -832,6 +832,13 @@ def infer_scale(data: numpy.ndarray) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _check_shapes(pixels_1, pixels_2, masks) -> None:
+    """Reject labels and channels that differ in shape or rank, as the numba
+    backend does (no mask broadcasting). Costes runs its own checks."""
+    each_volume(masks, pixels_1)
+    each_volume(masks, pixels_2)
+
+
 def _values(per_object: list[float]) -> NDArray[numpy.float64]:
     """One feature's per-object values, in label order."""
     return numpy.array(per_object, dtype=numpy.float64)
@@ -847,6 +854,7 @@ def get_correlation_pearson(
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
     """
+    _check_shapes(pixels_1, pixels_2, masks)
     corrs: list[float] = []
     slopes: list[float] = []
     for fi, si in _iter_label_pixels(pixels_1, pixels_2, masks):
@@ -879,6 +887,7 @@ def get_correlation_manders_fold(
     change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
+    _check_shapes(pixels_1, pixels_2, masks)
     m1_list: list[float] = []
     m2_list: list[float] = []
     for fi, si in _iter_label_pixels(pixels_1, pixels_2, masks):
@@ -976,6 +985,7 @@ def get_correlation_rwc(
     change which pixels meet a threshold. Integer and wider floats are unchanged.
     """
     validate_precision(precision)
+    _check_shapes(pixels_1, pixels_2, masks)
     if rank_scope == "object_set":
         return _rwc_object_set(
             promote_float_pixels(pixels_1, precision),
@@ -1241,6 +1251,7 @@ def get_correlation_overlap(
     sums, regardless of ``precision``, to prevent integer overflow.
     """
     validate_precision(precision)
+    _check_shapes(pixels_1, pixels_2, masks)
     overlap_list: list[float] = []
     k1_list: list[float] = []
     k2_list: list[float] = []
