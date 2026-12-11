@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/numba-cache
-          key: numba-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('src/**/*.py', 'pyproject.toml') }}
+          key: numba-generic-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('src/**/*.py', 'pyproject.toml') }}
       - name: Run tests
         env:
           NUMBA_CACHE_DIR: ${{ runner.temp }}/numba-cache
