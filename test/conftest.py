@@ -209,3 +209,19 @@ def onto_unit_disk(xm, ym):
     xm[outside] *= scale
     ym[outside] *= scale
     return xm, ym
+
+
+# -- colocalization ----------------------------------------------------------
+
+
+@pytest.fixture(
+    params=["numpy", pytest.param("numba", marks=requires_numba)],
+    ids=["numpy", "numba"],
+)
+def coloc(request):
+    """The NumPy or the numba colocalization module."""
+    if request.param == "numba":
+        from cp_measure.core.numba import measurecolocalization
+    else:
+        from cp_measure.core import measurecolocalization
+    return measurecolocalization
