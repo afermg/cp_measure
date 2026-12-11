@@ -127,6 +127,33 @@ def test_numba_granularity_matches_numpy(sub):
 
 
 @requires_numba
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_intensity_matches_nonfinite_and_zero_mass_objects(ndim):
+    from cp_measure.core.numba.measureobjectintensity import get_intensity
+
+    masks = np.zeros((9, 14), dtype=np.int32)
+    masks[2:5, 2:5] = 1
+    masks[2:5, 6:9] = 2
+    masks[2:5, 10:13] = 3
+    pixels = np.zeros_like(masks, dtype=float)
+    pixels[masks == 1] = np.arange(9) + 1
+    pixels[2, 2] = np.nan
+    pixels[masks == 2] = np.inf
+    pixels[2, 10:12] = [1, -1]
+    if ndim == 3:
+        masks = np.stack([masks, masks])
+        pixels = np.stack([pixels, pixels])
+
+    expected = intensity_numpy(masks, pixels)
+    actual = get_intensity(masks, pixels)
+    _assert_dicts_match(expected, actual)
+    assert actual["Intensity_IntegratedIntensityEdge"][0] > 0
+    assert actual["Intensity_MinIntensity"][1] == 0
+    assert np.isnan(actual["Location_CenterMassIntensity_X"][2])
+    assert np.isnan(actual["Intensity_MassDisplacement"][2])
+
+
+@requires_numba
 def test_intensity_max_location_tie_keeps_last_raster_pixel():
     """On tied maxima both backends return the LAST pixel in raster (C) order
     rather than numpy.argmax's first."""
