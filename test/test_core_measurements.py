@@ -17,8 +17,12 @@ from cp_measure.core.measureobjectintensity import (
 from cp_measure.examples import get_masks, get_pixels
 
 
-@pytest.mark.parametrize("named_mask", get_masks().items())
-@pytest.mark.parametrize("pixels", [get_pixels()])
+# Small examples keep this smoke test fast; the shapes match the 789 px defaults.
+SIZE = 96
+
+
+@pytest.mark.parametrize("named_mask", get_masks(SIZE).items())
+@pytest.mark.parametrize("pixels", [get_pixels(SIZE)])
 def test_measurements(
     named_mask: tuple[str, numpy.ndarray], pixels: numpy.ndarray, accelerator
 ):
@@ -52,15 +56,14 @@ def test_measurements(
 
 def test_3d_measurements(accelerator):
     """Test 3D support: 2D-only measurements return empty, 3D ones produce valid output."""
-    size = 240
     rng = numpy.random.default_rng(42)
-    pixels = rng.integers(low=1, high=255, size=(32, size, size))
+    pixels = rng.integers(low=1, high=255, size=(8, 48, 48))
 
     masks = numpy.zeros_like(pixels)
-    masks[:, 50:100, 50:100] = 1
-    masks[:, 80:120, 90:120] = 1
-    masks[:, 150:200, 150:200] = 2
-    masks[:, 175:180, 180:210] = 2
+    masks[:, 10:20, 10:20] = 1
+    masks[:, 16:24, 18:24] = 1
+    masks[:, 30:40, 30:40] = 2
+    masks[:, 35:36, 36:42] = 2
 
     # 2D-only measurements should return empty dict for 3D input
     only_2d = {"radial_distribution", "radial_zernikes", "zernike", "feret"}
@@ -83,22 +86,6 @@ def test_3d_measurements(accelerator):
     for name, v in measurements_3d.items():
         result = v(masks, pixels)
         assert len(result) > 0, f"{name} returned empty dict"
-
-
-def test_correlation_overlap():
-    size = 240
-    rng = numpy.random.default_rng(42)
-    pixels = rng.integers(low=1, high=255, size=(size, size, 2))
-
-    # Create two similar-sized objects
-    masks = numpy.zeros((size, size), dtype=int)
-    masks[50:100, 50:100] = 1  # First square 50x50
-    masks[80:120, 90:120] = 1  # Major asymmetries on bottom right edge
-    masks[150:200, 150:200] = 2  # Second square 50x50
-    masks[175:180, 180:210] = 2  # Minor asymmetries on bottom right edge
-    get_correlation_overlap(
-        pixels_1=pixels[..., 0], pixels_2=pixels[..., 0], masks=masks
-    )
 
 
 @pytest.fixture
@@ -210,8 +197,8 @@ def test_correlation_overlap_integer_products_do_not_wrap(
 
 def test_get_intensity_edge_measurements_flag():
     """With edge_measurements=True (default) edge keys are present; with False they are omitted."""
-    masks = get_masks()["one"]
-    pixels = get_pixels()
+    masks = get_masks(SIZE)["one"]
+    pixels = get_pixels(SIZE)
     n_objects = int(masks.max())
 
     edge_keys = [
@@ -235,3 +222,18 @@ def test_get_intensity_edge_measurements_flag():
     assert "Intensity_IntegratedIntensity" in result_without_edge
     assert "Intensity_MeanIntensity" in result_without_edge
     assert all(len(v) == n_objects for v in result_without_edge.values())
+
+
+def test_intensity_center_of_mass_undefined_without_signal(accelerator):
+    masks = numpy.zeros((6, 6), numpy.int32)
+    masks[1:3, 1:3] = 1
+    masks[3:5, 3:5] = 2
+    pixels = (masks == 2).astype(float)  # object 1 has no signal
+    result = get_core_measurements()["intensity"](masks, pixels)
+    for key in ("X", "Y"):
+        numpy.testing.assert_array_equal(
+            result[f"Location_CenterMassIntensity_{key}"], [numpy.nan, 3.5]
+        )
+    numpy.testing.assert_array_equal(
+        result["Intensity_MassDisplacement"], [numpy.nan, 0.0]
+    )
