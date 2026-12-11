@@ -40,6 +40,7 @@ from cp_measure.core.numba._radial import (
     radial_cv,
     radial_object,
 )
+from cp_measure.core.measureobjectsizeshape import _zernike_features
 from cp_measure.core.numba._zernike import (
     _pixel_tuple,
     zernike_per_image,
@@ -60,8 +61,12 @@ def get_radial_zernikes(
 ):
     """Radial Zernike magnitude/phase per object; single image/volume or batch.
 
-    Measured 2D entries require matching label and intensity shapes; mismatches
-    raise ``ValueError`` rather than selecting an intensity plane. Compare phases
+    Measure one intensity channel per entry, with matching label and intensity
+    shapes. This also applies to list or tuple batches. Stacked singleton-Z
+    batches use matching ``(B, 1, Y, X)`` arrays. Singleton-Z volumes use 2D
+    measurements; entries with ``Z > 1`` return an empty result.
+
+    Phases follow CellProfiler's ``arctan2(real, imag)`` convention. Compare phases
     modulo 2π; near-zero moments have numerically unstable phases. ``max_workers``
     caps the batch thread pool (default: the CPUs this process may use); pass it when nesting
     under an outer parallel map.
@@ -80,12 +85,42 @@ def get_radial_zernikes(
     )
 
 
+def _radial_and_shape_zernikes(
+    labels,
+    pixels,
+    zernike_degree: int = 9,
+    *,
+    legacy_boundary: bool = False,
+):
+    """Featurizer-only: :func:`get_radial_zernikes` of every entry and the numba
+    ``get_zernike`` of its mask, from one basis pass per mask (the shape moments are
+    one more weight row of ones). Returns ``(radial, shape)``, a list each, one
+    entry per input entry; entries of one mask share their shape dict.
+    """
+    pairs = zernike_per_image(
+        labels,
+        pixels,
+        zernike_degree,
+        lambda vr, vi, _radii, counts, indexes: _radial_zernike_features(
+            vr, vi, counts, indexes
+        ),
+        legacy_boundary=legacy_boundary,
+        shape=lambda vr, vi, radii, _counts, indexes: _zernike_features(
+            vr, vi, radii, indexes
+        ),
+    )
+    return [radial for radial, _ in pairs], [shape for _, shape in pairs]
+
+
 def get_radial_distribution(
     labels,
     pixels,
     scaled: bool = True,
     bin_count: int = 4,
     maximum_radius: int = 100,
+    *,
+    center_tie_break: str = "first",
+    accumulation_dtype: str = "float64",
 ):
     """Radial intensity distribution (FracAtD / MeanFrac / RadialCV) per object.
 
@@ -93,7 +128,23 @@ def get_radial_distribution(
     image/volume or batch; 2D only. Measured entries require matching label and
     intensity shapes and spatial rank, before axis promotion. Singleton-Z
     volumes use the 2D measurements; other volumes return {}, including in batches.
+    ``bin_count`` must be a non-negative integer. Intensities are accumulated in
+    float64. For unscaled bins with zero or NaN radius, nonempty measured entries
+    use the NumPy reference and inherit its result or exception.
+    ``center_tie_break="global_quicksort"`` or ``accumulation_dtype="input"``
+    uses the full-field NumPy implementation. Use both to match CellProfiler
+    4.2.8; see the NumPy docstring for input and center selection details.
     """
+    if center_tie_break != "first" or accumulation_dtype != "float64":
+        return _numpy_radial_distribution(
+            labels,
+            pixels,
+            scaled=scaled,
+            bin_count=bin_count,
+            maximum_radius=maximum_radius,
+            center_tie_break=center_tie_break,
+            accumulation_dtype=accumulation_dtype,
+        )
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and numpy.ndim(labels) == 3 and labels.shape[0] != 1:
         return {}

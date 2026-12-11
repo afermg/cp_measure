@@ -4,10 +4,9 @@ import numpy as np
 import pytest
 
 import cp_measure
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.featurizer import featurize, make_featurizer_config
 
-from conftest import ALL_OFF
+from conftest import ALL_OFF, requires_numba
 
 
 @pytest.mark.parametrize(
@@ -16,15 +15,15 @@ from conftest import ALL_OFF
         None,
         pytest.param(
             "numba",
-            marks=pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed"),
+            marks=requires_numba,
         ),
     ],
     ids=["numpy", "numba"],
 )
 @pytest.mark.parametrize("depth", [1, 3])
-def test_2d_masks_require_explicit_repetition(monkeypatch, accelerator, depth):
+def test_2d_masks_require_explicit_repetition(accelerator, depth):
     """Reject 2D masks even for Z=1; caller-repeated labels span the full volume."""
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
+    cp_measure.set_accelerator(accelerator)
     image = np.broadcast_to(
         np.arange(1, depth + 1)[None, None, :, None, None], (1, 1, depth, 8, 8)
     ).astype(float)

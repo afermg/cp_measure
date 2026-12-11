@@ -3,18 +3,19 @@
 Both Zernike features — shape (`get_zernike`, weight=1) and intensity-weighted
 (`get_radial_zernikes`, weight=pixel) — reduce to the same per-object
 weighted-complex sum of the Zernike polynomial basis ``V_nm`` over the object's
-pixels. This module fuses Horner basis evaluation and the segment-sum into one
-single-pass ``@njit`` kernel (no ``(M, K)`` intermediate). The radial path computes
-azimuthal powers with NumPy to reduce phase-rounding differences, not to guarantee
-identical phases. Meaningful phases agree modulo 2π; phases of near-zero moments
-are numerically unstable (see ``docs/measurement-notes.md``).
+pixels. One ``@njit`` kernel evaluates the basis for blocks of pixels and adds it
+into each object (no ``(M, K)`` intermediate); the shape case passes weights of one.
+The sums equal the NumPy backend's to rounding, not bit for bit. Meaningful phases
+agree modulo 2π; phases of near-zero moments are numerically unstable (see
+``docs/measurement-notes.md``).
 
 The polynomial *coefficients* come from centrosome (``construct_zernike_lookuptable``,
 degree-only, cheap) via :func:`zernike_coeffs`; the per-pixel evaluation follows
 ``centrosome.zernike.construct_zernike_polynomials``:
 
 - radial part ``R_nm(r)/r^m`` via Horner over ``r² = xm²+ym²`` using the LUT row,
-  looping exactly ``(n-m)//2 + 1`` terms (forward order, LUT[k,0] = highest power),
+  with ``(n-m)//2 + 1`` terms (forward order, LUT[k,0] = highest power; padded with
+  leading zeros so every polynomial runs the same loop),
 - azimuthal factor ``z^m`` with ``z = ym + 1j*xm`` (ym = normalised row offset,
   xm = normalised column offset),
 - unit-disk cutoff: zero where ``r² > 1 + 1e-9``, so pixels on the enclosing circle
@@ -56,77 +57,182 @@ def zernike_coeffs(
     return lut, nterms, m_arr
 
 
-# nogil is load-bearing: it lets map_images run this across a thread pool for a
-# batch. Thread-safety holds only because every call allocates its own vr/vi/zr/zi
-# and reads lut/nterms/m_arr (and the hoisted coeffs/zernike_indexes) read-only.
-# A future shared scratch/output buffer would make batches race — keep it per-call.
-@njit(cache=True, nogil=True)
-def zernike_moments(
-    weights,
-    xm,
-    ym,
-    seg0,
-    lut,
-    nterms,
-    m_arr,
-    n,
-    powers=None,
-    unit_disk_edge=_UNIT_DISK_EDGE,
-):
-    """Fused per-object weighted-complex Zernike sum (single pass, no (M,K) buffer).
+# Pixels per block. The basis is computed for a block with pixels innermost, so each
+# lane is one pixel's own scalar arithmetic; numba fully unrolls constant-trip loops
+# of 32 or fewer into scalar code, while 64 vectorizes.
+_BLOCK = 64
 
-    For each pixel: evaluate every polynomial's ``V_nm`` from ``lut``/``m_arr``
-    (Horner over r² + ``z^m``, ``z = ym + 1j*xm``; zero the basis outside the unit disk)
-    and scatter-add ``weight·Re/Im`` into ``vr``/``vi`` ``(n, K)``. ``seg0[i]`` is the
-    0-based object index of pixel ``i`` (``< 0`` ⇒ skip). Returns ``(vr, vi)``.
-    Optional ``powers[m, i]`` supplies NumPy-computed azimuthal powers ``z^m``;
-    otherwise the scalar recurrence is evaluated in the kernel.
-    ``unit_disk_edge=1.0`` restores the historical strict boundary cutoff.
-    """
+
+@njit(cache=True, nogil=True)
+def _padded_lut(lut, nterms):
+    """The Horner table with leading zeros, so every polynomial runs the same number
+    of terms (a zero leading term leaves the sum at 0, or NaN for a NaN radius, as the
+    unpadded loop does)."""
     K = lut.shape[0]
-    M = xm.shape[0]
-    vr = np.zeros((n, K))
-    vi = np.zeros((n, K))
-    max_m = 0
+    T = 0
     for k in range(K):
-        if m_arr[k] > max_m:
-            max_m = m_arr[k]
-    zr = np.empty(max_m + 1)
-    zi = np.empty(max_m + 1)
+        T = max(T, nterms[k])
+    padded = np.zeros((K, T))
+    for k in range(K):
+        padded[k, T - nterms[k] :] = lut[k, : nterms[k]]
+    return padded
+
+
+# fastmath=False, set explicitly so the caller's fastmath is not inherited: the
+# unit-disk test compares ``r2`` with the edge, exactly 1.0 in legacy mode, so ``r2``
+# must round as the NumPy backend's ``xm*xm + ym*ym`` (a fused multiply-add moves
+# boundary pixels, such as the corners of a 7x5 rectangle, out of the disk).
+@njit(cache=True, nogil=True, fastmath=False)
+def _load_chunk(xm, ym, order, start, size, x, y, r2):
+    """Gather pixels ``order[start:start + size]`` into the chunk and compute their
+    ``r²``, without the kernel's fastmath (numba callees inherit it): an FMA puts
+    ``r²`` of a pixel exactly on the enclosing circle above 1, which the strict
+    legacy cutoff then drops."""
+    for p in range(size):
+        i = order[start + p]
+        x[p] = xm[i]
+        y[p] = ym[i]
+        r2[p] = x[p] * x[p] + y[p] * y[p]
+
+
+# Thread-safety: every call allocates its own sums and chunk scratch and only reads
+# its inputs, so batches can run on threads.
+@njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
+def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
+    """The kernel of :func:`zernike_moments_channels`; ``table`` from
+    :func:`_padded_lut`.
+
+    The pixels are visited object by object (stable: raster order within an object;
+    :func:`_object_coords` already gives object order, other input is reordered by
+    runs of equal ``seg``) in chunks of up to :data:`_BLOCK` pixels: whole
+    objects of at most that size share a chunk, larger objects are cut from their
+    first pixel. Each chunk's basis is evaluated with
+    pixels innermost, so the loops vectorize, and each image adds
+    ``sum(weight * basis)`` per polynomial over each object's pixels in the chunk.
+    The basis is per-pixel arithmetic and each sum covers the same pixels in the same
+    order wherever the object lies, so an object's result does not depend on the
+    other objects. ``reassoc``/``contract``
+    let those sums vectorize and use FMA; they change rounding, which can also flip
+    the sign of a basis value within rounding of a root (an infinite pixel then
+    gives the opposite infinity) or overflow a partial sum of weights near the
+    float64 maximum. The ``r²`` of the unit-disk test is computed without them.
+    """
+    rows, terms = table.shape
+    C = weights.shape[0]
+    max_m = 0
+    for k in range(rows):
+        max_m = max(max_m, m_arr[k])
+    # Object order (stable: raster order within an object), built from runs of
+    # equal ``seg``: sorting the runs and copying each run in sequence avoids a
+    # random write per pixel.
+    M = seg.size
+    starts = np.zeros(n + 1, np.int64)
+    run_starts = np.zeros(n + 1, np.int64)
+    prev = -1
+    for o in seg:
+        if o >= 0:
+            starts[o + 1] += 1
+            if o != prev:
+                run_starts[o + 1] += 1
+        prev = o
+    for o in range(n):
+        starts[o + 1] += starts[o]
+        run_starts[o + 1] += run_starts[o]
+    fill = run_starts[:-1].copy()
+    runs = np.empty(run_starts[n], np.int64)
+    prev = -1
     for i in range(M):
-        seg = seg0[i]
-        if seg < 0:
-            continue
-        x = xm[i]
-        y = ym[i]
-        r2 = x * x + y * y
-        w = weights[i]
-        zr[0] = 1.0
-        zi[0] = 0.0
-        if powers is None:
-            for mm in range(1, max_m + 1):  # z^mm = z^(mm-1) * (y + i x)
-                zr[mm] = zr[mm - 1] * y - zi[mm - 1] * x
-                zi[mm] = zr[mm - 1] * x + zi[mm - 1] * y
+        o = seg[i]
+        if o >= 0 and o != prev:
+            runs[fill[o]] = i
+            fill[o] += 1
+        prev = o
+    order = np.empty(starts[n], np.int64)
+    q = 0
+    for r in range(runs.size):
+        i = runs[r]
+        o = seg[i]
+        while i < M and seg[i] == o:
+            order[q] = i
+            q += 1
+            i += 1
+    # Real parts in the first ``rows`` columns, imaginary in the rest.
+    sums = np.zeros((C, n, 2 * rows))
+    x = np.zeros(_BLOCK)
+    y = np.zeros(_BLOCK)
+    r2 = np.zeros(_BLOCK)
+    w = np.empty(_BLOCK)
+    zr = np.empty((max_m + 1, _BLOCK))
+    zi = np.empty((max_m + 1, _BLOCK))
+    radial = np.empty(_BLOCK)
+    basis = np.empty((2 * rows, _BLOCK))
+    o = 0
+    start = 0  # first pixel (in object order) of the next chunk
+    while o < n:
+        if starts[o + 1] - starts[o] > _BLOCK:
+            # A large object: its next piece, cut at multiples of _BLOCK from its
+            # first pixel.
+            end = min(start + _BLOCK, starts[o + 1])
+            last = o + 1
         else:
-            for mm in range(1, max_m + 1):
-                zr[mm] = powers[mm, i].real
-                zi[mm] = powers[mm, i].imag
-        for k in range(K):
-            s = 0.0
-            nt = nterms[k]
-            for t in range(nt):  # Horner: R_nm(r)/r^m
-                s = s * r2 + lut[k, t]
-            if r2 > unit_disk_edge:
-                s = 0.0  # cutoff, before weighting (including NaN/Inf)
+            # Whole small objects while they fit in one chunk.
+            last = o + 1
+            while last < n and starts[last + 1] - start <= _BLOCK:
+                last += 1
+            end = starts[last]
+        size = end - start
+        _load_chunk(xm, ym, order, start, size, x, y, r2)
+        for p in range(size):
+            zr[0, p] = 1.0
+            zi[0, p] = 0.0
+        for m in range(1, max_m + 1):  # z^m = z^(m-1) * (y + i x)
+            for p in range(size):
+                zr[m, p] = zr[m - 1, p] * y[p] - zi[m - 1, p] * x[p]
+                zi[m, p] = zr[m - 1, p] * x[p] + zi[m - 1, p] * y[p]
+        for k in range(rows):
+            for p in range(size):
+                radial[p] = 0.0
+            for t in range(terms):  # Horner: R_nm(r)/r^m
+                c = table[k, t]
+                for p in range(size):
+                    radial[p] = radial[p] * r2[p] + c
             m = m_arr[k]
-            s *= w
-            if m == 0:
-                # The NumPy reference keeps the m=0 imaginary sum identically
-                # zero, even for nonfinite weights or zero-radius objects.
-                vr[seg, k] += s
+            real = basis[k]
+            imag = basis[rows + k]
+            if m == 0:  # z^0 = 1; the imaginary sum is zeroed at the end
+                for p in range(size):
+                    real[p] = 0.0 if r2[p] > unit_disk_edge else radial[p]
             else:
-                vr[seg, k] += s * zr[m]
-                vi[seg, k] += s * zi[m]
+                for p in range(size):
+                    v = 0.0 if r2[p] > unit_disk_edge else radial[p]
+                    real[p] = v * zr[m, p]
+                    imag[p] = v * zi[m, p]
+        for c in range(C):
+            for p in range(size):
+                w[p] = weights[c, order[start + p]]
+            for obj in range(o, last):
+                lo = max(starts[obj], start) - start
+                hi = min(starts[obj + 1], end) - start
+                wo = w[lo:hi]  # views from 0: int64 loop bounds would not vectorize
+                row = sums[c, obj]
+                for j in range(2 * rows):
+                    if j >= rows and m_arr[j - rows] == 0:
+                        continue
+                    b = basis[j, lo:hi]
+                    total = 0.0
+                    for p in range(hi - lo):
+                        total += wo[p] * b[p]
+                    row[j] += total
+        start = end
+        if end == starts[last]:
+            o = last
+    vr = sums[:, :, :rows].copy()
+    vi = sums[:, :, rows:].copy()
+    for k in range(rows):
+        if m_arr[k] == 0:
+            # The NumPy reference keeps the m=0 imaginary sum identically zero, even
+            # for nonfinite weights or zero-radius objects.
+            vi[:, :, k] = 0.0
     return vr, vi
 
 
@@ -135,108 +241,125 @@ def zernike_moments_channels(
     weights,
     xm,
     ym,
-    seg0,
+    seg,
     lut,
     nterms,
     m_arr,
     n,
-    powers=None,
     unit_disk_edge=_UNIT_DISK_EDGE,
 ):
-    """:func:`zernike_moments` for several images measured with one mask: the basis
-    is evaluated once per pixel and accumulated for every row of ``weights``
-    ``(C, M)``, each with :func:`zernike_moments`' arithmetic (bit-identical per row).
-    Returns ``(vr, vi)`` of shape ``(C, n, K)``. Kept separate so the one-image
-    kernel (shape moments, single calls) has no channel loop in its hot path.
+    """Per-object weighted-complex Zernike sums for several images measured with one
+    mask: ``(vr, vi)`` of shape ``(C, n, K)`` for ``weights`` ``(C, M)``.
+
+    ``seg[i]`` is the 0-based object of pixel ``i`` (``< 0``: skipped). Each
+    polynomial's ``V_nm`` is the radial part by Horner over ``r²`` from ``lut``,
+    zeroed outside the unit disk (``r² > unit_disk_edge``), times ``z^m`` with
+    ``z = ym + 1j*xm``; each object sums ``weight * V_nm`` over its pixels. The basis
+    is computed once per pixel for all images. The sums equal centrosome's basis
+    times the weights to rounding; the ``m = 0`` imaginary sums are exactly zero.
+    ``unit_disk_edge=1.0`` restores the historical strict boundary cutoff.
     """
-    K = lut.shape[0]
-    M = xm.shape[0]
-    C = weights.shape[0]
-    vr = np.zeros((C, n, K))
-    vi = np.zeros((C, n, K))
-    max_m = 0
-    for k in range(K):
-        if m_arr[k] > max_m:
-            max_m = m_arr[k]
-    zr = np.empty(max_m + 1)
-    zi = np.empty(max_m + 1)
-    w = np.empty(C)
-    for i in range(M):
-        seg = seg0[i]
-        if seg < 0:
-            continue
-        x = xm[i]
-        y = ym[i]
-        r2 = x * x + y * y
-        for c in range(C):
-            w[c] = weights[c, i]
-        zr[0] = 1.0
-        zi[0] = 0.0
-        if powers is None:
-            for mm in range(1, max_m + 1):  # z^mm = z^(mm-1) * (y + i x)
-                zr[mm] = zr[mm - 1] * y - zi[mm - 1] * x
-                zi[mm] = zr[mm - 1] * x + zi[mm - 1] * y
-        else:
-            for mm in range(1, max_m + 1):
-                zr[mm] = powers[mm, i].real
-                zi[mm] = powers[mm, i].imag
-        for k in range(K):
-            s = 0.0
-            nt = nterms[k]
-            for t in range(nt):  # Horner: R_nm(r)/r^m
-                s = s * r2 + lut[k, t]
-            if r2 > unit_disk_edge:
-                s = 0.0  # cutoff, before weighting (including NaN/Inf)
-            m = m_arr[k]
-            for c in range(C):
-                sw = s * w[c]
-                if m == 0:
-                    # The NumPy reference keeps the m=0 imaginary sum identically
-                    # zero, even for nonfinite weights or zero-radius objects.
-                    vr[c, seg, k] += sw
-                else:
-                    vr[c, seg, k] += sw * zr[m]
-                    vi[c, seg, k] += sw * zi[m]
-    return vr, vi
+    return _block_moments(
+        weights,
+        xm,
+        ym,
+        seg,
+        _padded_lut(lut, nterms),
+        m_arr,
+        n,
+        unit_disk_edge,
+    )
+
+
+@njit(cache=True, nogil=True)
+def zernike_moments(
+    weights,
+    xm,
+    ym,
+    seg,
+    lut,
+    nterms,
+    m_arr,
+    n,
+    unit_disk_edge=_UNIT_DISK_EDGE,
+):
+    """:func:`zernike_moments_channels` of one image: ``(vr, vi)`` of shape ``(n, K)``."""
+    vr, vi = zernike_moments_channels(
+        np.ascontiguousarray(weights).reshape((1, weights.size)),
+        xm,
+        ym,
+        seg,
+        lut,
+        nterms,
+        m_arr,
+        n,
+        unit_disk_edge,
+    )
+    return vr[0], vi[0]
 
 
 # error_model="numpy": a single-pixel object has radius 0, and 0/0 must give NaN
 # coordinates (and NaN features), as in the NumPy backend, not raise.
 @njit(cache=True, nogil=True, error_model="numpy")
 def _object_coords(labels):
-    """:func:`cp_measure.utils._zernike_coords` without the GIL: for each foreground pixel
-    in raster order, its 0-based object index ``seg``, its row and column, and its
-    row/column offsets ``ym``/``xm`` from the object's enclosing-circle centre divided by
-    the radius; plus the ``(n,)`` radii and pixel counts. Labels are ``1..n``."""
+    """:func:`cp_measure.utils._zernike_coords` without the GIL: for each foreground pixel,
+    object by object (raster order within an object), its 0-based object index ``seg``,
+    its row and column, and its row/column offsets ``ym``/``xm`` from the object's
+    enclosing-circle centre divided by the radius; plus the ``(n,)`` radii and pixel
+    counts. Labels are ``1..n``. Object order spares the kernel its gather in object
+    order; the pixels are written run by run (row segments of one label), so the
+    writes stay sequential."""
     H, W = labels.shape
     n = 0
-    size = 0
     for r in range(H):
+        for c in range(W):
+            n = max(n, labels[r, c])
+    counts = np.zeros(n)
+    run_starts = np.zeros(n + 1, np.int64)
+    for r in range(H):
+        prev = 0
         for c in range(W):
             lab = labels[r, c]
             if lab > 0:
-                size += 1
-                n = max(n, lab)
+                counts[lab - 1] += 1.0
+                if lab != prev:
+                    run_starts[lab] += 1
+            prev = lab
+    for o in range(n):
+        run_starts[o + 1] += run_starts[o]
+    fill = run_starts[:-1].copy()
+    runs = np.empty(run_starts[n], np.int64)  # first pixel r * W + c of each run
+    for r in range(H):
+        prev = 0
+        for c in range(W):
+            lab = labels[r, c]
+            if lab > 0 and lab != prev:
+                runs[fill[lab - 1]] = r * W + c
+                fill[lab - 1] += 1
+            prev = lab
     centers, radii = enclosing_circles(labels, n)
+    size = 0
+    for o in range(n):
+        size += np.int64(counts[o])
     seg = np.empty(size, np.int64)
     rows = np.empty(size, np.int64)
     cols = np.empty(size, np.int64)
     ym = np.empty(size)
     xm = np.empty(size)
-    counts = np.zeros(n)
     i = 0
-    for r in range(H):
-        for c in range(W):
-            lab = labels[r, c]
-            if lab > 0:
-                o = lab - 1
-                seg[i] = o
-                rows[i] = r
-                cols[i] = c
-                ym[i] = (r - centers[o, 0]) / radii[o]
-                xm[i] = (c - centers[o, 1]) / radii[o]
-                counts[o] += 1.0
-                i += 1
+    for k in range(runs.size):
+        r = runs[k] // W
+        c = runs[k] - r * W
+        lab = labels[r, c]
+        o = lab - 1
+        while c < W and labels[r, c] == lab:
+            seg[i] = o
+            rows[i] = r
+            cols[i] = c
+            ym[i] = (r - centers[o, 0]) / radii[o]
+            xm[i] = (c - centers[o, 1]) / radii[o]
+            i += 1
+            c += 1
     return seg, rows, cols, ym, xm, radii, counts
 
 
@@ -252,11 +375,12 @@ def _shape_sums(labels, lut, nterms, m_arr):
 
 
 @njit(cache=True, nogil=True)
-def _weighted_coords(labels, pixels):
+def _weighted_coords(labels, pixels, ones_row):
     """:func:`_object_coords` plus each foreground pixel's value in every image of the
-    tuple ``pixels``, as float64 ``(C, M)`` weights."""
+    tuple ``pixels``, as float64 ``(C, M)`` weights; with ``ones_row``, one more row
+    of ones after them."""
     seg, rows, cols, ym, xm, radii, counts = _object_coords(labels)
-    weights = np.empty((len(pixels), seg.size))
+    weights = np.ones((len(pixels) + ones_row, seg.size))
     for c in range(len(pixels)):
         image = pixels[c]
         for i in range(seg.size):
@@ -276,12 +400,15 @@ def _pixel_tuple(pixels):
     return tuple(np.ascontiguousarray(p, dtype=np.float64) for p in pixels)
 
 
-def zernike_moments_per_object(labels, pixels, coeffs, *, legacy_boundary=False):
+def zernike_moments_per_object(
+    labels, pixels, coeffs, *, legacy_boundary=False, ones_row=False
+):
     """Per-object weighted-complex Zernike sums shared by both 2D backends.
 
     Same contract as :func:`cp_measure.utils._zernike_scores` for every intensity image
     in ``pixels`` (a list; the weighted, radial case) or for ``None`` (the unweighted
     shape case). The coordinates and the basis are computed once for all images.
+    ``ones_row`` (weighted only) adds the unweighted sums after the images'.
     ``coeffs`` is :func:`zernike_coeffs`. Returns ``(vr, vi, radii, counts)`` with
     ``vr``/``vi`` of shape ``(C, n, K)``.
     Legacy mode uses centrosome's coordinate setup as well as the strict cutoff:
@@ -293,50 +420,24 @@ def zernike_moments_per_object(labels, pixels, coeffs, *, legacy_boundary=False)
     if legacy_boundary:
         seg, keep, ym, xm, radii = _zernike_coords(labels)
         counts = np.bincount(seg, minlength=len(radii)).astype(np.float64)
-        if pixels is None:
-            vr, vi = zernike_moments(
-                np.ones(len(seg)),
-                xm,
-                ym,
-                seg,
-                lut,
-                nterms,
-                m_arr,
-                len(radii),
-                unit_disk_edge=1.0,
-            )
-            return vr[None], vi[None], radii, counts
-        weights = np.stack([image[keep].astype(np.float64) for image in pixels])
+        rows = 1 if pixels is None else len(pixels) + ones_row
+        weights = np.ones((rows, len(seg)))
+        for c, image in enumerate(() if pixels is None else pixels):
+            weights[c] = image[keep]
     elif pixels is None:
         vr, vi, radii, counts = _shape_sums(labels, lut, nterms, m_arr)
         return vr[None], vi[None], radii, counts
     else:
         seg, ym, xm, radii, counts, weights = _weighted_coords(
-            labels, _pixel_tuple(pixels)
+            labels, _pixel_tuple(pixels), ones_row
         )
     unit_disk_edge = 1.0 if legacy_boundary else _UNIT_DISK_EDGE
     n = len(radii)
     if n == 0:
-        empty = np.zeros((len(pixels), 0, len(lut)))
+        empty = np.zeros((len(weights), 0, len(lut)))
         return empty, empty, radii, counts
-    # Mirror-symmetric objects have moments whose real (or imaginary) part is
-    # zero by symmetry, so atan2 returns +pi or -pi on the sign of round-off.
-    # Building z^m with NumPy's complex multiply, as _zernike_scores does,
-    # reduces these sign differences but cannot guarantee identical phases:
-    # even repeated NumPy calls can differ at the branch cut or near zero.
-    # Only the (max_m + 1, M) powers are materialised, not the (M, K) basis.
-    z = ym + 1j * xm
-    powers = np.empty((int(m_arr.max()) + 1, len(z)), dtype=np.complex128)
-    powers[0] = 1
-    for m in range(1, len(powers)):
-        powers[m] = z if m == 1 else powers[m - 1] * z
-    if len(pixels) == 1:
-        vr, vi = zernike_moments(
-            weights[0], xm, ym, seg, lut, nterms, m_arr, n, powers, unit_disk_edge
-        )
-        return vr[None], vi[None], radii, counts
     vr, vi = zernike_moments_channels(
-        weights, xm, ym, seg, lut, nterms, m_arr, n, powers, unit_disk_edge
+        weights, xm, ym, seg, lut, nterms, m_arr, n, unit_disk_edge
     )
     return vr, vi, radii, counts
 
@@ -349,6 +450,7 @@ def zernike_per_image(
     *,
     max_workers=None,
     legacy_boundary=False,
+    shape=None,
 ):
     """Batch driver shared by the numba ``get_zernike`` and ``get_radial_zernikes``.
 
@@ -360,6 +462,10 @@ def zernike_per_image(
     inputs must have matching shapes and dimensionality, before axis promotion.
     ``features(vr, vi, radii, counts, zernike_indexes)`` names and normalises one
     image's moment sums.
+    ``shape`` (weighted only) is the same for the unweighted shape moments of each
+    entry's mask, measured in the same pass as one more weight row of ones. Each entry
+    then becomes ``(features, shape features)``; entries of one mask share the shape
+    dict.
     """
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and np.ndim(labels) == 3 and labels.shape[0] != 1:
@@ -387,8 +493,15 @@ def zernike_per_image(
             [pixels_bzyx[i][0] for i in items] if weighted else None,
             coeffs,
             legacy_boundary=legacy_boundary,
+            ones_row=shape is not None,
         )
         vr, vi, radii, counts = sums
+        if shape is not None:
+            mask_shape = shape(vr[-1], vi[-1], radii, counts, zernike_indexes)
+            return [
+                (features(vr[c], vi[c], radii, counts, zernike_indexes), mask_shape)
+                for c in range(len(items))
+            ]
         if weighted:
             return [
                 features(vr[c], vi[c], radii, counts, zernike_indexes)
@@ -402,7 +515,10 @@ def zernike_per_image(
 
     # Groups are independent; map_images runs them across a thread pool (the nogil
     # zernike_moments kernel releases the GIL) and a single group serially.
-    results: list = [{} for _ in range(len(masks_bzyx))]
+    # A fresh dict per entry: callers may edit the results.
+    results: list = [
+        ({}, {}) if shape is not None else {} for _ in range(len(masks_bzyx))
+    ]
     grouped = list(groups.values())
     for items, outs in zip(
         grouped,

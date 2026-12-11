@@ -18,15 +18,13 @@ from conftest import (
     _stamp_objects_2d,
     _stamp_objects_3d,
     get_rng,
+    requires_numba,
 )
 
 import cp_measure
 import cp_measure._detect
 import cp_measure.bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.core.measureobjectintensity import get_intensity as intensity_numpy
-
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
 
 
 def _mask_pixels_2d():
@@ -232,35 +230,33 @@ def test_numba_intensity_singleton_z_retains_3d_legacy_mad():
 @requires_numba
 def test_set_accelerator_numba_composes_with_numpy():
     cp_measure.set_accelerator("numba")
-    try:
-        core = cp_measure.bulk.get_core_measurements()
-        assert core["intensity"].__module__ == (
-            "cp_measure.core.numba.measureobjectintensity"
+    core = cp_measure.bulk.get_core_measurements()
+    assert core["intensity"].__module__ == (
+        "cp_measure.core.numba.measureobjectintensity"
+    )
+    assert core["texture"].__module__ == "cp_measure.core.numba.measuretexture"
+    assert core["feret"].__module__ == "cp_measure.core.numba._feret"
+    assert core["granularity"].__module__ == (
+        "cp_measure.core.numba.measuregranularity"
+    )
+    assert core["zernike"].__module__ == (
+        "cp_measure.core.numba.measureobjectsizeshape"
+    )
+    assert core["radial_zernikes"].__module__ == (
+        "cp_measure.core.numba.measureobjectintensitydistribution"
+    )
+    assert core["sizeshape"].__module__ == "cp_measure.core.numba._sizeshape"
+    assert core["radial_distribution"].__module__ == (
+        "cp_measure.core.numba.measureobjectintensitydistribution"
+    )
+    corr = cp_measure.bulk.get_correlation_measurements()
+    assert list(corr) == ["costes", "pearson", "manders_fold", "rwc"]
+    for feature in ("pearson", "manders_fold", "rwc", "costes"):
+        assert corr[feature].__module__ == (
+            "cp_measure.core.numba.measurecolocalization"
         )
-        assert core["texture"].__module__ == "cp_measure.core.numba.measuretexture"
-        assert core["feret"].__module__ == "cp_measure.core.numba._feret"
-        assert core["granularity"].__module__ == (
-            "cp_measure.core.numba.measuregranularity"
-        )
-        assert core["zernike"].__module__ == (
-            "cp_measure.core.numba.measureobjectsizeshape"
-        )
-        assert core["radial_zernikes"].__module__ == (
-            "cp_measure.core.numba.measureobjectintensitydistribution"
-        )
-        assert core["sizeshape"].__module__ == "cp_measure.core.numba._sizeshape"
-        assert core["radial_distribution"].__module__ == (
-            "cp_measure.core.numba.measureobjectintensitydistribution"
-        )
-        corr = cp_measure.bulk.get_correlation_measurements()
-        assert list(corr) == ["costes", "pearson", "manders_fold", "rwc"]
-        for feature in ("pearson", "manders_fold", "rwc", "costes"):
-            assert corr[feature].__module__ == (
-                "cp_measure.core.numba.measurecolocalization"
-            )
-    finally:
-        cp_measure.set_accelerator(None)
 
+    cp_measure.set_accelerator(None)
     restored = cp_measure.bulk.get_core_measurements()
     assert restored["intensity"].__module__ == "cp_measure.core.measureobjectintensity"
     assert restored["feret"].__module__ == "cp_measure.core.measureobjectsizeshape"
@@ -280,22 +276,16 @@ def test_numba_accepts_numpy_keyword_names(feature, mask_name):
     """Switching the accelerator must not break callers using numpy's keywords."""
     masks, pixels = _mask_pixels_2d()
     cp_measure.set_accelerator("numba")
-    try:
-        numba_fn = cp_measure.bulk.get_core_measurements()[feature]
-        assert numba_fn(**{mask_name: masks, "pixels": pixels})
-    finally:
-        cp_measure.set_accelerator(None)
+    numba_fn = cp_measure.bulk.get_core_measurements()[feature]
+    assert numba_fn(**{mask_name: masks, "pixels": pixels})
 
 
 def test_set_accelerator_numba_absent_raises(monkeypatch):
     """When find_spec reports numba absent, selecting it raises (no silent fallback)."""
     monkeypatch.setattr(cp_measure._detect, "HAS_NUMBA", False)
     cp_measure.set_accelerator("numba")
-    try:
-        with pytest.raises(RuntimeError, match="numba is not installed"):
-            cp_measure.bulk.get_core_measurements()
-    finally:
-        cp_measure.set_accelerator(None)
+    with pytest.raises(RuntimeError, match="numba is not installed"):
+        cp_measure.bulk.get_core_measurements()
 
 
 @pytest.mark.parametrize(

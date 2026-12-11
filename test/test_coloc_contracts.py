@@ -5,14 +5,14 @@ import warnings
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 import cp_measure
 from cp_measure import bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.core import measurecolocalization as ref
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 NAMES = ("pearson", "manders_fold", "rwc", "overlap")
 
 
@@ -223,13 +223,10 @@ def test_bulk_label_mapping_and_keyword_forwarding(name):
     assert list(ids) == [7, 42]
     kwargs = {} if name == "pearson" else {"thr": 73.5}
     expected = functions(name)[0](first, second, clean, **kwargs)
-    try:
-        cp_measure.set_accelerator("numba")
-        actual = bulk.get_correlation_measurements()[name](
-            pixels_1=first, pixels_2=second, masks=masks, **kwargs
-        )
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator("numba")
+    actual = bulk.get_correlation_measurements()[name](
+        pixels_1=first, pixels_2=second, masks=masks, **kwargs
+    )
     for key in expected:
         np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=1e-12)
 
@@ -272,13 +269,10 @@ def test_featurizer_colocalization_schema_rows_and_forwarding(is_3d):
         correlation_manders_fold_params={"thr": 73.5},
         correlation_rwc_params={"thr": 61},
     )
-    try:
-        cp_measure.set_accelerator(None)
-        expected, columns, rows = featurize(images, masks, config, is_3d=is_3d)
-        cp_measure.set_accelerator("numba")
-        actual, nb_columns, nb_rows = featurize(images, masks, config, is_3d=is_3d)
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator(None)
+    expected, columns, rows = featurize(images, masks, config, is_3d=is_3d)
+    cp_measure.set_accelerator("numba")
+    actual, nb_columns, nb_rows = featurize(images, masks, config, is_3d=is_3d)
     assert nb_columns == columns
     assert nb_rows == rows
     assert [row[-1] for row in rows] == [7, 42, 4, 10]
@@ -327,3 +321,274 @@ def test_label_byteorder_parity_and_immutability(name, label_type, byteorder, st
     assert masks.dtype == dtype
     assert masks.tobytes() == original_bytes
     assert not masks.flags.writeable
+
+
+INTEGER_DTYPES = (np.uint8, np.int8, np.uint16, np.int16)
+
+
+def _integer_case(dtype, case, shape=(2, 24, 31)):
+    rng = np.random.default_rng(204)
+    info = np.iinfo(dtype)
+    lo, hi = max(info.min, -1000), info.max
+    first = rng.integers(lo, hi, size=shape, endpoint=True).astype(dtype)
+    second = rng.integers(lo, hi, size=shape, endpoint=True).astype(dtype)
+    masks = np.zeros(shape, np.int32)
+    masks[..., 2:10, 3:20] = 1
+    masks[..., 12:22, 5:28] = 2
+    masks[..., 0, 0] = 4  # a one-pixel object after a label gap
+    masks[..., 24:46, 30:60] = 5  # 660 pixels in 2D: RWC's radix rank sort
+    if case == "zero":
+        first[masks == 2] = 0
+    elif case == "ties":
+        first, second = first % 4, second % 3
+    elif case == "constant":
+        first[masks == 1] = 7
+        second[masks == 1] = 9
+    elif case == "max":
+        first[:], second[:] = info.max, info.max
+    return first, second, masks
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("dtype", INTEGER_DTYPES)
+@pytest.mark.parametrize("case", ["random", "zero", "ties", "constant", "max"])
+@pytest.mark.parametrize("shape", [(2, 24, 31), (48, 62)], ids=["3d", "2d"])
+def test_small_integer_images_match_reference(name, dtype, case, shape):
+    first, second, masks = _integer_case(dtype, case, shape)
+    assert_parity(name, first, second, masks)
+    if name != "pearson":
+        assert_parity(name, first, second, masks, thr=0)
+        assert_parity(name, first, second, masks, thr=73.5, precision="float64")
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("dtype", INTEGER_DTYPES)
+def test_small_integer_images_run_in_kernel(name, dtype, monkeypatch):
+    first, second, masks = _integer_case(
+        dtype, "zero" if name != "overlap" else "random"
+    )
+    reference, accelerated = functions(name)
+    expected = reference(first, second, masks)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the reference must not run for 16-bit integer images")
+
+    monkeypatch.setattr(ref, f"get_correlation_{name}", forbidden)
+    actual = accelerated(first, second, masks)
+    for key in expected:
+        np.testing.assert_allclose(
+            actual[key], expected[key], rtol=1e-12, atol=1e-12, equal_nan=True
+        )
+
+
+@pytest.mark.parametrize("name", ["manders_fold", "rwc", "overlap"])
+@pytest.mark.parametrize("thr", [np.float32(37.3), np.float16(37.3)])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_narrow_float_integer_threshold_uses_reference(name, thr, dtype, monkeypatch):
+    # Under NumPy 2 (NEP 50) a float16/float32 thr times an integer image's max is
+    # float16 or float32; NumPy 1's value-based casting keeps it float64. The
+    # backend matches the reference either way, and runs the kernel only when the
+    # threshold is float64.
+    from cp_measure.core.numba import measurecolocalization as nb
+
+    first, second, masks = _integer_case(dtype, "random")
+    assert_parity(name, first, second, masks, thr=thr)
+    threshold = (thr / 100) * first.max(keepdims=True)
+    if threshold.dtype == np.float64:
+        expected = functions(name)[0](first, second, masks, thr=thr)
+        _forbid_reference(monkeypatch, [name])
+        actual = functions(name)[1](first, second, masks, thr=thr)
+        for key in expected:
+            np.testing.assert_allclose(
+                actual[key], expected[key], rtol=1e-12, atol=1e-12
+            )
+    else:
+        monkeypatch.setattr(nb, "_run", _forbidden_kernel)
+        assert_parity(name, first, second, masks, thr=thr)
+
+
+def _forbidden_kernel(*args, **kwargs):
+    raise AssertionError("a float16/float32 threshold must not reach the kernel")
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("dtype", [np.uint32, np.int64, np.uint64, np.bool_])
+def test_other_integer_images_keep_reference_parity(name, dtype):
+    first, second, masks = _integer_case(np.uint8, "random")
+    if dtype is np.bool_:
+        first, second = first > 100, second > 100
+    else:
+        first = first.astype(dtype) * 2**20 + 3
+        second = second.astype(dtype) * 2**20
+    assert_parity(name, first, second, masks)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_big_endian_and_strided_integer_images(name):
+    first, second, masks = _integer_case(np.int16, "ties", shape=(30, 62))
+    assert_parity(
+        name, first.astype(">u2")[:, ::2], second.astype(">i2")[:, ::2], masks[:, ::2]
+    )
+
+
+def test_integer_object_set_rwc_and_batch_match_reference():
+    first, second, masks = _integer_case(np.uint16, "ties")
+    reference, accelerated = functions("rwc")
+    kwargs = {"rank_scope": "object_set"}
+    expected = reference(first, second, masks, **kwargs)
+    actual = accelerated(first, second, masks, **kwargs)
+    for key in expected:
+        np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=1e-12)
+    batch = accelerated([first, second], [second, first], [masks, masks], **kwargs)
+    for result, (a, b) in zip(batch, [(first, second), (second, first)]):
+        single = accelerated(a, b, masks, **kwargs)
+        for key in single:
+            np.testing.assert_array_equal(result[key], single[key])
+
+
+@pytest.mark.parametrize("dtype", INTEGER_DTYPES)
+def test_small_integer_pixels_reach_kernel_without_float64_copy(dtype):
+    from cp_measure.core.numba import measurecolocalization as nb
+
+    pixels = np.arange(12, dtype=dtype).reshape(1, 3, 4)
+    same = nb._kernel_pixels(pixels)
+    assert same.dtype == pixels.dtype and np.shares_memory(same, pixels)
+    swapped = nb._kernel_pixels(pixels.astype(pixels.dtype.newbyteorder()))
+    assert swapped.dtype == pixels.dtype and swapped.flags.c_contiguous
+    strided = nb._kernel_pixels(np.arange(24, dtype=dtype).reshape(1, 3, 8)[..., ::2])
+    assert strided.dtype == pixels.dtype and strided.flags.c_contiguous
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize(
+    "dtypes",
+    [(np.uint16, np.float32), (np.float64, np.int8), (np.uint8, np.int16)],
+)
+def test_mixed_integer_and_float_channels_match_reference(name, dtypes):
+    first, second, masks = _integer_case(np.uint8, "ties")
+    assert_parity(name, first.astype(dtypes[0]), second.astype(dtypes[1]), masks)
+
+
+# End to end: the bulk and featurizer wrappers hand integer images to the kernel.
+
+
+def _forbid_reference(monkeypatch, names):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the reference must not run for 16-bit integer images")
+
+    for name in names:
+        monkeypatch.setattr(ref, f"get_correlation_{name}", forbidden)
+
+
+@pytest.mark.parametrize("name", ["pearson", "manders_fold", "rwc"])
+@pytest.mark.parametrize("dtype", [np.uint16, np.int8])
+def test_bulk_integer_images_run_in_kernel(name, dtype, monkeypatch):
+    first, second, _ = _integer_case(dtype, "ties", shape=(48, 62))
+    masks = np.zeros(first.shape, np.int64)
+    masks[2:20, 3:40] = 42
+    masks[24:46, 10:60] = 7
+    clean, ids = sanitize_masks(masks)
+    assert list(ids) == [7, 42]
+    kwargs = {} if name == "pearson" else {"thr": 61}
+    expected = functions(name)[0](first, second, clean, **kwargs)
+    _forbid_reference(monkeypatch, [name])
+    cp_measure.set_accelerator("numba")
+    actual = bulk.get_correlation_measurements()[name](
+        pixels_1=first, pixels_2=second, masks=masks, **kwargs
+    )
+    for key in expected:
+        np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("is_3d", [False, True])
+def test_featurizer_integer_images_run_in_kernel(is_3d, monkeypatch):
+    from conftest import ALL_OFF
+    from cp_measure.featurizer import featurize, make_featurizer_config
+
+    rng = np.random.default_rng(604)
+    images = rng.integers(0, 4096, (2, 2, 24, 30)).astype(np.uint16)
+    images[1, 1] %= 5  # many RWC rank ties
+    masks = np.zeros((2, 1, 24, 30), np.int32)
+    masks[0, 0, :12] = 42
+    masks[0, 0, 12:] = 7
+    masks[1, 0, 2:20, 3:17] = 10
+    masks[1, 0, 2:20, 17:28] = 4
+    if is_3d:
+        images = np.stack([images, images[..., ::-1]], axis=2)
+        masks = np.stack([masks, masks], axis=2)
+    config = make_featurizer_config(
+        ["first", "second"],
+        **{
+            **ALL_OFF,
+            "correlation_pearson": True,
+            "correlation_manders_fold": True,
+            "correlation_rwc": True,
+        },
+        correlation_manders_fold_params={"thr": 73.5},
+        correlation_rwc_params={"thr": 61},
+    )
+    cp_measure.set_accelerator(None)
+    expected, columns, rows = featurize(images, masks, config, is_3d=is_3d)
+    _forbid_reference(monkeypatch, ["pearson", "manders_fold", "rwc"])
+    cp_measure.set_accelerator("numba")
+    actual, nb_columns, nb_rows = featurize(images, masks, config, is_3d=is_3d)
+    assert nb_columns == columns
+    assert nb_rows == rows
+    assert actual.dtype == expected.dtype
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+# A batch can mix items the kernel measures with items the reference measures; the
+# choice is per item, and RWC's shared channel ranks are computed only for channels
+# the kernel reads.
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("rank_scope", ["object", "object_set"])
+def test_batch_mixing_kernel_and_reference_items(name, rank_scope):
+    if name != "rwc" and rank_scope == "object_set":
+        pytest.skip("rank_scope is an RWC option")
+    _, accelerated = functions(name)
+    base, other, masks = _integer_case(np.uint8, "ties", shape=(48, 62))
+    # Per-object offsets give objects different value sets, so object-set ranks
+    # differ from per-object ranks (with shared values they would coincide).
+    base = base + (5 * masks).astype(np.uint8)
+    # Kernel channels: uint16, int8, float32. Reference channels: uint32 (too wide),
+    # float16 (input precision). Each channel appears in several pairs.
+    channels = {
+        "u16": base.astype(np.uint16) * 300,
+        "i8": (other.astype(np.int16) - 1).astype(np.int8),
+        "f32": base.astype(np.float32) / 7 + other,
+        "u32": other.astype(np.uint32) * 2**20,
+        "f16": (base / 3).astype(np.float16),
+    }
+    pairs = [
+        ("u16", "f32"),
+        ("f32", "u16"),
+        ("u16", "u32"),
+        ("u32", "u16"),
+        ("i8", "f16"),
+        ("f16", "i8"),
+        ("u16", "i8"),
+        ("u32", "f16"),
+    ]
+    kwargs = {"rank_scope": rank_scope} if name == "rwc" else {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        batch = accelerated(
+            [channels[a] for a, _ in pairs],
+            [channels[b] for _, b in pairs],
+            [masks] * len(pairs),
+            **kwargs,
+        )
+    assert len(batch) == len(pairs)
+    for (a, b), result in zip(pairs, batch):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            single = accelerated(
+                channels[a].copy(), channels[b].copy(), masks.copy(), **kwargs
+            )
+        assert list(result) == list(single)
+        for key in single:
+            np.testing.assert_array_equal(result[key], single[key], err_msg=f"{a},{b}")
+        assert_parity(name, channels[a], channels[b], masks, **kwargs)

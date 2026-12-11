@@ -3,8 +3,6 @@ from itertools import product
 import numpy
 import pytest
 
-import cp_measure
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.bulk import get_core_measurements, get_core_measurements_3d
 from cp_measure.core.measurecolocalization import get_correlation_overlap
 from cp_measure.core.measureobjectintensity import (
@@ -17,23 +15,6 @@ from cp_measure.core.measureobjectintensity import (
     get_intensity,
 )
 from cp_measure.examples import get_masks, get_pixels
-
-
-@pytest.fixture(params=[None, "numba"], ids=["numpy", "numba"])
-def accelerator(request):
-    """Run a contract test against each installed backend.
-
-    The contracts below (output length, 2D-only features) hold for every
-    accelerator, so an accelerated implementation that changes the shape or the
-    dimensionality rule of a result fails here rather than in a backend-specific
-    test that only compares values.
-    """
-    if request.param == "numba" and not HAS_NUMBA:
-        pytest.skip("numba not installed")
-    previous = cp_measure._ACCELERATOR
-    cp_measure.set_accelerator(request.param)
-    yield request.param
-    cp_measure.set_accelerator(previous)
 
 
 @pytest.mark.parametrize("named_mask", get_masks().items())
@@ -198,6 +179,37 @@ def test_correlation_overlap_stable_normalization(
         rtol=1e-12,
         atol=0,
     )
+
+
+@pytest.mark.parametrize(
+    "dtype, high",
+    [
+        (numpy.uint8, 256),
+        (numpy.uint16, 65536),
+        (numpy.int16, 32768),
+        (numpy.uint32, 2**32),
+        (numpy.int32, 2**31),
+    ],
+)
+def test_correlation_overlap_integer_products_do_not_wrap(
+    overlap_function, dtype, high
+):
+    # Products of integer pixels must not wrap in the input dtype: the result
+    # equals the overlap of the same values in float64 (and overlap <= 1).
+    rng = numpy.random.default_rng(1)
+    first = rng.integers(high // 64, high, size=(30, 30)).astype(dtype)
+    second = rng.integers(high // 64, high, size=(30, 30)).astype(dtype)
+    masks = numpy.zeros((30, 30), dtype=numpy.int32)
+    masks[:15] = 1
+    masks[15:] = 2
+    with numpy.errstate(over="raise"):
+        result = overlap_function(first, second, masks)
+    expected = get_correlation_overlap(
+        first.astype(numpy.float64), second.astype(numpy.float64), masks
+    )
+    for key in expected:
+        numpy.testing.assert_allclose(result[key], expected[key], rtol=1e-12)
+    assert numpy.all(result["Correlation_Overlap"] <= 1 + 1e-12)
 
 
 def test_get_intensity_edge_measurements_flag():

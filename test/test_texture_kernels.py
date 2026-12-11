@@ -4,9 +4,8 @@ import mahotas.features
 import numpy as np
 import pytest
 
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+from conftest import requires_numba
 
 # Variance and Correlation use the centred form where mahotas uses the raw
 # dot(px, k**2) - ux**2, which loses up to ~1e-6 relative to cancellation on

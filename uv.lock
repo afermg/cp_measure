@@ -508,7 +508,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'test'" },
     { name = "pytest-markdown-docs", marker = "extra == 'test'" },
     { name = "scikit-image", specifier = ">=0.25" },
-    { name = "scipy", specifier = ">=1.9.1" },
+    { name = "scipy", specifier = ">=1.11.2" },
     { name = "tifffile", marker = "extra == 'benchmark'", specifier = ">=2025.5.10" },
 ]
 provides-extras = ["benchmark", "numba", "test"]

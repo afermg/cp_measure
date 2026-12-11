@@ -286,18 +286,41 @@ def flatten_pairs_grouped(masks, pix1, pix2, offsets):
 
 
 @njit(cache=True, nogil=True)
-def group_pairs(masks, pix1, pix2):
-    """:func:`flatten_pairs_grouped` with its block bounds, in one GIL-free call.
-
-    Returns ``(g1, g2, offsets)`` for labels ``1..masks.max()``; a missing label
-    gets an empty block. Float32 pixels are widened to float64 exactly.
-    """
+def group_offsets(masks):
+    """Block bounds of labels ``1..masks.max()`` in :func:`flatten_pairs_grouped`'s
+    layout; a missing label gets an empty block."""
     n = np.int64(0)
     for v in masks.ravel():
         if v > n:
             n = np.int64(v)
     offsets = np.zeros(n + 1, np.int64)
     offsets[1:] = np.cumsum(label_counts(masks, n))
+    return offsets
+
+
+@njit(cache=True, nogil=True)
+def gather_grouped(masks, pixels, offsets):
+    """One channel's foreground pixels in :func:`flatten_pairs_grouped`'s layout,
+    widened to float64 exactly."""
+    g = np.empty(offsets[-1], np.float64)
+    fill = offsets[:-1].copy()
+    flat = pixels.ravel()
+    for i, L in enumerate(masks.ravel()):
+        if L > 0:
+            g[fill[L - 1]] = flat[i]
+            fill[L - 1] += 1
+    return g
+
+
+@njit(cache=True, nogil=True)
+def group_pairs(masks, pix1, pix2):
+    """:func:`flatten_pairs_grouped` with its block bounds, in one GIL-free call.
+
+    Returns ``(g1, g2, offsets)`` for labels ``1..masks.max()``; a missing label
+    gets an empty block. Float32 and integer pixels are widened to float64 as they
+    are gathered (exactly for float32 and integers up to 2**53 in magnitude).
+    """
+    offsets = group_offsets(masks)
     g1, g2 = flatten_pairs_grouped(masks, pix1, pix2, offsets)
     return g1, g2, offsets
 
@@ -403,10 +426,16 @@ def numpy_var(a, chunk):
     ``error_model="numpy"`` so an empty or singleton array yields NaN (``/n`` and
     ``/(n - 1)``), matching ``numpy.var``, instead of raising ``ZeroDivisionError``
     as numba's default ``"python"`` model does on a scalar ``0.0 / 0``."""
+    return numpy_mean_var(a, chunk)[1]
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def numpy_mean_var(a, chunk):
+    """``(np.mean(a), np.var(a, ddof=1))`` bit for bit, sharing the sum."""
     n = a.size
     mean = numpy_sum(a, chunk) / n
     sq = np.empty(n)
     for i in range(n):
         d = a[i] - mean
         sq[i] = d * d
-    return numpy_sum(sq, chunk) / (n - 1)
+    return mean, numpy_sum(sq, chunk) / (n - 1)

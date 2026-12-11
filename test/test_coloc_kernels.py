@@ -4,9 +4,8 @@ import numpy as np
 import pytest
 import scipy.stats
 
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+from conftest import requires_numba
 
 
 def _offsets(masks):
@@ -185,3 +184,35 @@ def _check_numpy_sum_and_var(n):
         assert numpy_sum(values, chunk) / n == np.mean(values)
         if n > 1:
             assert numpy_var(values, chunk) == np.var(values, ddof=1)
+
+
+@requires_numba
+@pytest.mark.parametrize("nan", [False, True])
+def test_dense_ranks_match_the_reference_for_every_block_size(nan):
+    """Comparison sort below 256 values, radix sort over the varying key bits
+    above (16-bit digits from 2**20 values); NaN blocks keep the comparison sort.
+    Ties, -0.0 and empty blocks."""
+    from cp_measure.core.numba._colocalization import dense_ranks_grouped
+
+    def reference(values):  # measurecolocalization._rwc_pair's ranking
+        order = np.argsort(values)
+        changed = np.r_[False, values[order][1:] != values[order][:-1]]
+        ranks = np.empty(values.size, np.int64)
+        ranks[order] = np.cumsum(changed)
+        return ranks, ranks.max()
+
+    rng = np.random.default_rng(3)
+    sizes = np.array([70000, 0, 300, 90000, 5, 255, 256, 4096, (1 << 20) + 7])
+    offsets = np.r_[0, np.cumsum(sizes)]
+    g = np.round(rng.random(offsets[-1]) * 200) / 200
+    g[::11] = -0.0
+    if nan:
+        g[::997] = np.nan
+    ranks, rmax = dense_ranks_grouped(g, offsets, np.zeros(g.size, np.int32))
+    for k in np.flatnonzero(sizes):
+        block = slice(offsets[k], offsets[k + 1])
+        expected, top = reference(g[block])
+        # Each NaN ranks on its own; their order among themselves is the sort's.
+        finite = ~np.isnan(g[block])
+        np.testing.assert_array_equal(ranks[block][finite], expected[finite])
+        assert rmax[k] == top

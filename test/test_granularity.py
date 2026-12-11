@@ -226,3 +226,19 @@ def test_returns_nan_when_subsampling_collapses_axis():
     out = get_granularity(mask, numpy.ones((7, 17)))  # signal: NaN is not #132's
     for v in out.values():
         assert numpy.isnan(v).all()
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize("pixel_shape", [(1, 32, 32), (3, 32, 32), (32, 31)])
+def test_mismatched_pixels_are_rejected(backend, pixel_shape):
+    """Both backends reject pixels whose shape differs from the 2D mask's."""
+    if backend == "numba":
+        pytest.importorskip("numba")
+        from cp_measure.core.numba.measuregranularity import get_granularity as measure
+    else:
+        from cp_measure.core.measuregranularity import get_granularity as measure
+    mask = numpy.zeros((32, 32), numpy.int32)
+    mask[4:20, 6:24] = 1
+    pixels = numpy.random.default_rng(0).random(pixel_shape)
+    with pytest.raises(ValueError, match="labels and pixels must have matching"):
+        measure(mask, pixels)
