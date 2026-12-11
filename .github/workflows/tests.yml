@@ -33,6 +33,8 @@ jobs:
       # numba validates its cache by each source file's mtime but not by the files a
       # kernel calls into, so restore only for byte-identical sources (no restore-keys)
       # and give them a fixed mtime. Any change under src/ compiles everything again.
+      # numba also keys each entry on the host CPU, which varies between runners, so
+      # compile for a generic CPU to make the cache portable.
       - name: Fix source mtimes for the numba cache
         run: find src -name '*.py' -exec touch -t 200001010000 {} +
       - name: Restore numba cache
@@ -43,6 +45,7 @@ jobs:
       - name: Run tests
         env:
           NUMBA_CACHE_DIR: ${{ runner.temp }}/numba-cache
+          NUMBA_CPU_NAME: generic
         run: nox -s "tests-${{ matrix.python-version }}"
 
   mypy:
