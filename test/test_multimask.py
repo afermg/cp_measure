@@ -15,6 +15,7 @@ from cp_measure.multimask.measureobjectneighbors import (
     M_ALL,
     measureobjectneighbors,
 )
+from cp_measure.multimask import measureobjectoverlap as overlap
 from cp_measure.multimask.measureobjectoverlap import compute_emd, measureobjectoverlap
 
 
@@ -299,7 +300,10 @@ def test_overlap_emd_label_dtypes(dtype):
 @pytest.mark.parametrize("shape", [(40, 40), (1, 1), (0, 0), (0, 5), (5, 0)])
 @pytest.mark.parametrize("wants_emd", [False, True])
 @pytest.mark.filterwarnings("error::RuntimeWarning")
-def test_overlap_both_masks_empty(shape, wants_emd):
+def test_overlap_both_masks_empty(shape, wants_emd, monkeypatch):
+    # The result follows from the shapes, so the full-image pixel work must not run.
+    monkeypatch.delattr(overlap, "compute_rand_index_ijv")
+    monkeypatch.delattr(overlap, "compute_emd")
     empty = numpy.zeros(shape, int)
     empty.setflags(write=False)
     expected = dict.fromkeys(SCENE_OVERLAP, numpy.nan)

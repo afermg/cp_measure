@@ -231,15 +231,24 @@ def measureobjectoverlap(
 
     xGT, yGT = objects_GT.shape
     xID, yID = objects_ID.shape
-    GT_pixels = numpy.zeros((xGT, yGT))
-    ID_pixels = numpy.zeros((xID, yID))
     total_pixels = xGT * yGT
 
-    if total_pixels == 0 and xID * yID == 0:
+    if len(lGT) == 0 and len(lID) == 0:
+        # No foreground: every metric follows from the shapes, so skip the pixel work.
         results = {measurement_name(feature): numpy.nan for feature in FTR_ALL}
+        results[measurement_name(FTR_TRUE_NEG_RATE)] = nan_divide(
+            total_pixels, total_pixels
+        )
+        results[measurement_name(FTR_FALSE_POS_RATE)] = nan_divide(0, total_pixels)
+        rand_shape = numpy.maximum(numpy.maximum(objects_GT.shape, objects_ID.shape), 1)
+        if (total_pixels or objects_ID.size) and rand_shape.prod() > 1:
+            results[measurement_name(FTR_RAND_INDEX)] = 1.0
         if wants_emd:
             results[measurement_name(FTR_EARTH_MOVERS_DISTANCE)] = 0
         return results
+
+    GT_pixels = numpy.zeros((xGT, yGT))
+    ID_pixels = numpy.zeros((xID, yID))
 
     GT_pixels[iGT, jGT] = 1
     ID_pixels[iID, jID] = 1
