@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 
 from cp_measure.bulk import get_core_measurements, get_correlation_measurements
-from cp_measure.featurizer import featurize, make_featurizer_config
-from conftest import ALL_OFF
+from cp_measure.featurizer import featurize
+from conftest import featurizer_config
 
 TWO_D_ONLY = ("radial_distribution", "radial_zernikes", "zernike", "feret")
 
@@ -73,7 +73,7 @@ def test_radial_does_not_broadcast_singleton_spatial_axes(
 def test_featurizer_singleton_z_matches_2d_without_skip_warning(accelerator, feature):
     masks, pixels = scene()
     masks, pixels = masks[None, None], pixels[None, None]
-    config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
+    config = featurizer_config(["DNA"], feature)
     expected = featurize(pixels, masks, config, image_ids=["image"])
     original_masks, original_pixels = masks.copy(), pixels.copy()
     with warnings.catch_warnings(record=True) as caught:
@@ -96,12 +96,10 @@ def test_featurizer_multislice_skips_only_ineligible_families(accelerator):
     masks, pixels = scene()
     masks = np.repeat(masks[None, None, None], 3, axis=2)
     pixels = np.repeat(pixels[None, None, None], 3, axis=2)
-    config = make_featurizer_config(
-        ["DNA"], **{**ALL_OFF, "intensity": True, **dict.fromkeys(TWO_D_ONLY, True)}
-    )
+    config = featurizer_config(["DNA"], "intensity", *TWO_D_ONLY)
     with pytest.warns(UserWarning, match="skipping 2D-only"):
         got = featurize(pixels, masks, config, is_3d=True)
-    config = make_featurizer_config(["DNA"], **{**ALL_OFF, "intensity": True})
+    config = featurizer_config(["DNA"], "intensity")
     expected = featurize(pixels, masks, config, is_3d=True)
     assert got[1:] == expected[1:]
     np.testing.assert_array_equal(got[0], expected[0])
@@ -132,7 +130,7 @@ def test_3d_capable_families_preserve_rank_through_featurizer(accelerator, featu
         np.testing.assert_allclose(
             got[key], expected[key], rtol=1e-6, atol=1e-8, equal_nan=True, err_msg=key
         )
-    config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
+    config = featurizer_config(["DNA"], feature)
     output = featurize(pixels[None, None], masks[None, None], config, is_3d=True)
     np.testing.assert_allclose(
         output[0],

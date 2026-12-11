@@ -1,358 +1,330 @@
-"""Tests for the featurizer wrapper.
+"""The featurizer: configuration, validation, naming, batching and values."""
 
-All inputs include explicit batch and channel/mask-type axes: ``(B, C, *spatial)`` / ``(B, M, *spatial)``.
-These single-image cases use ``B == 1``; batch-specific behaviour (stacking, empty-image
-skipping, ``is_3d`` rank validation) lives in ``test_featurizer_batch.py``.
-"""
+import sys
+from itertools import permutations
 
 import numpy as np
 import pytest
+from conftest import ALL_OFF, featurizer_config, requires_numba
 
 import cp_measure
-from cp_measure import bulk
+from cp_measure import bulk, featurizer
+from cp_measure.bulk import get_core_measurements, get_correlation_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
 
-from conftest import ALL_OFF, CELL_PAINTING_CHANNELS, SIZE_2D, get_rng, requires_numba
+
+@pytest.fixture
+def image():
+    """One random two-channel image, ``(B=1, C=2, 64, 64)``."""
+    return np.random.default_rng(42).random((1, 2, 64, 64))
 
 
-def _as_single_image_batch(*arrays):
-    """Add a unit batch axis to each array (single-image -> B=1 batch)."""
-    return tuple(a[None] for a in arrays)
+@pytest.fixture
+def masks():
+    """One mask type with two square objects, ``(B=1, M=1, 64, 64)``."""
+    masks = np.zeros((1, 1, 64, 64), np.int32)
+    masks[0, 0, 13:29, 13:29] = 1
+    masks[0, 0, 34:50, 34:50] = 2
+    return masks
 
 
-def _assert_finite_and_nontrivial(data):
-    """Most columns must contain a finite nonzero value; NaNs do not count."""
-    finite_nonzero = np.isfinite(data) & (data != 0)
-    assert np.mean(np.any(finite_nonzero, axis=0)) > 0.5
+def reference_case(is_3d, legacy):
+    """Two distinct images, two channels, and gapped IDs in two mask types; the
+    second image has no nuclei."""
+    spatial = (6, 32, 32) if is_3d else (32, 32)
+    image = np.random.default_rng(106).random((2, 2, *spatial))
+    masks_2d = np.zeros((2, 2, 32, 32), np.int32)
+    masks_2d[0, 0, 3:10, 4:13] = 3
+    masks_2d[0, 0, 18:26, 20:29] = 17
+    masks_2d[0, 1, 2:15, 3:18] = 5
+    masks_2d[1, 1, 2:9, 3:13] = 9
+    masks_2d[1, 1, 12:21, 17:28] = 42
+    masks_2d[1, 1, 24:30, 2:10] = 100
+    if is_3d:
+        masks = np.zeros((2, 2, *spatial), np.int32)
+        masks[:, :, 1:5] = masks_2d[:, :, None]
+    else:
+        masks = masks_2d
+    config = featurizer_config(
+        ["DNA", "ER"],
+        "intensity",
+        "sizeshape",
+        "correlation_pearson",
+        objects=["nuclei", "cells"],
+        legacy=legacy,
+    )
+    return image, masks, config
+
+
+def direct_calls(image, masks, legacy):
+    """The reference case's columns, measured by calling each family directly."""
+    core = get_core_measurements(legacy=legacy)
+    pearson = get_correlation_measurements()["pearson"]
+    channels = ["DNA", "ER"]
+    columns = {}
+    for b, m in [(0, 0), (0, 1), (1, 1)]:  # the second image has no nuclei
+        values = dict(core["sizeshape"](masks[b, m], None))
+        for c, name in enumerate(channels):
+            for key, v in core["intensity"](masks[b, m], image[b, c]).items():
+                values[f"{key}__{name}"] = v
+        for i, j in permutations(range(2)):
+            for key, v in pearson(image[b, i], image[b, j], masks[b, m]).items():
+                values[f"{key}__{channels[i]}__{channels[j]}"] = v
+        for key, v in values.items():
+            columns.setdefault(key, []).append(v)
+    return {key: np.concatenate(v) for key, v in columns.items()}
+
+
+@pytest.mark.parametrize("is_3d", [False, True], ids=["2d", "3d"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["modern", "legacy"])
+def test_batch_matches_singletons_and_direct_calls(accelerator, is_3d, legacy):
+    image, masks, config = reference_case(is_3d, legacy)
+    image_before, masks_before = image.copy(), masks.copy()
+    image_ids = ["A01", "A02"]
+    data, columns, rows = featurize(
+        image, masks, config, is_3d=is_3d, image_ids=image_ids
+    )
+    singletons = [
+        featurize(
+            image[b : b + 1], masks[b : b + 1], config, is_3d=is_3d, image_ids=[i]
+        )
+        for b, i in enumerate(image_ids)
+    ]
+    assert all(single_columns == columns for _, single_columns, _ in singletons)
+    assert rows == [row for _, _, single_rows in singletons for row in single_rows]
+    assert rows == [
+        ("A01", "nuclei", 3),
+        ("A01", "nuclei", 17),
+        ("A01", "cells", 5),
+        ("A02", "cells", 9),
+        ("A02", "cells", 42),
+        ("A02", "cells", 100),
+    ]
+    np.testing.assert_array_equal(data, np.vstack([part[0] for part in singletons]))
+
+    expected = direct_calls(image, masks, legacy)
+    assert sorted(columns) == sorted(expected)
+    for i, column in enumerate(columns):
+        np.testing.assert_array_equal(data[:, i], expected[column], err_msg=column)
+    np.testing.assert_array_equal(image, image_before)
+    np.testing.assert_array_equal(masks, masks_before)
+
+
+def test_default_config_on_unsigned_image(masks):
+    # Unsigned input carries a default Costes storage scale.
+    image = np.random.default_rng(42).integers(0, 256, (1, 2, 64, 64), np.uint8)
+    with pytest.warns(UserWarning, match="No channel names"):
+        data, columns, rows = featurize(image, masks)
+    assert data.shape == (2, len(columns))
+    assert rows == [(0, "object", 1), (0, "object", 2)]
+    # Most columns hold a finite nonzero value; none is infinite.
+    assert np.mean(np.any(np.isfinite(data) & (data != 0), axis=0)) > 0.5
     assert not np.any(np.isinf(data))
 
 
-def test_nontrivial_check_rejects_all_nan():
-    with pytest.raises(AssertionError):
-        _assert_finite_and_nontrivial(np.full((2, 10), np.nan))
+def test_float_default_requires_scale(image, masks):
+    with pytest.raises(ValueError, match="explicit scale_max"):
+        featurize(image, masks, make_featurizer_config(["DNA", "ER"]))
 
 
-# ---------------------------------------------------------------------------
-# Smoke tests
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "n_channels, names", [(2, ["ch0", "ch1"]), (12, ["ch00", "ch11"])]
+)
+def test_unnamed_channels_are_numbered(masks, n_channels, names):
+    image = np.random.default_rng(0).random((1, n_channels, 64, 64))
+    with pytest.warns(UserWarning, match="No channel names"):
+        _, columns, _ = featurize(image, masks, featurizer_config(None, "intensity"))
+    for name in names:
+        assert f"Intensity_MeanIntensity__{name}" in columns
 
 
-class TestSmoke:
-    """High-level test to capture general misbehaviour."""
-
-    def test_default_config(self, image_2d_2ch, mask_2d):
-        # Unsigned input carries a default Costes storage scale.
-        image = np.rint(image_2d_2ch * 255).astype(np.uint8)
-        with pytest.warns(UserWarning, match="No channel names"):
-            data, columns, rows = featurize(*_as_single_image_batch(image, mask_2d))
-
-        assert isinstance(data, np.ndarray)
-        assert data.ndim == 2
-        assert data.shape[0] == 2
-        assert data.shape[1] == len(columns)
-        assert len(rows) == 2
-        assert rows[0] == (0, "object", 1)
-        assert rows[1] == (0, "object", 2)
-
-    def test_custom_config(self, image_2d_2ch, mask_2d):
-        config = make_featurizer_config(
-            ["DNA", "ER"], **{**ALL_OFF, "intensity": True, "sizeshape": True}
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image_2d_2ch, mask_2d), config
-        )
-
-        assert data.shape[0] == 2
-        assert data.shape[1] == len(columns)
-        assert any("__DNA" in c for c in columns)
-        assert any("__ER" in c for c in columns)
-
-    def test_image_id_propagated(self, image_2d_1ch, mask_2d):
-        config = make_featurizer_config(["DNA"], **{**ALL_OFF, "intensity": True})
-        _, _, rows = featurize(
-            *_as_single_image_batch(image_2d_1ch, mask_2d),
-            config,
-            image_ids=["plate1_A01"],
-        )
-        assert all(r[0] == "plate1_A01" for r in rows)
-
-    def test_float_default_requires_scale(self, image_2d_2ch, mask_2d):
-        config = make_featurizer_config(["DNA", "ER"])
-        with pytest.raises(ValueError, match="explicit scale_max"):
-            featurize(*_as_single_image_batch(image_2d_2ch, mask_2d), config)
-
-    def test_values_finite_and_nontrivial(self, image_2d_2ch, mask_2d):
-        config = make_featurizer_config(correlation_costes_params={"scale_max": 255})
-        with pytest.warns(UserWarning, match="No channel names"):
-            data, columns, _ = featurize(
-                *_as_single_image_batch(image_2d_2ch, mask_2d), config
-            )
-
-        _assert_finite_and_nontrivial(data)
-
-    def test_correlation_features(self, image_2d_2ch, mask_2d):
-        config = make_featurizer_config(
-            ["DNA", "ER"],
-            **{**ALL_OFF, "intensity": True, "correlation_pearson": True},
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image_2d_2ch, mask_2d), config
-        )
-        corr_cols = [c for c in columns if "Correlation" in c or "Slope" in c]
-        assert len(corr_cols) > 0, "Expected correlation columns"
-        assert data.shape[0] == 2
-
-    def test_3d_single_channel(self, image_3d_1ch, mask_3d):
-        config = make_featurizer_config(
-            ["DNA"], **{**ALL_OFF, "intensity": True, "sizeshape": True}
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image_3d_1ch, mask_3d), config, is_3d=True
-        )
-        assert data.shape[0] == 2
-        assert any("Intensity" in c for c in columns)
-        assert any("Area" in c for c in columns)
-
-    def test_3d_two_channels(self, image_3d_2ch, mask_3d):
-        config = make_featurizer_config(
-            CELL_PAINTING_CHANNELS[:2],
-            **{
-                **ALL_OFF,
-                "intensity": True,
-                "sizeshape": True,
-                "correlation_pearson": True,
-            },
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image_3d_2ch, mask_3d), config, is_3d=True
-        )
-        assert data.shape[0] == 2
-        assert data.shape[1] == len(columns)
-        assert any("__DNA" in c for c in columns)
-        assert any("__ER" in c for c in columns)
-        assert any("Correlation" in c or "Slope" in c for c in columns)
-
-    def test_3d_skips_2d_only_features(self, image_3d_2ch, mask_3d):
-        config = make_featurizer_config(
-            ["DNA", "ER"],
-            **{**ALL_OFF, "intensity": True, "sizeshape": True, "zernike": True},
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image_3d_2ch, mask_3d), config, is_3d=True
-        )
-
-        assert data.shape[0] == 2
-        assert not any("Zernike" in c for c in columns)
-        assert any("Intensity" in c for c in columns)
-        assert any("Area" in c for c in columns)
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        (ALL_OFF, "at least one feature"),
+        ({"objects": [], "intensity": True}, "non-empty"),
+        ({"channels": ["DNA", "DNA"], "intensity": True}, "unique"),
+        ({"objects": ["cells", "cells"], "intensity": True}, "unique"),
+    ],
+)
+def test_invalid_config_raises(kwargs, match):
+    kwargs = {"channels": ["DNA"], **ALL_OFF, **kwargs}
+    with pytest.raises(ValueError, match=match):
+        make_featurizer_config(**kwargs)
 
 
-# ---------------------------------------------------------------------------
-# Channel auto-naming
-# ---------------------------------------------------------------------------
+def ones(*shape, dtype=np.int32):
+    return np.ones(shape, dtype)
 
 
-class TestChannelAutoNaming:
-    def test_warns_when_no_channels(self, image_2d_2ch, mask_2d):
-        config = make_featurizer_config(**{**ALL_OFF, "intensity": True})
-        with pytest.warns(UserWarning, match="No channel names"):
-            data, columns, rows = featurize(
-                *_as_single_image_batch(image_2d_2ch, mask_2d), config
-            )
-        assert any("__ch0" in c for c in columns)
-        assert any("__ch1" in c for c in columns)
-
-    def test_zero_padded_when_many_channels(self, mask_2d):
-        image = get_rng().random((12, SIZE_2D, SIZE_2D))
-        config = make_featurizer_config(**{**ALL_OFF, "intensity": True})
-        with pytest.warns(UserWarning, match="No channel names"):
-            _, columns, _ = featurize(*_as_single_image_batch(image, mask_2d), config)
-        assert any("__ch00" in c for c in columns)
-        assert any("__ch11" in c for c in columns)
+CONFIG_1CH = featurizer_config(["DNA"], "intensity")
+CONFIG_2CH = featurizer_config(["DNA", "ER"], "intensity")
 
 
-# ---------------------------------------------------------------------------
-# Parameter forwarding
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "bad_image, bad_masks, is_3d, config, error, match",
+    [
+        # Names must match the axes.
+        (
+            ones(1, 3, 10, 10),
+            ones(1, 1, 10, 10),
+            False,
+            CONFIG_2CH,
+            ValueError,
+            "channels",
+        ),
+        (
+            ones(1, 1, 10, 10),
+            ones(1, 2, 10, 10),
+            False,
+            featurizer_config(["DNA"], "intensity", objects=["nuclei"]),
+            ValueError,
+            "object names",
+        ),
+        # Batch and channel axes are required, even when B or C is 1.
+        (ones(10, 10), ones(1, 10, 10), False, None, ValueError, "image must be"),
+        (ones(1, 10, 10), ones(1, 10, 10), False, None, ValueError, "image must be"),
+        (
+            ones(1, 2, 10, 10),
+            ones(1, 1, 4, 10, 10),
+            False,
+            None,
+            ValueError,
+            "masks must be",
+        ),
+        (ones(2, 1, 3, 8, 8), ones(2, 8, 8), True, None, ValueError, "masks must be"),
+        # 3D images need 3D masks, even for Z=1; callers repeat 2D masks themselves.
+        (
+            ones(1, 2, 4, 10, 10),
+            ones(1, 1, 10, 10),
+            True,
+            None,
+            ValueError,
+            "masks must be",
+        ),
+        (
+            ones(1, 1, 1, 8, 8),
+            ones(1, 1, 8, 8),
+            True,
+            CONFIG_1CH,
+            ValueError,
+            r"masks must be.*is_3d=True",
+        ),
+        # is_3d declares the rank; it is not inferred.
+        (ones(1, 2, 10, 10), ones(1, 1, 10, 10), True, None, ValueError, "is_3d=True"),
+        (
+            ones(1, 1, 4, 10, 10),
+            ones(1, 1, 4, 10, 10),
+            False,
+            None,
+            ValueError,
+            "is_3d=False",
+        ),
+        # Masks must match the image and hold non-negative integer labels.
+        (
+            ones(2, 2, 16, 16),
+            ones(1, 1, 16, 16),
+            False,
+            CONFIG_2CH,
+            ValueError,
+            "batch size mismatch",
+        ),
+        (
+            ones(1, 2, 16, 16),
+            ones(1, 1, 8, 8),
+            False,
+            CONFIG_2CH,
+            ValueError,
+            "spatial dims mismatch",
+        ),
+        (
+            ones(2, 1, 3, 8, 8),
+            ones(2, 1, 1, 8, 8),
+            True,
+            CONFIG_1CH,
+            ValueError,
+            "spatial dims mismatch",
+        ),
+        (
+            ones(2, 1, 3, 8, 8),
+            ones(2, 1, 3, 8, 1),
+            True,
+            CONFIG_1CH,
+            ValueError,
+            "spatial dims mismatch",
+        ),
+        (
+            ones(1, 2, 16, 16),
+            ones(1, 1, 16, 16, dtype=float),
+            False,
+            CONFIG_2CH,
+            TypeError,
+            "integer dtype",
+        ),
+        (
+            ones(1, 2, 16, 16),
+            -ones(1, 1, 16, 16),
+            False,
+            CONFIG_2CH,
+            ValueError,
+            "non-negative",
+        ),
+        (
+            ones(2, 1, 3, 8, 8),
+            -ones(2, 1, 3, 8, 8),
+            True,
+            CONFIG_1CH,
+            ValueError,
+            "non-negative",
+        ),
+        # Channel features need channels.
+        (
+            ones(1, 2, 16, 16),
+            ones(1, 1, 16, 16),
+            False,
+            featurizer_config([], "sizeshape", "intensity"),
+            ValueError,
+            "only valid for shape-only",
+        ),
+        (
+            ones(1, 2, 16, 16),
+            ones(1, 1, 16, 16),
+            False,
+            featurizer_config([], "sizeshape", "correlation_pearson"),
+            ValueError,
+            "only valid for shape-only",
+        ),
+    ],
+)
+def test_invalid_inputs_raise(bad_image, bad_masks, is_3d, config, error, match):
+    with pytest.raises(error, match=match):
+        featurize(bad_image, bad_masks, config, is_3d=is_3d)
 
 
-class TestParamsForwarding:
-    def test_granularity_spectrum_length(self, image_2d_1ch, mask_2d):
-        c4 = make_featurizer_config(
-            ["DNA"],
-            **{**ALL_OFF, "granularity": True},
-            granularity_params={"granular_spectrum_length": 4},
-        )
-        c8 = make_featurizer_config(
-            ["DNA"],
-            **{**ALL_OFF, "granularity": True},
-            granularity_params={"granular_spectrum_length": 8},
-        )
-        _, cols4, _ = featurize(*_as_single_image_batch(image_2d_1ch, mask_2d), c4)
-        _, cols8, _ = featurize(*_as_single_image_batch(image_2d_1ch, mask_2d), c8)
-
-        assert len(cols8) > len(cols4)
-
-
-# ---------------------------------------------------------------------------
-# Per-image validation (routed through the per-item worker)
-# ---------------------------------------------------------------------------
-
-
-class TestValidation:
-    @pytest.mark.parametrize(
-        "config, image, masks, match",
-        [
-            (
-                make_featurizer_config(["DNA", "ER"], **{**ALL_OFF, "intensity": True}),
-                np.ones((1, 3, 10, 10)),
-                np.ones((1, 1, 10, 10), dtype=np.int32),
-                "channels",
-            ),
-            (
-                make_featurizer_config(
-                    ["DNA"], objects=["nuclei"], **{**ALL_OFF, "intensity": True}
-                ),
-                np.ones((1, 1, 10, 10)),
-                np.ones((1, 2, 10, 10), dtype=np.int32),
-                "object names",
-            ),
-        ],
+@pytest.mark.parametrize("depth", [1, 3])
+def test_caller_repeated_3d_masks_span_the_volume(accelerator, depth):
+    image = np.broadcast_to(
+        np.arange(1.0, depth + 1)[None, None, :, None, None], (1, 1, depth, 8, 8)
     )
-    def test_name_count_mismatch(self, config, image, masks, match):
-        with pytest.raises(ValueError, match=match):
-            featurize(image, masks, config)
+    masks = np.zeros((1, 1, depth, 8, 8), np.int32)
+    masks[..., 2:6, 2:6] = 7
+    data, columns, rows = featurize(image, masks, CONFIG_1CH, is_3d=True)
+    assert rows == [(0, "object", 7)]
+    mean = data[0, columns.index("Intensity_MeanIntensity__DNA")]
+    total = data[0, columns.index("Intensity_IntegratedIntensity__DNA")]
+    assert mean == pytest.approx((depth + 1) / 2)
+    assert total == pytest.approx(16 * sum(range(1, depth + 1)))
 
 
-# ---------------------------------------------------------------------------
-# Factory validation
-# ---------------------------------------------------------------------------
-
-
-class TestMakeFeaturizer:
-    def test_no_features_raises(self):
-        with pytest.raises(ValueError, match="at least one feature"):
-            make_featurizer_config(["DNA"], **ALL_OFF)
-
-    def test_empty_channels_with_shape_only(self):
-        config = make_featurizer_config(
-            [], **{**ALL_OFF, "sizeshape": True, "zernike": True, "feret": True}
-        )
-        assert config["channels"] == []
-        assert config["sizeshape"] is True
-
-    @pytest.mark.parametrize("feature", ["intensity", "correlation_pearson"])
-    def test_empty_channels_rejects_channel_dependent_features(
-        self, feature, image_2d_2ch, mask_2d
-    ):
-        config = make_featurizer_config(
-            [], **{**ALL_OFF, "sizeshape": True, feature: True}
-        )
-        with pytest.raises(ValueError, match="only valid for shape-only"):
-            featurize(*_as_single_image_batch(image_2d_2ch, mask_2d), config)
-
-    def test_empty_objects_raises(self):
-        with pytest.raises(ValueError, match="non-empty"):
-            make_featurizer_config(
-                ["DNA"], objects=[], **{**ALL_OFF, "intensity": True}
-            )
-
-    def test_duplicate_channels_raises(self):
-        with pytest.raises(ValueError, match="unique"):
-            make_featurizer_config(["DNA", "DNA"], **{**ALL_OFF, "intensity": True})
-
-    def test_duplicate_objects_raises(self):
-        with pytest.raises(ValueError, match="unique"):
-            make_featurizer_config(
-                ["DNA"],
-                objects=["cells", "cells"],
-                **{**ALL_OFF, "intensity": True},
-            )
-
-    def test_single_channel_correlation_warns(self, image_2d_1ch, mask_2d):
-        config = make_featurizer_config(
-            ["DNA"], **{**ALL_OFF, "intensity": True, "correlation_pearson": True}
-        )
-        with pytest.warns(UserWarning, match="at least 2 channels"):
-            data, columns, _ = featurize(
-                *_as_single_image_batch(image_2d_1ch, mask_2d), config
-            )
-        assert not any("Correlation" in c for c in columns)
-
-
-# ---------------------------------------------------------------------------
-# Multi-mask
-# ---------------------------------------------------------------------------
-
-
-class TestMultiMask:
-    def test_multi_mask_stacks_rows(self, image_2d_2ch, masks_2d_multi):
-        config = make_featurizer_config(
-            CELL_PAINTING_CHANNELS[:2],
-            objects=["nuclei", "cells"],
-            **{**ALL_OFF, "intensity": True, "sizeshape": True},
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image_2d_2ch, masks_2d_multi), config
-        )
-
-        assert data.shape[0] == 5
-        assert len(rows) == 5
-        assert rows[0] == (0, "nuclei", 1)
-        assert rows[1] == (0, "nuclei", 2)
-        assert rows[2] == (0, "cells", 1)
-        assert rows[3] == (0, "cells", 2)
-        assert rows[4] == (0, "cells", 3)
-        assert data.shape[1] == len(columns)
-
-    @pytest.mark.parametrize(
-        "image_fixture,channels",
-        [
-            ("image_3d_2ch", CELL_PAINTING_CHANNELS[:2]),
-            ("image_3d_1ch", ["DNA"]),
-        ],
-    )
-    def test_3d_multi_mask(self, request, image_fixture, channels, masks_3d_multi):
-        image = request.getfixturevalue(image_fixture)
-        config = make_featurizer_config(
-            channels,
-            objects=["nuclei", "cells"],
-            **{**ALL_OFF, "intensity": True, "sizeshape": True},
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image, masks_3d_multi), config, is_3d=True
-        )
-
-        assert data.shape[0] == 3
-        assert len(rows) == 3
-        assert rows[0] == (0, "nuclei", 1)
-        assert rows[1] == (0, "cells", 1)
-        assert rows[2] == (0, "cells", 2)
-        assert data.shape[1] == len(columns)
-
-    def test_empty_object_mask_skipped(self, image_2d_1ch):
-        """One empty object-mask among several is skipped (within a non-empty image)."""
-        mask1 = np.zeros((SIZE_2D, SIZE_2D), dtype=np.int32)
-        mask1[5:15, 5:15] = 1
-        mask2 = np.zeros((SIZE_2D, SIZE_2D), dtype=np.int32)
-
-        masks = np.stack([mask1, mask2], axis=0)
-        config = make_featurizer_config(
-            ["DNA"],
-            objects=["nuclei", "cells"],
-            **{**ALL_OFF, "intensity": True},
-        )
-        data, columns, rows = featurize(
-            *_as_single_image_batch(image_2d_1ch, masks), config
-        )
-
-        assert data.shape[0] == 1
-        assert rows == [(0, "nuclei", 1)]
+def test_single_channel_skips_correlation_with_warning(image, masks):
+    config = featurizer_config(["DNA"], "intensity", "correlation_pearson")
+    with pytest.warns(UserWarning, match="at least 2 channels"):
+        _, columns, _ = featurize(image[:, :1], masks, config)
+    assert not any("Correlation" in c for c in columns)
 
 
 def test_no_channels_measures_shape_features(accelerator):
-    """A shape-only run (an image with zero channels) still returns the shape
-    features; channel features are skipped rather than called with an empty batch."""
+    """With zero channels, shape features run and channel features are skipped."""
     masks = np.zeros((1, 1, 32, 32), np.int32)
     masks[0, 0, 4:12, 4:12] = 1
     masks[0, 0, 18:28, 16:30] = 2
@@ -362,16 +334,39 @@ def test_no_channels_measures_shape_features(accelerator):
     assert any(c.startswith("Area") for c in columns)
 
 
+def test_empty_image_skipped_and_reported(image, masks):
+    image = np.concatenate([image] * 3)
+    masks = np.concatenate([masks, np.zeros_like(masks), masks])
+    with pytest.warns(UserWarning, match=r"1 of 3 image\(s\) had no labelled objects"):
+        data, _, rows = featurize(image, masks, CONFIG_2CH)
+    assert [r[0] for r in rows] == [0, 0, 2, 2]  # batch indices kept
+    assert data.shape[0] == 4
+
+
+@pytest.mark.parametrize("batch_size", [0, 1])
+def test_no_labelled_objects_raises_without_warning(batch_size):
+    """Raises even under -W error: the skip warning must not pre-empt it."""
+    image = np.ones((batch_size, 2, 8, 8))
+    masks = np.zeros((batch_size, 1, 8, 8), np.int32)
+    with pytest.raises(ValueError, match="no images had labelled objects"):
+        featurize(image, masks, CONFIG_2CH)
+
+
+def test_image_ids_propagate_and_validate(image, masks):
+    image, masks = np.concatenate([image, image]), np.concatenate([masks, masks])
+    _, _, rows = featurize(image, masks, CONFIG_2CH, image_ids=["A01", "A02"])
+    assert [r[0] for r in rows] == ["A01", "A01", "A02", "A02"]
+    with pytest.raises(ValueError, match="image_ids has"):
+        featurize(image, masks, CONFIG_2CH, image_ids=["only_one"])
+
+
 def test_batch_matrix_is_c_ordered_rows_in_image_order():
-    """A multi-image batch returns one C-ordered float64 matrix whose rows follow
-    the images, then the labels, matching the per-row metadata."""
     masks = np.zeros((2, 1, 32, 32), np.int32)
     masks[0, 0, 4:12, 4:12] = 1
     masks[1, 0, 18:28, 16:30] = 1
     masks[1, 0, 2:6, 2:6] = 2
-    image = get_rng(0).random((2, 1, 32, 32)).astype(np.float32)
-    config = make_featurizer_config(["DNA"], **{**ALL_OFF, "intensity": True})
-    data, columns, rows = featurize(image, masks, config)
+    image = np.random.default_rng(0).random((2, 1, 32, 32)).astype(np.float32)
+    data, columns, rows = featurize(image, masks, CONFIG_1CH)
     assert data.dtype == np.float64 and data.flags["C_CONTIGUOUS"]
     assert rows == [(0, "object", 1), (1, "object", 1), (1, "object", 2)]
     total = data[:, columns.index("Intensity_IntegratedIntensity__DNA")]
@@ -379,18 +374,27 @@ def test_batch_matrix_is_c_ordered_rows_in_image_order():
     np.testing.assert_allclose(total, expected, rtol=1e-6)
 
 
-def test_default_backend_works_when_numba_cannot_import(monkeypatch):
-    # numba installed but unimportable (e.g. a NumPy it does not support yet): the
-    # default NumPy backend must not import it.
-    import sys
+@pytest.mark.parametrize("extra", [-1, 1])
+def test_wrong_result_count_from_a_measurement_raises(monkeypatch, image, masks, extra):
+    intensity = bulk._CORE["intensity"]
 
+    def broken(*args, **kwargs):
+        results = intensity(*args, **kwargs)
+        return results[:extra] if extra < 0 else results + results[:extra]
+
+    monkeypatch.setitem(bulk._CORE, "intensity", broken)
+    with pytest.raises(RuntimeError, match="bug in cp_measure"):
+        featurize(image, masks, CONFIG_2CH)
+
+
+def test_default_backend_works_when_numba_cannot_import(monkeypatch):
+    # numba installed but unimportable (e.g. a NumPy it does not support yet).
     for name in list(sys.modules):
         if name == "numba" or name.startswith(("numba.", "cp_measure.core.numba")):
             monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, "numba", None)
-    cp_measure.set_accelerator(None)
-    image = get_rng(0).random((1, 1, 32, 32))
-    masks = np.zeros((1, 1, 32, 32), dtype=np.int32)
+    image = np.random.default_rng(0).random((1, 1, 32, 32))
+    masks = np.zeros((1, 1, 32, 32), np.int32)
     masks[0, 0, 4:20, 6:24] = 1
     featurize(image, masks, make_featurizer_config(["DNA"]))
 
@@ -413,44 +417,37 @@ MISMATCHED_ZERNIKES = [
         *MISMATCHED_ZERNIKES,
     ],
 )
-@pytest.mark.parametrize("layout", ["contiguous", "read-only", "channel-last"])
-def test_fused_numba_zernikes_equal_separate_calls(options, layout):
-    # Shape Zernike rides in the radial pass as a weight row of ones; each row's sums
-    # do not depend on the others, so the output equals each family measured alone.
-    # Read-only and strided images must keep working in the fused pass.
-    from cp_measure.bulk import get_core_measurements
-    from cp_measure.featurizer import _fused_zernike
-
+def test_fused_numba_zernikes_equal_separate_calls(options):
+    # Shape Zernike rides in the radial pass as a weight row of ones, so each
+    # family's output equals measuring it alone, on read-only, strided images too.
     cp_measure.set_accelerator("numba")
-    rng = np.random.default_rng(3)
-    image = rng.random((2, 3, 40, 44))
-    if layout == "read-only":
-        image.setflags(write=False)
-    elif layout == "channel-last":
-        image = np.moveaxis(np.ascontiguousarray(np.moveaxis(image, 1, -1)), -1, 1)
-    masks = np.zeros((2, 2, 40, 44), dtype=np.int32)
+    image = np.random.default_rng(3).random((2, 40, 44, 3))
+    image = np.moveaxis(image, -1, 1)  # channel-last memory
+    image.setflags(write=False)
+    masks = np.zeros((2, 2, 40, 44), np.int32)
     masks[:, 0, 3:15, 4:20] = 1
     masks[:, 0, 20:36, 10:30] = 2
     masks[:, 1, 5:12, 25:40] = 3
     masks[:, 1, 30, 2] = 4  # single pixel: zero radius
     masks[1, 0, 22:30, 2:9] = 3  # images differ: a wrong per-image slice fails
 
-    def run(**flags):
-        cfg = make_featurizer_config(
-            ["a", "b", "c"], objects=["x", "y"], **{**ALL_OFF, **flags}, **options
+    def run(*families):
+        config = featurizer_config(
+            ["a", "b", "c"], *families, objects=["x", "y"], **options
         )
-        return cfg, featurize(image, masks, cfg)
+        return config, featurize(image, masks, config)
 
-    cfg, (data, columns, rows) = run(zernike=True, radial_zernikes=True)
+    config, (data, columns, rows) = run("zernike", "radial_zernikes")
     funcs = get_core_measurements(sanitize=False)
-    fused = _fused_zernike(cfg, funcs)
     # Differing degrees or boundary modes are measured separately.
-    assert (fused is None) == (options in MISMATCHED_ZERNIKES)
+    assert (featurizer._fused_zernike(config, funcs) is None) == (
+        options in MISMATCHED_ZERNIKES
+    )
     # A float degree too, so shape Zernike raises as it does alone.
-    float_degree = {**cfg, "zernike_params": {"zernike_numbers": 9.0}}
-    assert _fused_zernike(float_degree, funcs) is None
+    float_degree = {**config, "zernike_params": {"zernike_numbers": 9.0}}
+    assert featurizer._fused_zernike(float_degree, funcs) is None
     for family in ("zernike", "radial_zernikes"):
-        _, (alone, alone_columns, alone_rows) = run(**{family: True})
+        _, (alone, alone_columns, alone_rows) = run(family)
         assert alone_rows == rows
         np.testing.assert_array_equal(
             alone, data[:, [columns.index(c) for c in alone_columns]]
@@ -467,18 +464,14 @@ def test_fused_numba_zernikes_equal_separate_calls(options, layout):
     ],
 )
 def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
-    # Every mask type's granularity comes from one spectrum per image and channel;
-    # each mask type's values equal measuring it on its own. The second image has
-    # no objects in its second mask type.
-    from cp_measure import featurizer
-
+    # One spectrum per image and channel serves every mask type; each mask type's
+    # values equal measuring it alone. The second image's second type is empty.
     cp_measure.set_accelerator("numba")
     assert featurizer._fused_granularity(
-        make_featurizer_config(["a"]), bulk.get_core_measurements(sanitize=False)
+        make_featurizer_config(["a"]), get_core_measurements(sanitize=False)
     )
-    rng = np.random.default_rng(5)
-    image = rng.random((2, 3, 48, 52)).astype(np.float32)
-    masks = np.zeros((2, 3, 48, 52), dtype=np.int32)
+    image = np.random.default_rng(5).random((2, 3, 48, 52)).astype(np.float32)
+    masks = np.zeros((2, 3, 48, 52), np.int32)
     masks[:, 0, 4:20, 5:24] = 3
     masks[:, 0, 26:44, 10:40] = 9
     masks[:, 1, 6:16, 30:46] = 1
@@ -487,24 +480,18 @@ def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
     # Read-only: kernels must never write the masks, and the 1..N type (kept as
     # the caller's array) must mix with the relabelled ones.
     masks.setflags(write=False)
-    options = {**ALL_OFF, "granularity": True, "granularity_params": params}
-    fused = featurize(
-        image,
-        masks,
-        make_featurizer_config(["a", "b", "c"], objects=["x", "y", "z"], **options),
-    )
-    # The reference is the plain per-mask-type call (get_granularity), unfused.
-    monkeypatch.setattr(featurizer, "_fused_granularity", lambda *_: None)
-    alone = [
-        featurize(
-            image,
-            masks[:, [j]],
-            make_featurizer_config(["a", "b", "c"], objects=[name], **options),
+    objects = ["x", "y", "z"]
+
+    def config(objects):
+        return featurizer_config(
+            ["a", "b", "c"], "granularity", objects=objects, granularity_params=params
         )
-        for j, name in enumerate(["x", "y", "z"])
-    ]
-    for j, (data, cols, rows) in enumerate(alone):
-        picked = [i for i, row in enumerate(fused[2]) if row[1] == ["x", "y", "z"][j]]
-        assert [fused[2][i] for i in picked] == rows
-        assert fused[1] == cols
-        np.testing.assert_array_equal(fused[0][picked], data)
+
+    fused_data, fused_columns, fused_rows = featurize(image, masks, config(objects))
+    monkeypatch.setattr(featurizer, "_fused_granularity", lambda *_: None)
+    for j, name in enumerate(objects):
+        data, columns, rows = featurize(image, masks[:, [j]], config([name]))
+        picked = [i for i, row in enumerate(fused_rows) if row[1] == name]
+        assert [fused_rows[i] for i in picked] == rows
+        assert fused_columns == columns
+        np.testing.assert_array_equal(fused_data[picked], data)
