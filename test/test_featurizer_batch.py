@@ -7,6 +7,7 @@ dimensionality. These tests use only the public API.
 import gzip
 import json
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -213,24 +214,53 @@ def test_mismatched_batch_spatial_shape_or_mask_dtype_raise(image, masks, exc, m
 # ---------------------------------------------------------------------------
 
 
-def test_empty_image_skipped_and_reported(image_2d_2ch, mask_2d):
-    empty = np.zeros_like(mask_2d)
-    image = np.stack([image_2d_2ch, image_2d_2ch, image_2d_2ch])  # (3, C, Y, X)
-    masks = np.stack([mask_2d, empty, mask_2d])  # (3, M, Y, X), middle empty
+@pytest.mark.parametrize("image_ids", [None, ["A", "B", "C", "D"]])
+def test_empty_images_skipped_and_reported_once(image_2d_2ch, mask_2d, image_ids):
+    image = np.stack([image_2d_2ch + index for index in range(4)])
+    masks = np.stack(
+        [mask_2d, np.zeros_like(mask_2d), mask_2d * 7, np.zeros_like(mask_2d)]
+    )
+    with pytest.warns(
+        UserWarning,
+        match=r"2 of 4 image\(s\).*no labelled objects.*batch indices \[1, 3\]",
+    ) as caught:
+        data, columns, rows = featurize(image, masks, CONFIG_2CH, image_ids=image_ids)
+    assert sum("had no labelled objects" in str(w.message) for w in caught) == 1
+    kept = [0, 2]
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "error", message=".*had no labelled objects", category=UserWarning
+        )
+        expected, expected_columns, expected_rows = featurize(
+            image[kept],
+            masks[kept],
+            CONFIG_2CH,
+            image_ids=[image_ids[index] for index in kept] if image_ids else kept,
+        )
+    assert rows == expected_rows
+    assert columns == expected_columns
+    np.testing.assert_array_equal(data, expected)
 
-    with pytest.warns(UserWarning, match=r"1 of 3 image\(s\) had no labelled objects"):
-        data, cols, rows = featurize(image, masks, CONFIG_2CH)
 
-    # only items 0 and 2 contribute; batch indices preserved (no renumbering)
-    assert [r[0] for r in rows] == [0, 0, 2, 2]
-    assert data.shape[0] == 4
+def test_skip_warning_bounds_index_list(mask_2d, image_2d_2ch):
+    masks = np.zeros((13, *mask_2d.shape), dtype=mask_2d.dtype)
+    masks[12] = mask_2d
+    image = np.broadcast_to(image_2d_2ch, (13, *image_2d_2ch.shape))
+    with pytest.warns(
+        UserWarning,
+        match=r"12 of 13.*indices \[0, 1, 2, 3, 4, 5, 6, 7, 8, 9\] \(first 10 shown\)",
+    ):
+        _, _, rows = featurize(image, masks, CONFIG_2CH)
+    assert rows == [(12, "object", 1), (12, "object", 2)]
 
 
 def test_all_empty_raises_without_warning(mask_2d, image_2d_2ch):
     """All-empty batch raises; the skip-warning must not pre-empt it under -W error."""
     empty = np.zeros_like(mask_2d)
-    with pytest.raises(ValueError, match="no images had labelled objects"):
-        featurize(image_2d_2ch[None], empty[None], CONFIG_2CH)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="no images had labelled objects"):
+            featurize(image_2d_2ch[None], empty[None], CONFIG_2CH)
 
 
 def test_zero_length_batch_raises_empty_error():
@@ -244,9 +274,12 @@ def test_zero_length_batch_raises_empty_error():
 
 def test_negative_labels_raise_not_skipped(image_2d_2ch, mask_2d):
     """An all-negative mask stack is surfaced (contract), not silently skipped as empty."""
-    neg = np.where(mask_2d > 0, -mask_2d, 0)
     with pytest.raises(ValueError, match="non-negative"):
-        featurize(image_2d_2ch[None], neg[None], CONFIG_2CH)
+        featurize(
+            np.stack([image_2d_2ch] * 3),
+            np.stack([mask_2d, np.zeros_like(mask_2d), -mask_2d]),
+            CONFIG_2CH,
+        )
 
 
 # ---------------------------------------------------------------------------

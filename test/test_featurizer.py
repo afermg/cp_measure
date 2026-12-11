@@ -201,6 +201,33 @@ class TestParamsForwarding:
 
 
 class TestValidation:
+    def test_correlation_only_with_one_channel_retains_object_rows(
+        self, image_2d_1ch, mask_2d
+    ):
+        config = make_featurizer_config(
+            ["DNA"], **{**ALL_OFF, "correlation_pearson": True}
+        )
+        with pytest.warns(UserWarning, match="at least 2 channels") as caught:
+            data, columns, rows = featurize(
+                np.stack([image_2d_1ch] * 3),
+                np.stack([mask_2d, np.zeros_like(mask_2d), mask_2d]),
+                config,
+            )
+        assert not any("had no labelled objects" in str(w.message) for w in caught)
+        assert columns == []
+        assert data.shape == (4, 0)
+        assert rows == [
+            (0, "object", 1),
+            (0, "object", 2),
+            (2, "object", 1),
+            (2, "object", 2),
+        ]
+
+    def test_all_features_disabled_in_supplied_config(self, image_2d_1ch, mask_2d):
+        config = {**make_featurizer_config(["DNA"]), **ALL_OFF}
+        with pytest.raises(ValueError, match="at least one feature"):
+            featurize(*_as_single_image_batch(image_2d_1ch, mask_2d), config)
+
     @pytest.mark.parametrize(
         "config, image, masks, match",
         [
@@ -495,11 +522,13 @@ def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
     # the caller's array) must mix with the relabelled ones.
     masks.setflags(write=False)
     options = {**ALL_OFF, "granularity": True, "granularity_params": params}
-    fused = featurize(
-        image,
-        masks,
-        make_featurizer_config(["a", "b", "c"], objects=["x", "y", "z"], **options),
-    )
+    cfg = make_featurizer_config(["a", "b", "c"], objects=["x", "y", "z"], **options)
+    batch_image = image[[0, 1, 1]]
+    batch_masks = masks[[0, 1, 1]]
+    batch_masks[1] = 0
+    batch_masks.setflags(write=False)
+    with pytest.warns(UserWarning, match=r"1 of 3.*batch indices \[1\]"):
+        fused = featurize(batch_image, batch_masks, cfg)
     # The reference is the plain per-mask-type call (get_granularity), unfused.
     monkeypatch.setattr(featurizer, "_fused_granularity", lambda *_: None)
     alone = [
@@ -507,6 +536,7 @@ def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
             image,
             masks[:, [j]],
             make_featurizer_config(["a", "b", "c"], objects=[name], **options),
+            image_ids=[0, 2],
         )
         for j, name in enumerate(["x", "y", "z"])
     ]
