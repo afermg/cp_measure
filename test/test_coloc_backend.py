@@ -22,12 +22,11 @@ from conftest import (
     _stamp_objects_2d,
     _stamp_objects_3d,
     get_rng,
+    requires_numba,
 )
 
 import cp_measure.core.measurecolocalization as ref
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
 
 FUNCS = ["pearson", "manders_fold", "rwc", "overlap"]
 

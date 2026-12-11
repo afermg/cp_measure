@@ -5,14 +5,14 @@ import warnings
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 import cp_measure
 from cp_measure import bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.core import measurecolocalization as ref
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 NAMES = ("pearson", "manders_fold", "rwc", "overlap")
 
 
@@ -223,13 +223,10 @@ def test_bulk_label_mapping_and_keyword_forwarding(name):
     assert list(ids) == [7, 42]
     kwargs = {} if name == "pearson" else {"thr": 73.5}
     expected = functions(name)[0](first, second, clean, **kwargs)
-    try:
-        cp_measure.set_accelerator("numba")
-        actual = bulk.get_correlation_measurements()[name](
-            pixels_1=first, pixels_2=second, masks=masks, **kwargs
-        )
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator("numba")
+    actual = bulk.get_correlation_measurements()[name](
+        pixels_1=first, pixels_2=second, masks=masks, **kwargs
+    )
     for key in expected:
         np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=1e-12)
 
@@ -272,13 +269,10 @@ def test_featurizer_colocalization_schema_rows_and_forwarding(is_3d):
         correlation_manders_fold_params={"thr": 73.5},
         correlation_rwc_params={"thr": 61},
     )
-    try:
-        cp_measure.set_accelerator(None)
-        expected, columns, rows = featurize(images, masks, config, is_3d=is_3d)
-        cp_measure.set_accelerator("numba")
-        actual, nb_columns, nb_rows = featurize(images, masks, config, is_3d=is_3d)
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator(None)
+    expected, columns, rows = featurize(images, masks, config, is_3d=is_3d)
+    cp_measure.set_accelerator("numba")
+    actual, nb_columns, nb_rows = featurize(images, masks, config, is_3d=is_3d)
     assert nb_columns == columns
     assert nb_rows == rows
     assert [row[-1] for row in rows] == [7, 42, 4, 10]
@@ -498,13 +492,10 @@ def test_bulk_integer_images_run_in_kernel(name, dtype, monkeypatch):
     kwargs = {} if name == "pearson" else {"thr": 61}
     expected = functions(name)[0](first, second, clean, **kwargs)
     _forbid_reference(monkeypatch, [name])
-    try:
-        cp_measure.set_accelerator("numba")
-        actual = bulk.get_correlation_measurements()[name](
-            pixels_1=first, pixels_2=second, masks=masks, **kwargs
-        )
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator("numba")
+    actual = bulk.get_correlation_measurements()[name](
+        pixels_1=first, pixels_2=second, masks=masks, **kwargs
+    )
     for key in expected:
         np.testing.assert_allclose(actual[key], expected[key], rtol=1e-12, atol=1e-12)
 
@@ -536,14 +527,11 @@ def test_featurizer_integer_images_run_in_kernel(is_3d, monkeypatch):
         correlation_manders_fold_params={"thr": 73.5},
         correlation_rwc_params={"thr": 61},
     )
-    try:
-        cp_measure.set_accelerator(None)
-        expected, columns, rows = featurize(images, masks, config, is_3d=is_3d)
-        _forbid_reference(monkeypatch, ["pearson", "manders_fold", "rwc"])
-        cp_measure.set_accelerator("numba")
-        actual, nb_columns, nb_rows = featurize(images, masks, config, is_3d=is_3d)
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator(None)
+    expected, columns, rows = featurize(images, masks, config, is_3d=is_3d)
+    _forbid_reference(monkeypatch, ["pearson", "manders_fold", "rwc"])
+    cp_measure.set_accelerator("numba")
+    actual, nb_columns, nb_rows = featurize(images, masks, config, is_3d=is_3d)
     assert nb_columns == columns
     assert nb_rows == rows
     assert actual.dtype == expected.dtype
