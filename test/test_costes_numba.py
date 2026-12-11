@@ -386,3 +386,17 @@ def test_compiled_fit_stays_compiled_under_other_errstates(monkeypatch, policy):
             actual = record_warnings(numba_costes, *args, scale_max=65535, **COMPILED)
             assert actual[1] == expected[1]
             assert_results_equal(actual[0], expected[0])
+
+
+def test_correlated_objects_match_numpy():
+    """Correlated channels take the grid search, down to steps with at most two
+    background pixels."""
+    rng = np.random.default_rng(57127)
+    masks = [np.zeros((24, 24), np.int32) for _ in range(2)]
+    masks[0][2:10, 3:11] = 1
+    masks[0][13:22, 12:23] = 2
+    masks[1][4:17, 5:19] = 1
+    first = [rng.random((24, 24)) for _ in masks]
+    second = [0.65 * p + 0.35 * rng.random((24, 24)) for p in first]
+    for item in zip(first, second, masks):
+        parity(*item, scale_max=255)
