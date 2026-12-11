@@ -25,7 +25,6 @@ CORE = [
     "radial_distribution",
     "radial_zernikes",
     "zernike",
-    "sizeshape",
     "feret",
     "texture",
     "granularity",
