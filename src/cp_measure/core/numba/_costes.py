@@ -55,27 +55,13 @@ _LEFT, _RIGHT, _MID, _LASTMID, _VALID, _ITERATIONS, _A, _B, _CONSTANT = range(9)
 
 
 @njit(cache=True, error_model="numpy")
-def _regression_ab(g1, g2, lo, hi, chunk):
-    """The reference's regression line over the object's nonzero pixels.
+def _nonzero_regression(fz, sz, chunk):
+    """The reference's regression line over the nonzero pixels ``fz``/``sz``.
 
     Same expressions and NumPy's pairwise sums (``numpy_sum``/``numpy_var`` with
     ``chunk`` from ``numpy_sum_chunk()``), so ``a`` and ``b`` are bit-identical and
     the same pixels count against the line (#118). NaN when ill-conditioned.
     """
-    fz = np.empty(hi - lo)
-    sz = np.empty(hi - lo)
-    m = 0
-    for i in range(lo, hi):
-        if g1[i] > 0 or g2[i] > 0:
-            fz[m] = g1[i]
-            sz[m] = g2[i]
-            m += 1
-    return _nonzero_regression(fz[:m], sz[:m], chunk)
-
-
-@njit(cache=True, error_model="numpy")
-def _nonzero_regression(fz, sz, chunk):
-    """:func:`_regression_ab` from the nonzero pixels ``fz``/``sz``, in pixel order."""
     zz = fz + sz
     xmean, xvar = numpy_mean_var(fz, chunk)
     ymean, yvar = numpy_mean_var(sz, chunk)
@@ -301,21 +287,6 @@ def _bisection_end(scale, state):
     """The thresholds of a finished bisection: ``(thr_fi, thr_si)``."""
     thr_fi_c = (state[_VALID] - 1) / scale
     return thr_fi_c, state[_A] * thr_fi_c + state[_B]
-
-
-@njit(cache=True, error_model="numpy")
-def _bisection(g1, g2, lo, hi, a, b, scale):
-    """``bisection_costes`` (M_FASTER): narrowing-window search for the threshold.
-
-    Returns ``(thr_fi, thr_si, status)``; NaN thresholds with ``SEARCHED`` where
-    only the reference can decide (see the status codes at the top of the module).
-    """
-    state = _bisection_state(a, b, scale)
-    totals = _moment_totals(g1, g2, lo, hi)
-    if _bisection_steps(g1, g2, lo, hi, scale, state, totals, True):
-        return np.nan, np.nan, SEARCHED
-    thr_fi, thr_si = _bisection_end(scale, state)
-    return thr_fi, thr_si, SEARCHED
 
 
 # The linear search tests one grid step at a time: up to ``scale`` candidates (65535 for

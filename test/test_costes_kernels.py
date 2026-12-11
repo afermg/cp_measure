@@ -50,10 +50,13 @@ def _borderline_obj(kind, seed):
 
 
 def _regression(fi, si):
-    from cp_measure.core.numba._costes import _regression_ab
+    from cp_measure.core.numba._costes import SEARCHED, _object_regression
     from cp_measure.primitives._segment_numba import numpy_sum_chunk
 
-    return _regression_ab(fi, si, 0, fi.size, numpy_sum_chunk())
+    buf = np.empty((2, fi.size))
+    status, a, b = _object_regression(fi, si, 0, fi.size, numpy_sum_chunk(), buf)
+    assert status == SEARCHED
+    return a, b
 
 
 def _same_decisions(actual, expected, cutoffs):
@@ -233,15 +236,17 @@ def test_linear_long_walk_equals_numpy(mode):
 @pytest.mark.parametrize("n", [50, 800, 5000])
 def test_bisection_equals_numpy_on_16bit_objects(n):
     """Steps answered from one-pass moments fall back to the exact kernel near a
-    decision, so the thresholds equal NumPy's exactly."""
-    from cp_measure.core.numba._costes import _bisection
+    decision, so the coefficients equal NumPy's exactly."""
+    from cp_measure.core.numba.measurecolocalization import get_correlation_costes
 
     scale = 65535
     fi, si = _obj(n, n=n)
     fi, si = np.round(fi * scale) / scale, np.round(si * scale) / scale
-    a, b = _regression(fi, si)
-    got = _bisection(fi, si, 0, fi.size, a, b, float(scale))[:2]
-    np.testing.assert_array_equal(got, ref.bisection_costes(fi, si, fi, si, scale))
+    args = fi[None], si[None], np.ones((1, n), int)
+    expected = ref.get_correlation_costes(*args, scale_max=scale)
+    actual = get_correlation_costes(*args, scale_max=scale)
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
 
 
 @requires_numba
