@@ -151,7 +151,13 @@ def measureobjectoverlap(
     penalize_missing: bool = False,
 ) -> dict[str, float]:
     r"""
-    Assumes 2D masks shown as
+    Compare two 2D label masks.
+
+    All-background images return NaN for undefined metrics and zero EMD when
+    requested. Rand index is undefined with fewer than two pixels. If both
+    arrays contain zero pixels, every non-EMD metric is undefined. Undefined
+    metrics return NaN without floating-point division warnings.
+
     wants_emd:
         Calculate earth mover's distance?
         The earth mover’s distance computes the shortest distance that would
@@ -226,146 +232,154 @@ def measureobjectoverlap(
 
     xGT, yGT = objects_GT.shape
     xID, yID = objects_ID.shape
+    total_pixels = xGT * yGT
+
+    if len(lGT) == 0 and len(lID) == 0:
+        # No foreground: every metric follows from the shapes, so skip the pixel work.
+        results = {measurement_name(feature): numpy.nan for feature in FTR_ALL}
+        results[measurement_name(FTR_TRUE_NEG_RATE)] = nan_divide(
+            total_pixels, total_pixels
+        )
+        results[measurement_name(FTR_FALSE_POS_RATE)] = nan_divide(0, total_pixels)
+        rand_shape = numpy.maximum(numpy.maximum(objects_GT.shape, objects_ID.shape), 1)
+        if (total_pixels or objects_ID.size) and rand_shape.prod() > 1:
+            results[measurement_name(FTR_RAND_INDEX)] = 1.0
+        if wants_emd:
+            results[measurement_name(FTR_EARTH_MOVERS_DISTANCE)] = 0
+        return results
+
     GT_pixels = numpy.zeros((xGT, yGT))
     ID_pixels = numpy.zeros((xID, yID))
-    total_pixels = xGT * yGT
 
     GT_pixels[iGT, jGT] = 1
     ID_pixels[iID, jID] = 1
 
     GT_tot_area = len(iGT)
-    if len(iGT) == 0 and len(iID) == 0:
-        intersect_matrix = numpy.zeros((0, 0), int)
-    else:
-        # Each pixel carries one GT and one ID label, so the intersection
-        # areas are the counts of (ID label, GT label) pixel pairs.
-        common = tuple(map(slice, numpy.minimum(objects_GT.shape, objects_ID.shape)))
-        gt, id_ = objects_GT[common], objects_ID[common]
-        both = (gt != 0) & (id_ != 0)
-        intersect_matrix = scipy.sparse.coo_matrix(
-            (numpy.ones(numpy.count_nonzero(both)), (id_[both], gt[both])),
-            shape=(ID_obj + 1, GT_obj + 1),
-        ).toarray()[1:, 1:]
+    # Each pixel carries one GT and one ID label, so the intersection
+    # areas are the counts of (ID label, GT label) pixel pairs.
+    common = tuple(map(slice, numpy.minimum(objects_GT.shape, objects_ID.shape)))
+    gt, id_ = objects_GT[common], objects_ID[common]
+    both = (gt != 0) & (id_ != 0)
+    intersect_matrix = scipy.sparse.coo_matrix(
+        (numpy.ones(numpy.count_nonzero(both)), (id_[both], gt[both])),
+        shape=(ID_obj + 1, GT_obj + 1),
+    ).toarray()[1:, 1:]
 
-        # TODO adjust
-        gt_areas = get_areas(objects_GT)
-        id_areas = get_areas(objects_ID)
-        FN_area = gt_areas[numpy.newaxis, :] - intersect_matrix
-        # all_intersecting_area = numpy.sum(intersect_matrix)
-        # all_intersecting_area = numpy.sum(intersect_matrix)
-        dom_ID = []
+    # TODO adjust
+    gt_areas = get_areas(objects_GT)
+    id_areas = get_areas(objects_ID)
+    FN_area = gt_areas[numpy.newaxis, :] - intersect_matrix
+    # all_intersecting_area = numpy.sum(intersect_matrix)
+    # all_intersecting_area = numpy.sum(intersect_matrix)
+    dom_ID = []
 
-        for i in range(0, ID_obj):
-            indices_jj = numpy.nonzero(lID == i)
-            indices_jj = indices_jj[0]
-            id_i = iID[indices_jj]
-            id_j = jID[indices_jj]
-            ID_pixels[id_i, id_j] = 1
+    for i in range(0, ID_obj):
+        indices_jj = numpy.nonzero(lID == i)
+        indices_jj = indices_jj[0]
+        id_i = iID[indices_jj]
+        id_j = jID[indices_jj]
+        ID_pixels[id_i, id_j] = 1
 
-        for i in intersect_matrix:  # loop through the GT objects first
-            if len(i) == 0 or max(i) == 0:
-                id = -1  # we missed the object; arbitrarily assign -1 index
-            else:
-                id = numpy.where(i == max(i))[0][0]  # what is the ID of the max pixels?
-            dom_ID += [id]  # for ea GT object, which is the dominating ID?
+    for i in intersect_matrix:  # loop through the GT objects first
+        if len(i) == 0 or max(i) == 0:
+            id = -1  # we missed the object; arbitrarily assign -1 index
+        else:
+            id = numpy.where(i == max(i))[0][0]  # what is the ID of the max pixels?
+        dom_ID += [id]  # for ea GT object, which is the dominating ID?
 
-        dom_ID = numpy.array(dom_ID)
+    dom_ID = numpy.array(dom_ID)
 
-        for i in range(0, len(intersect_matrix.T)):
-            if len(numpy.where(dom_ID == i)[0]) > 1:
-                final_id = numpy.where(
-                    intersect_matrix.T[i] == max(intersect_matrix.T[i])
-                )
-                final_id = final_id[0][0]
-                all_id = numpy.where(dom_ID == i)[0]
-                nonfinal = [x for x in all_id if x != final_id]
-                for (
-                    n
-                ) in nonfinal:  # these others cannot be candidates for the corr ID now
-                    intersect_matrix.T[i][n] = 0
-            else:
-                continue
+    for i in range(0, len(intersect_matrix.T)):
+        if len(numpy.where(dom_ID == i)[0]) > 1:
+            final_id = numpy.where(intersect_matrix.T[i] == max(intersect_matrix.T[i]))
+            final_id = final_id[0][0]
+            all_id = numpy.where(dom_ID == i)[0]
+            nonfinal = [x for x in all_id if x != final_id]
+            for n in nonfinal:  # these others cannot be candidates for the corr ID now
+                intersect_matrix.T[i][n] = 0
+        else:
+            continue
 
-        TP = 0
-        FN = 0
-        FP = 0
-        for i in range(0, len(dom_ID)):
-            d = dom_ID[i]
-            if d == -1:
-                tp = 0
-                fn = id_areas[i]
-                fp = 0
-            else:
-                fp = numpy.sum(intersect_matrix[i][0:d]) + numpy.sum(
-                    intersect_matrix[i][(d + 1) : :]
-                )
-                tp = intersect_matrix[i][d]
-                fn = FN_area[i][d]
-            TP += tp
-            FN += fn
-            FP += fp
-
-        TN = max(0, total_pixels - TP - FN - FP)
-
-        # This is not used in the original implementation
-        # accuracy = nan_divide(TP, all_intersecting_area)
-        recall = nan_divide(TP, GT_tot_area)
-        precision = nan_divide(TP, (TP + FP))
-        F_factor = nan_divide(2 * (precision * recall), (precision + recall))
-        true_positive_rate = nan_divide(TP, (FN + TP))
-        false_positive_rate = nan_divide(FP, (FP + TN))
-        false_negative_rate = nan_divide(FN, (FN + TP))
-        true_negative_rate = nan_divide(TN, (FP + TN))
-        shape = numpy.maximum(
-            numpy.maximum(numpy.array(objects_GT.shape), numpy.array(objects_ID.shape)),
-            numpy.ones(2, int),
-        )
-        rand_index, adjusted_rand_index = compute_rand_index_ijv(
-            masks_to_ijv(objects_GT), masks_to_ijv(objects_ID), shape
-        )
-        results = {}
-
-        measurement_value = {
-            FTR_F_FACTOR: F_factor,
-            FTR_PRECISION: precision,
-            FTR_RECALL: recall,
-            FTR_RAND_INDEX: rand_index,
-            FTR_TRUE_POS_RATE: true_positive_rate,
-            FTR_FALSE_POS_RATE: false_positive_rate,
-            FTR_TRUE_NEG_RATE: true_negative_rate,
-            FTR_FALSE_NEG_RATE: false_negative_rate,
-            FTR_ADJUSTED_RAND_INDEX: adjusted_rand_index,
-        }
-
-        for k, v in measurement_value.items():
-            results[f"{C_IMAGE_OVERLAP}_{k}"] = v
-
-        TP_mask = subscripts(1, 1, GT_pixels, ID_pixels)
-        FN_mask = subscripts(1, 0, GT_pixels, ID_pixels)
-        FP_mask = subscripts(0, 1, GT_pixels, ID_pixels)
-        TN_mask = subscripts(0, 0, GT_pixels, ID_pixels)
-
-        TP_pixels = numpy.zeros((xGT, yGT))
-        FN_pixels = numpy.zeros((xGT, yGT))
-        FP_pixels = numpy.zeros((xGT, yGT))
-        TN_pixels = numpy.zeros((xGT, yGT))
-
-        TP_pixels = maskimg(TP_mask, TP_pixels)
-        FN_pixels = maskimg(FN_mask, FN_pixels)
-        FP_pixels = maskimg(FP_mask, FP_pixels)
-        TN_pixels = maskimg(TN_mask, TN_pixels)
-        if wants_emd:
-            emd = compute_emd(
-                objects_ID,
-                objects_GT,
-                max_points,
-                max_distance,
-                penalize_missing,
+    TP = 0
+    FN = 0
+    FP = 0
+    for i in range(0, len(dom_ID)):
+        d = dom_ID[i]
+        if d == -1:
+            tp = 0
+            fn = id_areas[i]
+            fp = 0
+        else:
+            fp = numpy.sum(intersect_matrix[i][0:d]) + numpy.sum(
+                intersect_matrix[i][(d + 1) : :]
             )
+            tp = intersect_matrix[i][d]
+            fn = FN_area[i][d]
+        TP += tp
+        FN += fn
+        FP += fp
 
-            results[measurement_name(FTR_EARTH_MOVERS_DISTANCE)] = emd
+    TN = max(0, total_pixels - TP - FN - FP)
 
-        return results
+    # This is not used in the original implementation
+    # accuracy = nan_divide(TP, all_intersecting_area)
+    recall = nan_divide(TP, GT_tot_area)
+    precision = nan_divide(TP, (TP + FP))
+    F_factor = nan_divide(2 * (precision * recall), (precision + recall))
+    true_positive_rate = nan_divide(TP, (FN + TP))
+    false_positive_rate = nan_divide(FP, (FP + TN))
+    false_negative_rate = nan_divide(FN, (FN + TP))
+    true_negative_rate = nan_divide(TN, (FP + TN))
+    shape = numpy.maximum(
+        numpy.maximum(numpy.array(objects_GT.shape), numpy.array(objects_ID.shape)),
+        numpy.ones(2, int),
+    )
+    rand_index, adjusted_rand_index = compute_rand_index_ijv(
+        masks_to_ijv(objects_GT), masks_to_ijv(objects_ID), shape
+    )
+    results = {}
+
+    measurement_value = {
+        FTR_F_FACTOR: F_factor,
+        FTR_PRECISION: precision,
+        FTR_RECALL: recall,
+        FTR_RAND_INDEX: rand_index,
+        FTR_TRUE_POS_RATE: true_positive_rate,
+        FTR_FALSE_POS_RATE: false_positive_rate,
+        FTR_TRUE_NEG_RATE: true_negative_rate,
+        FTR_FALSE_NEG_RATE: false_negative_rate,
+        FTR_ADJUSTED_RAND_INDEX: adjusted_rand_index,
+    }
+
+    for k, v in measurement_value.items():
+        results[f"{C_IMAGE_OVERLAP}_{k}"] = v
+
+    TP_mask = subscripts(1, 1, GT_pixels, ID_pixels)
+    FN_mask = subscripts(1, 0, GT_pixels, ID_pixels)
+    FP_mask = subscripts(0, 1, GT_pixels, ID_pixels)
+    TN_mask = subscripts(0, 0, GT_pixels, ID_pixels)
+
+    TP_pixels = numpy.zeros((xGT, yGT))
+    FN_pixels = numpy.zeros((xGT, yGT))
+    FP_pixels = numpy.zeros((xGT, yGT))
+    TN_pixels = numpy.zeros((xGT, yGT))
+
+    TP_pixels = maskimg(TP_mask, TP_pixels)
+    FN_pixels = maskimg(FN_mask, FN_pixels)
+    FP_pixels = maskimg(FP_mask, FP_pixels)
+    TN_pixels = maskimg(TN_mask, TN_pixels)
+    if wants_emd:
+        emd = compute_emd(
+            objects_ID,
+            objects_GT,
+            max_points,
+            max_distance,
+            penalize_missing,
+        )
+
+        results[measurement_name(FTR_EARTH_MOVERS_DISTANCE)] = emd
+
+    return results
 
 
 def compute_rand_index_ijv(gt_ijv, test_ijv, shape):
@@ -518,6 +532,8 @@ def compute_rand_index_ijv(gt_ijv, test_ijv, shape):
             tbl[nhits_test, nhits_gt] += N
 
     N = numpy.sum(tbl)
+    if N == 0:
+        return numpy.float64(numpy.nan), numpy.float64(numpy.nan)
     #
     # Equation 13 from the paper
     #
@@ -535,7 +551,11 @@ def compute_rand_index_ijv(gt_ijv, test_ijv, shape):
     #
     # Equation 16 is the adjusted index
     #
-    adjusted_rand_index = (rand_index - e_omega) / (1 - e_omega)
+    adjusted_rand_index = (
+        numpy.float64(numpy.nan)
+        if e_omega == 1
+        else (rand_index - e_omega) / (1 - e_omega)
+    )
     return rand_index, adjusted_rand_index
 
 
@@ -561,7 +581,7 @@ def compute_emd(
         (src_objects, dest_objects),
         (dest_objects, src_objects),
     ):
-        if angels.max() == 0:
+        if angels.size == 0 or angels.max() == 0:
             if penalize_missing:
                 return numpy.sum(get_areas(demons)) * max_distance
             else:
