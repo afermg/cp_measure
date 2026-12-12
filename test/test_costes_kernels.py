@@ -236,12 +236,24 @@ def test_linear_long_walk_equals_numpy(mode):
 @pytest.mark.parametrize("n", [50, 800, 5000])
 def test_bisection_equals_numpy_on_16bit_objects(n):
     """Steps answered from one-pass moments fall back to the exact kernel near a
-    decision, so the coefficients equal NumPy's exactly."""
+    decision, so the thresholds and coefficients equal NumPy's exactly. A threshold
+    can move without moving a pixel, so the thresholds are checked themselves."""
+    from cp_measure.core.numba import _costes
     from cp_measure.core.numba.measurecolocalization import get_correlation_costes
 
     scale = 65535
     fi, si = _obj(n, n=n)
     fi, si = np.round(fi * scale) / scale, np.round(si * scale) / scale
+    state = _costes._bisection_state(*_regression(fi, si), float(scale))
+    totals = _costes._moment_totals(fi, si, 0, fi.size)
+    code = _costes._bisection_steps(
+        fi, si, 0, fi.size, float(scale), state, totals, True
+    )
+    assert code == _costes.STEPS_DONE
+    np.testing.assert_array_equal(
+        _costes._bisection_end(float(scale), state),
+        ref.bisection_costes(fi, si, fi, si, scale),
+    )
     args = fi[None], si[None], np.ones((1, n), int)
     expected = ref.get_correlation_costes(*args, scale_max=scale)
     actual = get_correlation_costes(*args, scale_max=scale)
