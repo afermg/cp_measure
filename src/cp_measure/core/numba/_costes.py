@@ -1381,3 +1381,71 @@ def costes_compat_image(
             num2[k] += y
             joint = True
     return True, num1, den1, num2, den2, joint, state[_CONSTANT] == 1.0
+
+
+@njit(cache=True, nogil=True)
+def compat_label_count(labels):
+    """``labels.max(initial=0)``, or -1 when a label is negative."""
+    count = 0
+    for label in labels:
+        if label < 0:
+            return -1
+        count = max(count, label)
+    return count
+
+
+@njit(cache=True, nogil=True)
+def compat_unit_float32(pixels, scale):
+    """The reference's ``pixels.astype(float32) / float32(scale)`` of integer pixels,
+    and whether a value falls outside ``[0, 1]``."""
+    out = np.empty(pixels.size, np.float32)
+    outside = False
+    for i in range(pixels.size):
+        out[i] = np.float32(pixels[i]) / scale
+        outside |= out[i] < 0 or out[i] > 1
+    return out, outside
+
+
+@njit(cache=True, nogil=True)
+def compat_outside_unit(pixels):
+    """Whether a float pixel is infinite or outside ``[0, 1]`` (NaN is neither)."""
+    for v in pixels:
+        if np.isinf(v) or v < 0 or v > 1:
+            return True
+    return False
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def compat_regression(first, second, chunk):
+    """The inputs of ``_costes_compat._regression_moments`` in one kernel.
+
+    Returns the valid (non-NaN) pixel pairs ``f``/``s`` in float64 for the search,
+    the count of pairs nonzero in either channel, and over those pairs the means,
+    variances (``ddof=1``) and the variance of the sum, each in its input dtype and
+    NumPy's summation order, so the line fitted from them is bit-identical.
+    """
+    valid = nonzero = 0
+    for i in range(first.size):
+        x, y = first[i], second[i]
+        if x == x and y == y:
+            valid += 1
+            nonzero += x > 0 or y > 0
+    f = np.empty(valid)
+    s = np.empty(valid)
+    fz = np.empty(nonzero, first.dtype)
+    sz = np.empty(nonzero, second.dtype)
+    j = k = 0
+    for i in range(first.size):
+        x, y = first[i], second[i]
+        if x == x and y == y:
+            f[j], s[j] = x, y
+            j += 1
+            if x > 0 or y > 0:
+                fz[k], sz[k] = x, y
+                k += 1
+    if nonzero < 2:
+        return f, s, nonzero, 0.0, 0.0, 0.0, 0.0, 0.0
+    first_mean, first_var = numpy_mean_var(fz, chunk)
+    second_mean, second_var = numpy_mean_var(sz, chunk)
+    sum_var = numpy_var(fz + sz, chunk)
+    return f, s, nonzero, first_mean, second_mean, first_var, second_var, sum_var

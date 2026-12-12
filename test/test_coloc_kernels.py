@@ -146,14 +146,16 @@ def test_fused_overlap_stable_normalization_without_reference_fallback(
     "n", [1, 2, 7, 8, 9, 127, 128, 129, 1000, 8191, 8192, 8193, 16385, 100_003]
 )
 @pytest.mark.parametrize("bufsize", [None, 4096])
-def test_numpy_sum_and_var_match_numpy_bitwise(n, bufsize):
-    """The JIT ports reproduce NumPy's float64 sum, mean and ddof=1 variance exactly,
-    including the pre-2.3 chunking by the current buffer size and signed zeros."""
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_numpy_sum_and_var_match_numpy_bitwise(n, bufsize, dtype):
+    """The JIT ports reproduce NumPy's sum, mean and ddof=1 variance exactly, in the
+    input dtype, including the pre-2.3 chunking by the current buffer size and
+    signed zeros."""
     previous = np.getbufsize()
     if bufsize:
         np.setbufsize(bufsize)
     try:
-        _check_numpy_sum_and_var(n)
+        _check_numpy_sum_and_var(n, dtype)
     finally:
         np.setbufsize(previous)
 
@@ -167,23 +169,25 @@ def test_numpy_var_singleton_is_nan():
     assert np.isnan(numpy_var(np.array([3.0]), numpy_sum_chunk()))
 
 
-def _check_numpy_sum_and_var(n):
+def _check_numpy_sum_and_var(n, dtype):
     from cp_measure.primitives._segment_numba import (
+        numpy_mean_var,
         numpy_sum,
         numpy_sum_chunk,
         numpy_var,
     )
 
-    zeros = np.full(n, -0.0)
+    zeros = np.full(n, -0.0, dtype)
     assert np.signbit(numpy_sum(zeros, numpy_sum_chunk())) == np.signbit(np.sum(zeros))
     rng = np.random.default_rng(n)
     for scale, offset in [(1.0, 0.0), (1e-3, 0.5), (1e3, -7.0)]:
-        values = rng.random(n) * scale + offset
+        values = (rng.random(n) * scale + offset).astype(dtype)
         chunk = numpy_sum_chunk()
+        mean, var = numpy_mean_var(values, chunk)
         assert numpy_sum(values, chunk) == np.sum(values)
-        assert numpy_sum(values, chunk) / n == np.mean(values)
+        assert mean == np.mean(values)
         if n > 1:
-            assert numpy_var(values, chunk) == np.var(values, ddof=1)
+            assert var == numpy_var(values, chunk) == np.var(values, ddof=1)
 
 
 @requires_numba
