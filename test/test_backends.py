@@ -270,22 +270,14 @@ def test_invalid_batches_raise(accelerator, family):
 
 
 @pytest.mark.parametrize("family", FAMILIES)
-def test_empty_batch(accelerator, family):
-    """An empty batch raises, except Numba texture and Feret, which return []."""
-    call = measurement(family)
-    if accelerator == "numba" and family in {"texture", "feret"}:
-        assert call([], [], []) == []
-    else:
-        with pytest.raises(ValueError):
-            call([], [], [])
+def test_empty_batch_raises(accelerator, family):
+    with pytest.raises(ValueError):
+        measurement(family)([], [], [])
 
 
-@requires_numba
 @pytest.mark.parametrize("shape", [(32, 31), (1, 32, 32), (3, 32, 32)])
 @pytest.mark.parametrize("family", sorted(set(FAMILIES) - SHAPE_ONLY))
-def test_numba_rejects_mismatched_single_image(family, shape):
-    """Unlike the per-image NumPy functions, Numba validates single images too."""
-    set_accelerator("numba")
+def test_rejects_mismatched_single_image(accelerator, family, shape):
     pixels = np.ones(shape)
     with pytest.raises(ValueError):
         measurement(family)(labels_2d(), pixels, pixels)
@@ -296,6 +288,15 @@ def test_intensity_rejects_rank_mismatch(accelerator):
     masks, pixels, _ = scene(3)
     with pytest.raises(ValueError, match="matching shapes and rank"):
         get_core_measurements()["intensity"](masks[0], pixels)
+
+
+@pytest.mark.parametrize(
+    "got", [np.array(1.0), np.ones(3, ">f8")], ids=["scalar", "big-endian"]
+)
+def test_assert_results_equal_checks_shape_and_dtype(got):
+    """One value must not stand in for three objects, nor a swapped dtype pass."""
+    with pytest.raises(AssertionError):
+        assert_results_equal({"x": got}, {"x": np.ones(3)})
 
 
 @pytest.mark.parametrize("family", FAMILIES)
