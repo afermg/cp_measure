@@ -13,10 +13,12 @@ import pytest
 import scipy.ndimage
 import scipy.optimize
 import skimage.measure
+from conftest import forbid
 from skimage.draw import disk, ellipse, line
 from skimage.segmentation import expand_labels
 
 from cp_measure.bulk import get_multimask_measurements
+from cp_measure.multimask import measureobjectoverlap as overlap
 from cp_measure.multimask.measureobjectneighbors import (
     D_ADJACENT,
     D_ALL,
@@ -25,7 +27,6 @@ from cp_measure.multimask.measureobjectneighbors import (
     M_ALL,
     measureobjectneighbors,
 )
-from cp_measure.multimask import measureobjectoverlap as overlap
 from cp_measure.multimask.measureobjectoverlap import (
     _branchpoint_table,
     _color_labels,
@@ -35,6 +36,7 @@ from cp_measure.multimask.measureobjectoverlap import (
     _poisson_equation,
     _propagate,
     _skeletonize,
+    compute_emd,
     measureobjectoverlap,
 )
 
@@ -317,7 +319,9 @@ def test_overlap_emd_label_dtypes():
     assert large == pytest.approx(expected)
 
 
-def test_overlap_emd_of_single_pixel_objects():
+def test_overlap_emd_of_single_pixel_objects(monkeypatch):
+    # #212: a full-image mask per object took 1.08 GB on a 513-object scene.
+    forbid(monkeypatch, overlap, "labels_to_binmasks", "get_labels_mask")
     source = numpy.zeros((8, 8), dtype=int)
     destination = numpy.zeros_like(source)
     source[1, 1] = 1
@@ -487,3 +491,74 @@ def test_emd_propagates_solver_failures(monkeypatch, status, message, retry):
     if retry:
         expected.append({"threads": 0, "parallel": False})
     assert calls == expected
+
+
+@pytest.mark.parametrize("shape", [(40, 40), (1, 1), (0, 0), (0, 5), (5, 0)])
+@pytest.mark.parametrize("wants_emd", [False, True])
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_overlap_both_masks_empty(shape, wants_emd, monkeypatch):
+    # The result follows from the shapes, so the full-image pixel work must not run.
+    monkeypatch.delattr(overlap, "compute_rand_index_ijv")
+    monkeypatch.delattr(overlap, "compute_emd")
+    empty = numpy.zeros(shape, int)
+    empty.setflags(write=False)
+    expected = dict.fromkeys(SCENE_OVERLAP, numpy.nan)
+    if empty.size:
+        expected["Overlap_TrueNegRate"] = 1.0
+        expected["Overlap_FalsePosRate"] = 0.0
+    if empty.size > 1:
+        expected["Overlap_RandIndex"] = 1.0
+    if wants_emd:
+        expected["Overlap_EarthMoversDistance"] = 0
+    with numpy.errstate(all="raise"):
+        result = measureobjectoverlap(
+            empty, empty, wants_emd=wants_emd, penalize_missing=True
+        )
+    assert result.keys() == expected.keys()
+    for key, value in expected.items():
+        numpy.testing.assert_equal(result[key], value)
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (5, 5)])
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_overlap_uniform_foreground_undefined_rand(shape):
+    foreground = numpy.ones(shape, int)
+    with numpy.errstate(all="raise"):
+        result = measureobjectoverlap(foreground, foreground)
+    assert result["Overlap_Recall"] == 1.0
+    assert result["Overlap_Precision"] == 1.0
+    assert numpy.isnan(result["Overlap_AdjustedRandIndex"])
+    numpy.testing.assert_equal(
+        result["Overlap_RandIndex"], 1.0 if foreground.size > 1 else numpy.nan
+    )
+
+
+@pytest.mark.parametrize("max_distance", [100, 250])
+@pytest.mark.parametrize("penalize_missing", [False, True])
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_overlap_one_empty_mask_emd(max_distance, penalize_missing):
+    empty = numpy.zeros((16, 16), int)
+    foreground = empty.copy()
+    foreground[2:4, 3:6] = 1
+    expected = 6 * max_distance if penalize_missing else 0
+    with numpy.errstate(all="raise"):
+        for first, second in ((empty, foreground), (foreground, empty)):
+            result = measureobjectoverlap(
+                first,
+                second,
+                wants_emd=True,
+                max_distance=max_distance,
+                penalize_missing=penalize_missing,
+            )
+            assert result["Overlap_EarthMoversDistance"] == expected
+
+
+@pytest.mark.parametrize("shape", [(0, 0), (0, 5), (5, 0)])
+@pytest.mark.parametrize("penalize_missing", [False, True])
+def test_compute_emd_zero_sized_mask(shape, penalize_missing):
+    empty = numpy.zeros(shape, int)
+    foreground = numpy.ones((2, 3), int)
+    expected = 600 if penalize_missing else 0
+    with numpy.errstate(all="raise"):
+        for first, second in ((empty, foreground), (foreground, empty)):
+            assert compute_emd(first, second, 10, 100, penalize_missing) == expected
