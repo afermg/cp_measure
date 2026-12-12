@@ -76,16 +76,22 @@ def _regression_ab(g1, g2, lo, hi, chunk):
 @njit(cache=True, error_model="numpy")
 def _nonzero_regression(fz, sz, chunk):
     """:func:`_regression_ab` from the nonzero pixels ``fz``/``sz``, in pixel order."""
-    zz = fz + sz
-    xmean, xvar = numpy_mean_var(fz, chunk)
-    ymean, yvar = numpy_mean_var(sz, chunk)
-    zvar = numpy_var(zz, chunk)
+    xmean, ymean, xvar, yvar, zvar = _nonzero_moments(fz, sz, chunk)
     covar = 0.5 * (zvar - (xvar + yvar))
     if abs(covar) <= 8 * np.finfo(np.float64).eps * max(xvar, yvar):
         return np.nan, np.nan
     num = (yvar - xvar) + np.sqrt((yvar - xvar) * (yvar - xvar) + 4 * (covar * covar))
     a = num / (2 * covar)
     return a, ymean - a * xmean
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def _nonzero_moments(fz, sz, chunk):
+    """The reference regression's means and ddof=1 variances of ``fz`` and ``sz``
+    and the variance of their sum, in their dtypes and NumPy's summation order."""
+    xmean, xvar = numpy_mean_var(fz, chunk)
+    ymean, yvar = numpy_mean_var(sz, chunk)
+    return xmean, ymean, xvar, yvar, numpy_var(fz + sz, chunk)
 
 
 @njit(cache=True, error_model="numpy")
@@ -1439,7 +1445,4 @@ def compat_regression(first, second, chunk):
     f, s, fz, sz = f[:j], s[:j], fz[:k], sz[:k]
     if k < 2:
         return f, s, k, 0.0, 0.0, 0.0, 0.0, 0.0
-    first_mean, first_var = numpy_mean_var(fz, chunk)
-    second_mean, second_var = numpy_mean_var(sz, chunk)
-    sum_var = numpy_var(fz + sz, chunk)
-    return f, s, k, first_mean, second_mean, first_var, second_var, sum_var
+    return (f, s, k) + _nonzero_moments(fz, sz, chunk)
