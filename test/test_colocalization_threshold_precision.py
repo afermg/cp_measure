@@ -182,3 +182,54 @@ def test_float64_and_integer_threshold_membership_unchanged(dtype):
         second[joint].sum() / second[second >= ts].sum(),
     )
     np.testing.assert_array_equal(coloc._manders_pair(first, second, 15), expected)
+
+
+def _backend(backend):
+    if backend == "numba":
+        pytest.importorskip("numba")
+        from cp_measure.core.numba import measurecolocalization as module
+
+        return module
+    return coloc
+
+
+SHAPE_CHECKED = [
+    ("pearson", {}),
+    ("manders_fold", {}),
+    ("rwc", {}),
+    ("rwc", {"rank_scope": "object_set"}),
+    ("overlap", {}),
+]
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize(("name", "kwargs"), SHAPE_CHECKED)
+@pytest.mark.parametrize(
+    "mismatch", ["yx", "pixels_extra_z", "masks_extra_z", "channels"]
+)
+def test_single_image_shape_mismatch_is_rejected(backend, name, kwargs, mismatch):
+    """Both backends reject labels and channels that differ in shape or rank."""
+    first, second, labels = inputs(np.float64)
+    first, second = {
+        "yx": (first[:, :-1], second[:, :-1]),
+        "pixels_extra_z": (first[None], second[None]),
+        "masks_extra_z": (first, second),
+        "channels": (first, second[:, :-1]),
+    }[mismatch]
+    if mismatch == "masks_extra_z":
+        labels = labels[None]
+    function = getattr(_backend(backend), f"get_correlation_{name}")
+    with pytest.raises(ValueError, match="labels and pixels must have matching"):
+        function(first, second, labels, **kwargs)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize(("name", "kwargs"), SHAPE_CHECKED)
+@pytest.mark.parametrize("singleton_z", [False, True])
+def test_single_image_matching_shapes_are_accepted(backend, name, kwargs, singleton_z):
+    first, second, labels = inputs(np.float64)
+    if singleton_z:
+        first, second, labels = first[None], second[None], labels[None]
+    function = getattr(_backend(backend), f"get_correlation_{name}")
+    result = function(first, second, labels, **kwargs)
+    assert all(values.shape == (labels.max(),) for values in result.values())
