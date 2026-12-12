@@ -281,6 +281,16 @@ def test_numba_accepts_numpy_keyword_names(feature, mask_name):
     assert numba_fn(**{mask_name: masks, "pixels": pixels})
 
 
+@requires_numba
+def test_numba_granularity_masks_keyword_is_deprecated():
+    masks, pixels = _mask_pixels_2d()
+    cp_measure.set_accelerator("numba")
+    granularity = cp_measure.bulk.get_core_measurements()["granularity"]
+    with pytest.warns(FutureWarning, match="mask="):
+        result = granularity(masks=masks, pixels=pixels)
+    np.testing.assert_equal(result, granularity(masks, pixels))
+
+
 def test_set_accelerator_numba_absent_raises(monkeypatch):
     """When find_spec reports numba absent, selecting it raises (no silent fallback)."""
     monkeypatch.setattr(cp_measure._detect, "HAS_NUMBA", False)
