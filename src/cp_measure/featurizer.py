@@ -41,6 +41,8 @@ _CorrelationFeature = tuple[str, _Measurement, dict, bool]
 # A private numba call measuring several families (or mask types) at once:
 # (function, kwargs, {family name: the public function its results stand in for})
 _Fused = tuple[Callable, dict, dict[str, _Measurement]]
+# Costes parameters the fused numba calls take.
+_COSTES_KEYS = {"fast_costes", "thr", "scale_max", "scipy_ties", "precision", "scope"}
 _CHANNEL_FEATURE_NAMES = (
     "intensity",
     "texture",
@@ -285,20 +287,22 @@ def _featurize_batch(
             pixels=len(batch_idx) * masks[0, mask_idx].size,
         )
 
-    # ``fused_granularity`` (see :func:`_fused_granularity`) measures every mask
-    # type's granularity in one call, so it needs all mask types up front. With one
-    # mask type there is nothing to share, so the plain call runs instead.
+    # ``fused_granularity`` and ``fused_costes`` measure every mask type in one call,
+    # so they need all mask types up front. With one mask type there is nothing to
+    # share, so the plain calls run instead.
     granularity_out = costes_out = sanitized_sets = None
     share_granularity = fused_granularity is not None and n_ch and len(objects) > 1
     share_costes = fused_costes is not None and n_ch > 1 and len(objects) > 1
     if share_granularity or share_costes:
         sanitized_sets = [sanitize_set(j) for j in range(len(objects))]
+        present = [  # per item, the mask types with objects
+            [j for j, sanitized in enumerate(sanitized_sets) if sanitized[k][1].size]
+            for k in range(len(batch_idx))
+        ]
     if share_granularity:
         func, params, _ = fused_granularity
         entries = [
-            (k, b, c, [j for j in range(len(objects)) if sanitized_sets[j][k][1].size])
-            for k, b in enumerate(batch_idx)
-            for c in range(n_ch)
+            (k, b, c, present[k]) for k, b in enumerate(batch_idx) for c in range(n_ch)
         ]
         outputs = func(
             [[sanitized_sets[j][k][0] for j in js] for k, _, _, js in entries],
@@ -310,21 +314,12 @@ def _featurize_batch(
             for (_, b, c, js), per_mask in zip(entries, outputs, strict=True)
             for j, features in zip(js, per_mask, strict=True)
         }
-    # ``fused_costes`` (see :func:`_fused_costes`) searches each image pair's
-    # thresholds once for every mask type.
     if share_costes:
         func, params, _ = fused_costes
         once = next(flag for name, _, _, flag in corr_feats if name == "costes")
         costes_pairs = _channel_pairs(n_ch, once)
-        entries = [  # (index, image, pair, mask types with objects)
-            (
-                k,
-                b,
-                pair,
-                [j for j in range(len(objects)) if sanitized_sets[j][k][1].size],
-            )
-            for k, b in enumerate(batch_idx)
-            for pair in costes_pairs
+        entries = [
+            (k, b, p, present[k]) for k, b in enumerate(batch_idx) for p in costes_pairs
         ]
         outputs = func(
             [image[b, ch_i] for _, b, (ch_i, _), _ in entries],
@@ -829,14 +824,7 @@ def _fused_costes(corr_feats: list[_CorrelationFeature]) -> _Fused | None:
     if not funcs or not _numba_measures(funcs, "correlation"):
         return None
     (given,) = (params for name, _, params, _ in corr_feats if name == "costes")
-    if set(given) - {
-        "fast_costes",
-        "thr",
-        "scale_max",
-        "scipy_ties",
-        "precision",
-        "scope",
-    }:
+    if set(given) - _COSTES_KEYS:
         return None
     params = _with_defaults(funcs["costes"], given)
     if (params["fast_costes"], params["precision"], params["scope"]) != (
@@ -989,15 +977,7 @@ def _fused_correlation(
         if name == "rwc":
             kwargs["rank_scope"] = params["rank_scope"]
     once = {name: flag for name, _, _, flag in corr_feats}
-    costes_keys = {
-        "fast_costes",
-        "thr",
-        "scale_max",
-        "scipy_ties",
-        "precision",
-        "scope",
-    }
-    if "costes" in funcs and once["costes"] and not set(given["costes"]) - costes_keys:
+    if "costes" in funcs and once["costes"] and not set(given["costes"]) - _COSTES_KEYS:
         params = _with_defaults(funcs["costes"], given["costes"])
         if (params["fast_costes"], params["precision"], params["scope"]) == (
             "Faster",

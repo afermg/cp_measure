@@ -931,8 +931,7 @@ def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
     if not is_batch(masks):
         shared = _compat_costes_shared([pixels_1], [pixels_2], [[masks]], scale_max)
         return shared[0][0]()
-    items = _costes_items(pixels_1, pixels_2, masks, scale_max)
-    p1, p2, m = zip(*items)
+    p1, p2, m = zip(*_costes_items(pixels_1, pixels_2, masks, scale_max))
     shared = _compat_costes_shared(p1, p2, [[x] for x in m], scale_max)
     return [finish() for (finish,) in shared]
 
@@ -947,18 +946,12 @@ def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
     function is called, so the featurizer keeps them in family order.
     """
 
-    def finish(p1, p2, mask, sums):
+    def finish(item, sums):
         if isinstance(sums, Exception):
             raise sums
         if sums is None:
             return reference.get_correlation_costes(
-                p1,
-                p2,
-                mask,
-                M_FASTER,
-                scale_max=scale_max,
-                precision="input",
-                scope="image",
+                *item, M_FASTER, scale_max=scale_max, precision="input", scope="image"
             )
         num1, den1, num2, den2, joint, constant = sums
         # The reference's warnings: SciPy's for a constant search background, then
@@ -997,7 +990,7 @@ def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
             pixels=sum(numpy.size(p) for p in pixels_1),
         )
     return [
-        [functools.partial(finish, p1, p2, m, x) for m, x in zip(masks, sums)]
+        [functools.partial(finish, (p1, p2, m), x) for m, x in zip(masks, sums)]
         for (p1, p2, masks), sums in zip(items, staged)
     ]
 
