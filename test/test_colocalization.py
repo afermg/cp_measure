@@ -357,6 +357,28 @@ def test_rwc_validation(coloc):
         rwc(first, second, labels, rank_scope="object_set")
 
 
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [(name, {}) for name in NAMES] + [("rwc", {"rank_scope": "object_set"})],
+)
+def test_single_image_shapes_must_match(coloc, name, kwargs):
+    """Both backends reject labels and channels that differ in shape or rank (#227)."""
+    first, second, labels = cp_scene(0)
+    first, second = first.astype(np.float64), second.astype(np.float64)
+    function = getattr(coloc, f"get_correlation_{name}")
+    for args in [
+        (first[:, :-1], second[:, :-1], labels),
+        (first[None], second[None], labels),
+        (first, second, labels[None]),
+        (first, second[:, :-1], labels),
+    ]:
+        with pytest.raises(ValueError, match="labels and pixels must have matching"):
+            function(*args, **kwargs)
+    for args in [(first, second, labels), (first[None], second[None], labels[None])]:
+        result = function(*args, **kwargs)
+        assert all(values.shape == (labels.max(),) for values in result.values())
+
+
 @requires_numba
 @pytest.mark.parametrize("as_list", [False, True])
 @pytest.mark.parametrize("precision", ["input", "float64"])
