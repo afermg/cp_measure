@@ -1,7 +1,30 @@
-"""Shared fixtures for featurizer tests."""
+"""Shared fixtures and markers."""
 
 import numpy as np
 import pytest
+
+from cp_measure import set_accelerator
+from cp_measure._detect import HAS_NUMBA
+
+requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+
+
+@pytest.fixture(autouse=True)
+def _numpy_accelerator():
+    """Start and end every test on the NumPy backend, so tests may switch freely."""
+    set_accelerator(None)
+    yield
+    set_accelerator(None)
+
+
+@pytest.fixture(
+    params=[None, pytest.param("numba", marks=requires_numba)], ids=["numpy", "numba"]
+)
+def accelerator(request):
+    """Run the test once per installed backend, with that backend selected."""
+    set_accelerator(request.param)
+    return request.param
+
 
 CELL_PAINTING_CHANNELS = ["DNA", "ER", "RNA", "AGP", "Mito"]
 

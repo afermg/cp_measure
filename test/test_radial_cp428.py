@@ -118,14 +118,9 @@ def test_whole_field_sort_matches_frozen_numpy(dtype):
                 )
 
 
-@pytest.mark.parametrize("accelerator", [None, "numba"])
-def test_bulk_compatibility_matches_native_in_batch(accelerator, monkeypatch):
-    import cp_measure
+def test_bulk_compatibility_matches_native_in_batch(accelerator):
     from cp_measure.bulk import get_core_measurements
 
-    if accelerator == "numba":
-        pytest.importorskip("numba")
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
     measure = get_core_measurements()["radial_distribution"]
     with np.load(FIXTURES / "tied_disconnected_scaled.npz") as native:
         labels, pixels = native["labels"], native["pixels"]
@@ -141,13 +136,7 @@ def test_bulk_compatibility_matches_native_in_batch(accelerator, monkeypatch):
                 np.testing.assert_array_equal(actual[key], native[key])
 
 
-@pytest.mark.parametrize("accelerator", [None, "numba"])
-def test_featurizer_passes_compatibility_flag(accelerator, monkeypatch):
-    import cp_measure
-
-    if accelerator == "numba":
-        pytest.importorskip("numba")
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
+def test_featurizer_passes_compatibility_flag(accelerator):
     config = make_featurizer_config(
         ["DNA"],
         **{**ALL_OFF, "radial_distribution": True},

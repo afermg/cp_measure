@@ -6,9 +6,8 @@ import numpy as np
 import pytest
 import scipy.ndimage
 
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+from conftest import requires_numba
 
 
 def _shapes():

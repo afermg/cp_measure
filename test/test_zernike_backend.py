@@ -160,7 +160,6 @@ def test_public_sanitation_and_batch(feature, batch):
         mask[mask == 1] = 17
         mask[mask == 2] = 3000000
     pixels = [np.random.default_rng(s).random(m.shape) for s, m in enumerate(masks)]
-    previous = cp_measure._ACCELERATOR
     cp_measure.set_accelerator(None)
     numpy_fn = get_core_measurements()[feature]
     refs = [numpy_fn(m, p) for m, p in zip(masks, pixels)]
@@ -172,11 +171,8 @@ def test_public_sanitation_and_batch(feature, batch):
         m_arg, p_arg = tuple(masks), tuple(pixels)
     else:
         m_arg, p_arg = masks, pixels
-    try:
-        cp_measure.set_accelerator("numba")
-        got = get_core_measurements()[feature](m_arg, p_arg)
-    finally:
-        cp_measure.set_accelerator(previous)
+    cp_measure.set_accelerator("numba")
+    got = get_core_measurements()[feature](m_arg, p_arg)
     if batch == "single":
         assert_same(refs[0], got)
     else:
@@ -206,15 +202,9 @@ def test_radial_rejects_mismatched_pixels(batch, empty, pixel_shape):
     elif batch == "stacked":
         mask = mask[None, None]
         pixels = pixels[None, None] if pixels.ndim == 2 else pixels[None]
-    previous = cp_measure._ACCELERATOR
-    try:
-        cp_measure.set_accelerator("numba")
-        with pytest.raises(
-            ValueError, match="labels and pixels must have matching shapes"
-        ):
-            get_core_measurements()["radial_zernikes"](mask, pixels)
-    finally:
-        cp_measure.set_accelerator(previous)
+    cp_measure.set_accelerator("numba")
+    with pytest.raises(ValueError, match="labels and pixels must have matching shapes"):
+        get_core_measurements()["radial_zernikes"](mask, pixels)
 
 
 @pytest.mark.parametrize("batch", ["single", "list"])
@@ -288,18 +278,10 @@ def test_featurizer_preserves_columns_ids_and_values(feature):
     masks = np.stack([mask, mask])[:, None]
     pixels = np.random.default_rng(42).random(masks.shape)
     config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
-    previous = cp_measure._ACCELERATOR
-    try:
-        cp_measure.set_accelerator(None)
-        ref, ref_columns, ref_ids = featurize(
-            pixels, masks, config, image_ids=["a", "b"]
-        )
-        cp_measure.set_accelerator("numba")
-        got, got_columns, got_ids = featurize(
-            pixels, masks, config, image_ids=["a", "b"]
-        )
-    finally:
-        cp_measure.set_accelerator(previous)
+    cp_measure.set_accelerator(None)
+    ref, ref_columns, ref_ids = featurize(pixels, masks, config, image_ids=["a", "b"])
+    cp_measure.set_accelerator("numba")
+    got, got_columns, got_ids = featurize(pixels, masks, config, image_ids=["a", "b"])
     assert list(got_columns) == list(ref_columns)
     assert list(got_ids) == list(ref_ids)
     np.testing.assert_allclose(got, ref, rtol=1e-6, atol=1e-8, equal_nan=True)

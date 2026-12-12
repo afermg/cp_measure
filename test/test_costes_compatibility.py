@@ -4,6 +4,7 @@ import warnings
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 from cp_measure._detect import HAS_NUMBA
 from cp_measure.core import _costes_compat as compat
@@ -408,7 +409,7 @@ def _assert_same_costes(actual, expected):
             np.testing.assert_array_equal(got[key], want[key])
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@requires_numba
 @pytest.mark.parametrize("scene", list(_compiled_scenes()))
 def test_compiled_image_fit_matches_reference(scene, monkeypatch):
     """Values and warnings, single and batched on pool threads, for read-only
@@ -439,7 +440,7 @@ def test_compiled_image_fit_matches_reference(scene, monkeypatch):
             )
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@requires_numba
 def test_compiled_image_fit_does_not_fall_back_to_reference(monkeypatch):
     from cp_measure.core.numba.measurecolocalization import get_correlation_costes
 
@@ -460,7 +461,7 @@ def test_compiled_image_fit_does_not_fall_back_to_reference(monkeypatch):
     _assert_same_costes(_run_costes(get_correlation_costes, *args, **kwargs), expected)
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@requires_numba
 @pytest.mark.parametrize("case", ["big-endian", "buffer size"])
 def test_compiled_image_fit_uses_the_callers_arithmetic(case, monkeypatch):
     """Byte order (NumPy >= 2.3) and the caller's ``np.setbufsize`` (NumPy < 2.3)
@@ -487,7 +488,7 @@ def test_compiled_image_fit_uses_the_callers_arithmetic(case, monkeypatch):
     _assert_same_costes(actual, expected)
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@requires_numba
 def test_compiled_batch_raises_and_warns_in_batch_order():
     from cp_measure.core.numba.measurecolocalization import get_correlation_costes
 
@@ -506,7 +507,7 @@ def test_compiled_batch_raises_and_warns_in_batch_order():
     assert outcomes[0] == outcomes[1] != []
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@requires_numba
 @pytest.mark.parametrize("policy", ["raise", "warn"])
 def test_compatible_numba_batch_respects_numpy_errstate(monkeypatch, policy):
     from cp_measure.core.numba.measurecolocalization import get_correlation_costes
@@ -531,7 +532,7 @@ def test_compatible_numba_batch_respects_numpy_errstate(monkeypatch, policy):
             _assert_same_costes(actual, expected)
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@requires_numba
 @pytest.mark.parametrize(
     "policy", [{"all": "ignore"}, {"divide": "raise", "invalid": "raise"}]
 )

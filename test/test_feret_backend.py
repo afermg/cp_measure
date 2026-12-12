@@ -9,15 +9,12 @@ the ``{}`` result for multi-slice volumes and 2D results for singleton-Z inputs.
 
 import numpy as np
 import pytest
-from conftest import get_rng
+from conftest import get_rng, requires_numba
 
 import cp_measure
-from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measureobjectsizeshape import get_feret as feret_numpy
-
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
 
 
 def _rich_mask():
@@ -139,14 +136,10 @@ def test_feret_through_bulk_wrapper_sanitizes_each_image():
     masks_list = [first, second]
     originals = [m.copy() for m in masks_list]
     pixels_list = [get_rng().random(m.shape) for m in masks_list]
-    previous_accelerator = cp_measure._ACCELERATOR
     cp_measure.set_accelerator("numba")
-    try:
-        feret = get_core_measurements()["feret"]
-        got = feret(masks_list, pixels_list)
-        individual = [feret(m, p) for m, p in zip(masks_list, pixels_list)]
-    finally:
-        cp_measure.set_accelerator(previous_accelerator)
+    feret = get_core_measurements()["feret"]
+    got = feret(masks_list, pixels_list)
+    individual = [feret(m, p) for m, p in zip(masks_list, pixels_list)]
     assert isinstance(got, list) and len(got) == 2
     for m, p, g, single, original in zip(
         masks_list, pixels_list, got, individual, originals

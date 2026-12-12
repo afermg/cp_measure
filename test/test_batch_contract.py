@@ -13,19 +13,18 @@ from inspect import Parameter, signature
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
-from cp_measure._detect import HAS_NUMBA
 from cp_measure._sanitize import sanitize
 from cp_measure.bulk import _numba_registries
 from cp_measure.primitives import parallel
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 CORE = [
     "sizeshape",
     "radial_distribution",
     "radial_zernikes",
     "zernike",
-    "sizeshape",
     "feret",
     "texture",
     "granularity",
@@ -242,10 +241,7 @@ def test_measured_image_shape_mismatch_rejected(
         call(*inputs)
 
 
-def test_empty_batch_policy(measurement):
-    name, call, _ = measurement
-    if name in ("feret", "texture"):
-        assert call([], [], []) == []
-    else:
-        with pytest.raises(ValueError):
-            call([], [], [])
+def test_empty_batch_raises(measurement):
+    _, call, _ = measurement
+    with pytest.raises(ValueError, match="at least one image"):
+        call([], [], [])

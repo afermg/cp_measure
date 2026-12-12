@@ -38,13 +38,9 @@ def test_invalid_precision_rejected_even_without_objects(backend, metric):
 
 @pytest.mark.parametrize("backend", ["numpy", "numba"])
 @pytest.mark.parametrize("precision", [None, "input", "float64"])
-def test_featurizer_precision_forwarding_and_config_roundtrip(
-    monkeypatch, backend, precision
-):
+def test_featurizer_precision_forwarding_and_config_roundtrip(backend, precision):
     coloc, gran = modules(backend)
-    monkeypatch.setattr(
-        cp_measure, "_ACCELERATOR", None if backend == "numpy" else "numba"
-    )
+    cp_measure.set_accelerator(None if backend == "numpy" else "numba")
     pixels = np.random.default_rng(51).random((2, 40, 40)).astype(np.float32)
     masks = np.ones((40, 40), np.int32)
     pixels.setflags(write=False)

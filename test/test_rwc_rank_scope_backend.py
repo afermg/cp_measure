@@ -2,14 +2,14 @@
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 import cp_measure
 from cp_measure import bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.core import measurecolocalization as ref
 from test_rwc_rank_scope import same, scene
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -89,25 +89,22 @@ def test_object_set_bulk_and_featurizer_forwarding(dtype, precision):
         correlation_rwc_params={"rank_scope": "object_set", "precision": precision},
     )
     images, masks = np.stack([a, b])[None], labels[None, None]
-    try:
-        cp_measure.set_accelerator(None)
-        expected = featurize(images, masks, config)
-        cp_measure.set_accelerator("numba")
-        raw = bulk.get_correlation_measurements(sanitize=False)["rwc"]
-        assert "numba" in raw.__module__
-        assert same(
-            bulk.get_correlation_measurements()["rwc"](
-                a, b, labels, rank_scope="object_set", precision=precision
-            ),
-            ref.get_correlation_rwc(
-                a, b, labels, rank_scope="object_set", precision=precision
-            ),
-        )
-        actual = featurize(images, masks, config)
-        assert actual[1:] == expected[1:]
-        np.testing.assert_array_equal(actual[0], expected[0])
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator(None)
+    expected = featurize(images, masks, config)
+    cp_measure.set_accelerator("numba")
+    raw = bulk.get_correlation_measurements(sanitize=False)["rwc"]
+    assert "numba" in raw.__module__
+    assert same(
+        bulk.get_correlation_measurements()["rwc"](
+            a, b, labels, rank_scope="object_set", precision=precision
+        ),
+        ref.get_correlation_rwc(
+            a, b, labels, rank_scope="object_set", precision=precision
+        ),
+    )
+    actual = featurize(images, masks, config)
+    assert actual[1:] == expected[1:]
+    np.testing.assert_array_equal(actual[0], expected[0])
 
 
 def test_scope_validation_and_nonfinite_foreground():
