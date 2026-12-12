@@ -316,7 +316,25 @@ def _featurize_batch(
         ]
         if not items:
             continue
-        results: list[dict[str, np.ndarray]] = [{} for _ in items]
+        # Per item, the feature arrays in column order; the names come from the
+        # first item, and each later item must return the same keys in order.
+        values: list[list[np.ndarray]] = [[] for _ in items]
+        names: list[str] = []
+        first_keys: list[list[str]] = []
+        added = [0] * len(items)
+
+        def add(i, output, suffix=""):
+            keys = list(output)
+            if i == 0:
+                first_keys.append(keys)
+                names.extend([f"{key}{suffix}" for key in keys])
+            elif keys != first_keys[added[i]]:
+                raise RuntimeError(
+                    f"feature keys for object {object_name!r} differ from "
+                    f"the first object — this is a bug in cp_measure"
+                )
+            added[i] += 1
+            values[i].extend(output.values())
 
         def measure_pairs(func, params, pairs):
             return _batch_results(
@@ -382,8 +400,8 @@ def _featurize_batch(
         # per feature over the whole batch.
         for func, params in shape_feats:
             outputs = measure(func, [clean for _, clean, _ in items], None, **params)
-            for result, output in zip(results, outputs, strict=True):
-                result.update(output)
+            for i, output in zip(range(len(items)), outputs, strict=True):
+                add(i, output)
 
         # One call per channel feature, returned channel-major (image i, channel c).
         # Reshape each flat result to one row of n_ch per image, so the scatter
@@ -402,11 +420,10 @@ def _featurize_batch(
             )
             for func, params in (channel_feats if n_ch else [])
         ]
-        for i, result in enumerate(results):
+        for i in range(len(items)):
             for c, ch_name in enumerate(channels):
                 for channel_rows in per_feature:
-                    for key, values in channel_rows[i][c].items():
-                        result[f"{key}__{ch_name}"] = values
+                    add(i, channel_rows[i][c], f"__{ch_name}")
 
         # One call per correlation feature, returned pair-major (image i, pair p);
         # reshaped to one row of len(pairs) per image so the scatter indexes [i][p].
@@ -415,33 +432,33 @@ def _featurize_batch(
             if not pairs:
                 continue
             pair_rows = measure_pairs(func, params, pairs)
-            for i, result in enumerate(results):
+            for i in range(len(items)):
                 for p, (ch_i, ch_j) in enumerate(pairs):
-                    for key, values in pair_rows[i][p].items():
-                        result[f"{key}__{channels[ch_i]}__{channels[ch_j]}"] = values
+                    add(i, pair_rows[i][p], f"__{channels[ch_i]}__{channels[ch_j]}")
 
         # Every item uses the same feature lists, and all measurement functions
         # return plain dicts in a deterministic order, so the columns must match.
-        for result, (b, _, ids) in zip(results, items):
-            if columns is None:
-                columns = list(result)
-            elif list(result) != columns:
-                raise RuntimeError(
-                    f"feature keys for object {object_name!r} differ from "
-                    f"the first object — this is a bug in cp_measure"
-                )
+        if columns is None:
+            columns = names
+        elif names != columns:
+            raise RuntimeError(
+                f"feature keys for object {object_name!r} differ from "
+                f"the first object — this is a bug in cp_measure"
+            )
+        for item_values, (b, _, ids) in zip(values, items):
             blocks, rows = out[b]
-            # One feature per row of a preallocated array, then transposed:
-            # column_stack over ~1000 columns was a large share of the time the
-            # calling thread spends with the GIL on a many-core batch.
-            block = np.empty((len(columns), len(ids)))
-            for j, key in enumerate(columns):
-                if np.ndim(result[key]) != 1 or len(result[key]) != len(ids):
-                    raise RuntimeError(
-                        f"feature {key!r} has the wrong length for object "
-                        f"{object_name!r} — this is a bug in cp_measure"
-                    )
-                block[j] = result[key]
+            # One C call stacks the ~1000 feature arrays (a per-key Python loop
+            # held the GIL for most of the assembly). Ragged arrays raise here.
+            block = (
+                np.array(item_values, dtype=np.float64)
+                if item_values
+                else np.empty((0, len(ids)))
+            )
+            if block.shape != (len(columns), len(ids)):
+                raise RuntimeError(
+                    f"a feature has the wrong length for object "
+                    f"{object_name!r} — this is a bug in cp_measure"
+                )
             blocks.append(block.T)
             rows.extend(
                 zip(itertools.repeat(image_ids[b]), itertools.repeat(object_name), ids)
