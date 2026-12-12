@@ -13,7 +13,9 @@ def tests(session: nox.Session) -> None:
             "pytest",
             "pytest-cov",
             "pytest-markdown-docs",
-            ".[numba]",  # exercise the numba backend + correctness harness in CI
+            # Editable, so numba's cache in CI sees the checkout's fixed mtimes.
+            "-e",
+            ".[numba]",
         )
     except Exception:
         session.skip(
