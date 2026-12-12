@@ -321,11 +321,14 @@ def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max)
 @requires_numba
 @pytest.mark.parametrize("mode", ["unordered", "ordered"])
 @pytest.mark.parametrize("dtype", [np.uint8, np.float32])
-def test_image_scope_costes_searches_once_for_all_mask_types(monkeypatch, mode, dtype):
+@pytest.mark.parametrize("is_3d", [False, True])
+def test_image_scope_costes_searches_once_for_all_mask_types(
+    monkeypatch, mode, dtype, is_3d
+):
     # The image-scope threshold depends on the image pair alone; one search per
     # pair serves every mask type, with the same values and Costes warnings.
     cp_measure.set_accelerator("numba")
-    image, masks = inputs(False)
+    image, masks = inputs(is_3d)
     if dtype is not np.uint8:
         image = (image / 255).astype(dtype)
     image[0, 0] = 0  # a channel without signal: the reference's warnings
@@ -342,7 +345,7 @@ def test_image_scope_costes_searches_once_for_all_mask_types(monkeypatch, mode, 
             warnings.simplefilter("always")
             results.append(
                 (
-                    featurize(image, masks, cfg),
+                    featurize(image, masks, cfg, is_3d=is_3d),
                     # Sanitizing every mask type first moves its deprecations.
                     [
                         str(w.message)
