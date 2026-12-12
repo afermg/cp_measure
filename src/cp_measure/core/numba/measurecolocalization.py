@@ -1022,14 +1022,9 @@ def _compat_search(first, second, scale):
     if nonzero < 2:
         return None
     # The kernel returns Python floats; the line needs the reference's scalar types.
-    type1, type2 = first.dtype.type, second.dtype.type
-    moments = _regression_stats(
-        type1(mean1),
-        type2(mean2),
-        type1(var1),
-        type2(var2),
-        numpy.result_type(first, second).type(sum_var),
-    )
+    t1, t2 = first.dtype.type, second.dtype.type
+    t12 = numpy.result_type(first, second).type
+    moments = _regression_stats(t1(mean1), t2(mean2), t1(var1), t2(var2), t12(sum_var))
     if moments[-1] == 0:
         return None
     a, b = _regression_line(*moments)
@@ -1063,10 +1058,7 @@ def _compat_sums(pixels_1, pixels_2, masks, scale_max):
     counts = [compat_label_count(x) for x in labels]
     if min(counts) < 0:
         raise ValueError(reference.NEGATIVE_LABELS)
-    first, second = (
-        _compat_unit_pixels(first, scale),
-        _compat_unit_pixels(second, scale),
-    )
+    first, second = (_compat_unit_pixels(x, scale) for x in (first, second))
     search = _compat_search(first, second, scale) if max(counts) else None
     if search is None:
         return [None] * len(masks)
