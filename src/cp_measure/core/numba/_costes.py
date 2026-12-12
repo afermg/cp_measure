@@ -1424,18 +1424,11 @@ def compat_regression(first, second, chunk):
     variances (``ddof=1``) and the variance of the sum, each in its input dtype and
     NumPy's summation order, so the line fitted from them is bit-identical.
     """
-    valid = nonzero = 0
-    for i in range(first.size):
-        x, y = first[i], second[i]
-        if x == x and y == y:
-            valid += 1
-            nonzero += x > 0 or y > 0
-    f = np.empty(valid)
-    s = np.empty(valid)
-    fz = np.empty(nonzero, first.dtype)
-    sz = np.empty(nonzero, second.dtype)
+    n = first.size
+    f, s = np.empty(n), np.empty(n)
+    fz, sz = np.empty(n, first.dtype), np.empty(n, second.dtype)
     j = k = 0
-    for i in range(first.size):
+    for i in range(n):
         x, y = first[i], second[i]
         if x == x and y == y:
             f[j], s[j] = x, y
@@ -1443,9 +1436,10 @@ def compat_regression(first, second, chunk):
             if x > 0 or y > 0:
                 fz[k], sz[k] = x, y
                 k += 1
-    if nonzero < 2:
-        return f, s, nonzero, 0.0, 0.0, 0.0, 0.0, 0.0
+    f, s, fz, sz = f[:j], s[:j], fz[:k], sz[:k]
+    if k < 2:
+        return f, s, k, 0.0, 0.0, 0.0, 0.0, 0.0
     first_mean, first_var = numpy_mean_var(fz, chunk)
     second_mean, second_var = numpy_mean_var(sz, chunk)
     sum_var = numpy_var(fz + sz, chunk)
-    return f, s, nonzero, first_mean, second_mean, first_var, second_var, sum_var
+    return f, s, k, first_mean, second_mean, first_var, second_var, sum_var
