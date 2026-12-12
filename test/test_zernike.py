@@ -6,7 +6,7 @@ import scipy.ndimage
 from centrosome import cpmorphology, zernike
 from skimage.measure import label
 
-from conftest import ALL_OFF, onto_unit_disk, requires_numba
+from conftest import ALL_OFF, assert_results_equal, onto_unit_disk, requires_numba
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measureobjectintensitydistribution import (
@@ -248,8 +248,9 @@ def test_batch_items_are_independent_of_mode_and_each_other(
     repeated = measure(feature, *batch, **options)
     for index, image in enumerate((pixels, other_pixels)):
         expected = measure(feature, masks, image, legacy_boundary=legacy_boundary)
-        assert_zernike_equal(actual[index], expected)
-        assert_zernike_equal(repeated[index], expected)
+        # Same backend, so exact: a wrapped phase would accept another value.
+        assert_results_equal(actual[index], expected)
+        assert_results_equal(repeated[index], expected)
     for name in actual[0]:
         assert not np.shares_memory(actual[0][name], actual[1][name])
 

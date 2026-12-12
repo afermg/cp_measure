@@ -152,6 +152,19 @@ def test_numba_matches_numpy(monkeypatch, masks_fn, pixels_kind, kwargs):
 
 
 @requires_numba
+def test_numba_matches_numpy_on_a_ring():
+    """Distances around the hole only come out right if the chamfer relaxes them."""
+    yy, xx = np.mgrid[0:80, 0:80]
+    radius = np.hypot(yy - 40, xx - 40)
+    masks = ((radius > 20) & (radius < 35)).astype(np.int32)
+    pixels = np.random.default_rng(42).random(masks.shape)
+    expected = numpy_radial(masks, pixels, scaled=False, maximum_radius=80)
+    set_accelerator("numba")
+    got = radial(masks, pixels, scaled=False, maximum_radius=80)
+    assert_results_equal(got, expected, rtol=RTOL, atol=ATOL)
+
+
+@requires_numba
 @pytest.mark.parametrize("layout", ["transpose", "strided"])
 def test_numba_strided_inputs_are_not_modified(layout):
     masks, pixels = border_masks(), random_pixels((60, 60))
