@@ -22,6 +22,7 @@ sums reproduce NumPy's. There is no public combined dispatch; only the featurize
 fuses the families, through the private :func:`_featurize_pairs`.
 """
 
+import functools
 import inspect
 import warnings
 
@@ -76,10 +77,11 @@ from cp_measure.core.numba._costes import (
     _moment_totals,
     channel_entries,
     compat_label_count,
+    compat_label_sums,
     compat_outside_unit,
     compat_regression,
+    compat_search,
     compat_unit_float32,
-    costes_compat_image,
     costes_faster_grouped,
     costes_faster_image,
     costes_linear_image,
@@ -926,22 +928,37 @@ def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
     Images the kernel cannot decide like the reference go to the reference, which
     also emits its warnings. Results, warnings and errors follow batch order.
     """
-    # Pool threads sum with NumPy's default buffer size; before NumPy 2.3 a custom
-    # one changes the regression, and np.setbufsize is not thread-safe there.
-    serial = numpy_sum_chunk() not in (0, _DEFAULT_BUFSIZE)
+    if not is_batch(masks):
+        shared = _compat_costes_shared([pixels_1], [pixels_2], [[masks]], scale_max)
+        return shared[0][0]()
+    items = _costes_items(pixels_1, pixels_2, masks, scale_max)
+    p1, p2, m = zip(*items)
+    shared = _compat_costes_shared(p1, p2, [[x] for x in m], scale_max)
+    return [finish() for (finish,) in shared]
 
-    def compute(item):
-        try:
-            return _compat_sums(*item, scale_max)
-        except Exception as error:  # raised by finish, in batch order
-            return error
 
-    def finish(item, sums):
+def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
+    """:func:`_compat_image_costes` of several mask types per image pair: per pair,
+    one function per mask in ``mask_lists[i]`` returning its ``{feature: values}``.
+
+    The threshold search depends on the image pair alone, so it runs once per pair
+    and only the per-label sums run per mask; each result equals the call with
+    that mask alone. A mask's warnings, reference fallback and errors come when its
+    function is called, so the featurizer keeps them in family order.
+    """
+
+    def finish(p1, p2, mask, sums):
         if isinstance(sums, Exception):
             raise sums
         if sums is None:
             return reference.get_correlation_costes(
-                *item, M_FASTER, scale_max=scale_max, precision="input", scope="image"
+                p1,
+                p2,
+                mask,
+                M_FASTER,
+                scale_max=scale_max,
+                precision="input",
+                scope="image",
             )
         num1, den1, num2, den2, joint, constant = sums
         # The reference's warnings: SciPy's for a constant search background, then
@@ -957,17 +974,32 @@ def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
         reference._reemit_warnings(recorded)
         return {f"{F_COSTES_FORMAT}_1": c1, f"{F_COSTES_FORMAT}_2": c2}
 
-    if not is_batch(masks):
-        item = (pixels_1, pixels_2, masks)
-        return finish(item, compute(item))
-    items = _costes_items(pixels_1, pixels_2, masks, scale_max)
-    staged = map_images(
-        compute,
-        items,
-        max_workers=1 if serial else None,
-        pixels=sum(m.size for _, _, m in items),
-    )
-    return [finish(item, sums) for item, sums in zip(items, staged)]
+    items = list(zip(pixels_1, pixels_2, mask_lists))
+    if numpy.geterr()["under"] != "ignore":  # see get_correlation_costes
+        staged = [[None] * len(masks) for _, _, masks in items]
+    else:
+        if scale_max is None and items:  # raise here, on the calling thread
+            reference._costes_scale(*map(numpy.asarray, items[0][:2]), None)
+        # Pool threads sum with NumPy's default buffer size; before NumPy 2.3 a
+        # custom one changes the regression, and np.setbufsize is not thread-safe.
+        serial = numpy_sum_chunk() not in (0, _DEFAULT_BUFSIZE)
+
+        def compute(item):
+            try:
+                return _compat_sums(*item, scale_max)
+            except Exception as error:  # raised by finish, in batch order
+                return [error] * len(item[2])
+
+        staged = map_images(
+            compute,
+            items,
+            max_workers=1 if serial else None,
+            pixels=sum(numpy.size(p) for p in pixels_1),
+        )
+    return [
+        [functools.partial(finish, p1, p2, m, x) for m, x in zip(masks, sums)]
+        for (p1, p2, masks), sums in zip(items, staged)
+    ]
 
 
 def _compat_unit_pixels(image, scale):
@@ -983,28 +1015,12 @@ def _compat_unit_pixels(image, scale):
     return image
 
 
-def _compat_sums(pixels_1, pixels_2, mask, scale_max):
-    """One image's :func:`costes_compat_image` sums, or ``None`` for the reference.
+def _compat_search(first, second, scale):
+    """The image pair's ``(thr1, thr2, constant)``, or ``None`` for the reference.
 
-    The full-image passes run in compiled code that releases the GIL, so pool
-    threads do not queue on it. The line is fitted from the reference's own
-    statistics, summed in its dtypes and order, so it is bit-identical.
+    The line is fitted from the reference's own statistics, summed in its dtypes
+    and order, so it is bit-identical.
     """
-    first, second, labels, scale = reference._input_precision_arrays(
-        pixels_1, pixels_2, mask, scale_max, M_FASTER
-    )
-    if any(x.dtype.kind == "f" and not x.dtype.isnative for x in (first, second)):
-        return None  # NumPy sums byte-swapped floats in buffer-sized chunks
-    labels = _kernel_labels(labels).ravel()
-    count = compat_label_count(labels)
-    if count < 0:
-        raise ValueError(reference.NEGATIVE_LABELS)
-    first, second = (
-        _compat_unit_pixels(first, scale),
-        _compat_unit_pixels(second, scale),
-    )
-    if count == 0:
-        return None
     f, s, nonzero, mean1, mean2, var1, var2, sum_var = compat_regression(
         first, second, numpy_sum_chunk()
     )
@@ -1024,17 +1040,45 @@ def _compat_sums(pixels_1, pixels_2, mask, scale_max):
     if moments[-1] == 0:
         return None
     a, b = _regression_line(*moments)
-    decided, *sums = costes_compat_image(
+    decided, *search = compat_search(
         f,
         s,
-        first,
-        second,
-        labels,
         float(a),
         float(b),
         float(scale),
-        count,
         first.dtype.itemsize == 4,
         second.dtype.itemsize == 4,
     )
-    return sums if decided else None
+    return search if decided else None
+
+
+def _compat_sums(pixels_1, pixels_2, masks, scale_max):
+    """Each mask's :func:`compat_label_sums` plus the search's ``constant`` flag,
+    or ``None`` where the reference must measure it.
+
+    The full-image passes run in compiled code that releases the GIL, so pool
+    threads do not queue on it. Checks follow the reference's order for each mask.
+    """
+    checked = [
+        reference._input_precision_arrays(pixels_1, pixels_2, m, scale_max, M_FASTER)
+        for m in masks
+    ]
+    first, second, _, scale = checked[0]
+    if any(x.dtype.kind == "f" and not x.dtype.isnative for x in (first, second)):
+        return [None] * len(masks)  # NumPy sums byte-swapped floats in buffer chunks
+    labels = [_kernel_labels(m).ravel() for _, _, m, _ in checked]
+    counts = [compat_label_count(x) for x in labels]
+    if min(counts) < 0:
+        raise ValueError(reference.NEGATIVE_LABELS)
+    first, second = (
+        _compat_unit_pixels(first, scale),
+        _compat_unit_pixels(second, scale),
+    )
+    search = _compat_search(first, second, scale) if max(counts) else None
+    if search is None:
+        return [None] * len(masks)
+    thr1, thr2, constant = search
+    return [
+        (*compat_label_sums(first, second, x, n, thr1, thr2), constant) if n else None
+        for x, n in zip(labels, counts)
+    ]

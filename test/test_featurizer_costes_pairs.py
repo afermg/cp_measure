@@ -316,3 +316,42 @@ def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max)
     separate = featurize(image, masks, cfg)
     assert fused[1] == separate[1]
     np.testing.assert_array_equal(fused[0], separate[0])
+
+
+@requires_numba
+@pytest.mark.parametrize("mode", ["unordered", "ordered"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32])
+def test_image_scope_costes_searches_once_for_all_mask_types(monkeypatch, mode, dtype):
+    # The image-scope threshold depends on the image pair alone; one search per
+    # pair serves every mask type, with the same values and Costes warnings.
+    cp_measure.set_accelerator("numba")
+    image, masks = inputs(False)
+    if dtype is not np.uint8:
+        image = (image / 255).astype(dtype)
+    image[0, 0] = 0  # a channel without signal: the reference's warnings
+    params = {"scale_max": 255, "scope": "image", "precision": "input"}
+    cfg = config(costes_pair_mode=mode, correlation_costes_params=params)
+    corr_feats = featurizer._collect_correlation_features(
+        cfg, bulk.get_correlation_measurements(sanitize=False), len(CHANNELS)
+    )
+    assert featurizer._fused_costes(corr_feats)  # the shared search runs
+    results = []
+    for fused in (featurizer._fused_costes, lambda *_: None):
+        monkeypatch.setattr(featurizer, "_fused_costes", fused)
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always")
+            results.append(
+                (
+                    featurize(image, masks, cfg),
+                    # Sanitizing every mask type first moves its deprecations.
+                    [
+                        str(w.message)
+                        for w in recorded
+                        if w.category is not DeprecationWarning
+                    ],
+                )
+            )
+    (shared, shared_warnings), (separate, separate_warnings) = results
+    assert shared_warnings == separate_warnings
+    assert shared[1:] == separate[1:]
+    np.testing.assert_array_equal(shared[0], separate[0])
