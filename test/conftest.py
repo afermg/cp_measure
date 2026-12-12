@@ -29,13 +29,15 @@ def accelerator(request):
 
 
 def assert_results_equal(got, expected, *, rtol=0.0, atol=0.0):
-    """Feature dicts match: same keys in the same order, same values (NaN == NaN).
+    """Feature dicts match: same keys in order, shapes, dtypes and values (NaN == NaN).
 
     ``rtol``/``atol`` may be a number or a ``{feature: tolerance}`` dict, whose
     missing keys compare exactly.
     """
     assert list(got) == list(expected)
     for key in expected:
+        g, e = np.asarray(got[key]), np.asarray(expected[key])
+        assert (g.shape, g.dtype) == (e.shape, e.dtype), key
         r = rtol.get(key, 0.0) if isinstance(rtol, dict) else rtol
         a = atol.get(key, 0.0) if isinstance(atol, dict) else atol
         np.testing.assert_allclose(
