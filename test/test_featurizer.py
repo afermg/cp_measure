@@ -103,7 +103,7 @@ def test_batch_matches_singletons_and_direct_calls(accelerator, is_3d, legacy):
     np.testing.assert_array_equal(data, np.vstack([part[0] for part in singletons]))
 
     expected = direct_calls(image, masks, legacy)
-    assert sorted(columns) == sorted(expected)
+    assert columns == list(expected)
     for i, column in enumerate(columns):
         np.testing.assert_array_equal(data[:, i], expected[column], err_msg=column)
     np.testing.assert_array_equal(image, image_before)
@@ -152,23 +152,21 @@ def test_invalid_config_raises(kwargs, match):
     with pytest.raises(ValueError, match=match):
         make_featurizer_config(**kwargs)
 
-    @pytest.mark.parametrize(
-        "is_3d, feature",
-        [(False, "correlation_pearson"), (True, "zernike")],
-        ids=["correlation-on-1ch", "2d-only-on-3d"],
-    )
-    def test_no_applicable_feature_keeps_rows(
-        self, image_2d_1ch, mask_2d, image_3d_1ch, mask_3d, is_3d, feature
-    ):
-        image, mask = (image_3d_1ch, mask_3d) if is_3d else (image_2d_1ch, mask_2d)
-        config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
-        with pytest.warns(UserWarning, match="returning 2 rows with 0 feature columns"):
-            data, columns, rows = featurize(
-                *_as_single_image_batch(image, mask), config, is_3d=is_3d
-            )
-        assert data.shape == (2, 0)
-        assert columns == []
-        assert [r[2] for r in rows] == [1, 2]
+
+@pytest.mark.parametrize(
+    "is_3d, feature",
+    [(False, "correlation_pearson"), (True, "zernike")],
+    ids=["correlation-on-1ch", "2d-only-on-3d"],
+)
+def test_no_applicable_feature_keeps_rows(image, masks, is_3d, feature):
+    image = image[:, :1]
+    if is_3d:
+        image, masks = (np.repeat(a[:, :, None], 3, axis=2) for a in (image, masks))
+    config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
+    with pytest.warns(UserWarning, match="returning 2 rows with 0 feature columns"):
+        data, columns, rows = featurize(image, masks, config, is_3d=is_3d)
+    assert data.shape == (2, 0) and columns == []
+    assert [r[2] for r in rows] == [1, 2]
 
 
 def ones(*shape, dtype=np.int32):
@@ -353,12 +351,19 @@ def test_no_channels_measures_shape_features(accelerator):
 
 
 def test_empty_image_skipped_and_reported(image, masks):
-    image = np.concatenate([image] * 3)
+    image = np.concatenate([image, image + 1, image + 2])  # distinct tiles
     masks = np.concatenate([masks, np.zeros_like(masks), masks])
     with pytest.warns(UserWarning, match=r"1 of 3 image\(s\) had no labelled objects"):
-        data, _, rows = featurize(image, masks, CONFIG_2CH)
+        data, columns, rows = featurize(image, masks, CONFIG_2CH)
     assert [r[0] for r in rows] == [0, 0, 2, 2]  # batch indices kept
-    assert data.shape[0] == 4
+    # Each surviving row reads the pixels of its own tile, not a compacted one.
+    mean = get_core_measurements()["intensity"]
+    expected = [
+        mean(masks[b, 0], image[b, 0])["Intensity_MeanIntensity"] for b in (0, 2)
+    ]
+    np.testing.assert_array_equal(
+        data[:, columns.index("Intensity_MeanIntensity__DNA")], np.concatenate(expected)
+    )
 
 
 @pytest.mark.parametrize("batch_size", [0, 1])
