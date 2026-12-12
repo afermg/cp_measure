@@ -1005,17 +1005,22 @@ def _compat_sums(pixels_1, pixels_2, mask, scale_max):
     )
     if count == 0:
         return None
-    f, s, nonzero, *stats = compat_regression(first, second, numpy_sum_chunk())
+    f, s, nonzero, mean1, mean2, var1, var2, sum_var = compat_regression(
+        first, second, numpy_sum_chunk()
+    )
     # On valid pixels, only a zero covariance (or fewer than two nonzero pairs)
     # makes the reference's regression warn; leave those images to it.
     if nonzero < 2:
         return None
-    dtypes = first.dtype, second.dtype
-    stats = [
-        dtype.type(value)
-        for dtype, value in zip((*dtypes, *dtypes, numpy.result_type(*dtypes)), stats)
-    ]
-    moments = _regression_stats(*stats)
+    # The kernel returns Python floats; the line needs the reference's scalar types.
+    type1, type2 = first.dtype.type, second.dtype.type
+    moments = _regression_stats(
+        type1(mean1),
+        type2(mean2),
+        type1(var1),
+        type2(var2),
+        numpy.result_type(first, second).type(sum_var),
+    )
     if moments[-1] == 0:
         return None
     a, b = _regression_line(*moments)

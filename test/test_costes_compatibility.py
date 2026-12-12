@@ -449,7 +449,7 @@ def test_compiled_image_fit_does_not_fall_back_to_reference(monkeypatch):
     args = (
         [x.astype(np.float32) for x in first],
         [x.astype(np.float32) for x in second],
-        list(labels),
+        [labels[0], labels[1].astype(np.uint64)],
     )
     kwargs = dict(scale_max=65535, precision="input", scope="image")
     expected = _run_costes(reference.get_correlation_costes, *args, **kwargs)

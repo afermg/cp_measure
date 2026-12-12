@@ -1390,7 +1390,7 @@ def compat_label_count(labels):
     for label in labels:
         if label < 0:
             return -1
-        count = max(count, label)
+        count = max(count, np.int64(label))  # uint64 and int64 unify to float64
     return count
 
 
