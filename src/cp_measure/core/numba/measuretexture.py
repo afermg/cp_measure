@@ -15,7 +15,7 @@ expressions where they differ, and why.
 import numpy
 from numpy.typing import NDArray
 
-from cp_measure.core.measuretexture import _block, _prep_levels
+from cp_measure.core.measuretexture import _haralick_block, _prep_levels
 from cp_measure.core.numba._texture import DELTAS_2D, DELTAS_3D, haralick_all
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import _reject_ragged, feature_dicts, native
@@ -99,4 +99,4 @@ def _texture_image(
     features = haralick_all(
         numpy.ascontiguousarray(labels), numpy.ascontiguousarray(levels), offsets
     )
-    return _block(features, scale, gray_levels)
+    return _haralick_block(features, scale, gray_levels)

@@ -216,7 +216,7 @@ def _names(n_directions: int, scale: int, gray_levels: int) -> tuple[str, ...]:
     )
 
 
-def _block(
+def _haralick_block(
     features: NDArray[numpy.floating], scale: int, gray_levels: int
 ) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
     """``(n_directions, 13, n_objects)`` -> ``(names, (n_directions * 13, n_objects))``."""
@@ -229,7 +229,7 @@ def _pack(
     features: NDArray[numpy.floating], scale: int, gray_levels: int
 ) -> dict[str, NDArray[numpy.floating]]:
     """``(n_directions, 13, n_objects)`` -> ``{Feature_scale_direction_levels: values}``."""
-    names, values = _block(features, scale, gray_levels)
+    names, values = _haralick_block(features, scale, gray_levels)
     return dict(zip(names, values))
 
 

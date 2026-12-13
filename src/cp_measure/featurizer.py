@@ -22,6 +22,7 @@ Example
 
 from __future__ import annotations
 
+import functools
 import inspect
 import itertools
 import warnings
@@ -369,8 +370,13 @@ def _featurize_batch(
         def measure(func, *args, **params):
             if func in fused:
                 return fused.pop(func)
-            if func in block_forms:  # (names, values) instead of a dict per image
-                return block_forms[func](*args, **params)
+            # (names, values) instead of a dict per image, also through a partial
+            # (the bulk registries bind ``legacy`` that way)
+            base = func.func if isinstance(func, functools.partial) else func
+            if base in block_forms:
+                if base is not func:
+                    args, params = (*func.args, *args), {**func.keywords, **params}
+                return block_forms[base](*args, **params)
             return func(*args, **params)
 
         if granularity_out is not None:
