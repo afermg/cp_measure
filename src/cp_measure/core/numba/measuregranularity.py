@@ -349,7 +349,7 @@ def _granularity_2d_masks(
     # no objects -> the baseline returns empty arrays
     names = _granularity_names(ng)
     return [
-        (names, spectra[i] if i in spectra else numpy.zeros((ng, 0)))
+        (names, spectra[i] if i in spectra else numpy.zeros((len(names), 0)))
         for i in range(len(readbacks))
     ]
 

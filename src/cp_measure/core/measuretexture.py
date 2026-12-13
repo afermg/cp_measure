@@ -151,6 +151,7 @@ References
 """
 
 import functools
+import operator
 
 import mahotas.features
 import numpy
@@ -221,7 +222,8 @@ def _haralick_block(
 ) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
     """``(n_directions, 13, n_objects)`` -> ``(names, (n_directions * 13, n_objects))``."""
     n_directions, n_features, n_objects = features.shape
-    names = _names(n_directions, int(scale), int(gray_levels))
+    # operator.index rejects a float scale or gray_levels, as ``{:d}`` did
+    names = _names(n_directions, operator.index(scale), operator.index(gray_levels))
     return names, features.reshape(n_directions * n_features, n_objects)
 
 

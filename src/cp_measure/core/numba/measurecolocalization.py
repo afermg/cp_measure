@@ -457,7 +457,7 @@ def _featurize_pairs(
     precision: Precision = "input",
     rank_scope: str = "object",
     costes: dict | None = None,
-) -> list[dict[str, dict[str, NDArray[numpy.float64]]]]:
+) -> list[dict[str, dict | tuple]]:
     """Featurizer-only: Pearson, Manders fold, RWC and Costes of channel pairs.
 
     The batch is ``(B, Z, Y, X)`` arrays or lists of ``(Z, Y, X)`` images, as the

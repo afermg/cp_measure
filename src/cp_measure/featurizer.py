@@ -26,8 +26,9 @@ import functools
 import inspect
 import itertools
 import warnings
+from collections import Counter
 from collections.abc import Callable
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 
@@ -57,33 +58,58 @@ _CORRELATION_FEATURE_NAMES = (
 )
 
 
-def _block(output, n_objects: int, object_name: str) -> tuple[tuple, np.ndarray]:
-    """``(names, values)`` of one measurement output: a feature dict, or the
-    ``(names, (features, objects) array)`` form of the numba drivers, which skips
-    a dict entry and a copy per feature. ``values`` is float64, one row per name."""
-    if isinstance(output, dict):
-        names, values = tuple(output), list(output.values())
-    else:
-        names, values = output
-    try:
-        values = (
-            np.asarray(values, dtype=np.float64)
-            if len(names)
-            else np.empty((0, n_objects))
+def _feature_rows(output) -> tuple[tuple, Any]:
+    """``(names, rows)`` of one measurement output: a feature dict, or the
+    ``(names, values)`` form of the numba drivers (``values`` a ``(features,
+    objects)`` array or one array per name), which skips a dict entry per feature."""
+    if isinstance(output, tuple):
+        return output
+    return tuple(output), list(output.values())
+
+
+def _fill_block(groups, n_columns: int, n_objects: int, object_name: str):
+    """One item's ``(objects, features)`` block, written in place from its
+    ``(suffix, names, rows)`` groups: a ``(features, objects)`` array is one slice
+    copy (a copy per feature held the GIL for most of the assembly on a many-core
+    batch), and a dict's features one row each, as before."""
+    block = np.empty((n_columns, n_objects))
+    start = 0
+    for suffix, names, rows in groups:
+        stop = start + len(names)
+        if isinstance(rows, np.ndarray) and rows.ndim == 2:
+            if rows.shape != (len(names), n_objects):
+                raise RuntimeError(
+                    f"features {[n + suffix for n in names[:2]]}... have the wrong "
+                    f"shape {rows.shape} for object {object_name!r} — this is a bug "
+                    f"in cp_measure"
+                )
+            block[start:stop] = rows
+        else:
+            for j, (name, values) in enumerate(zip(names, rows, strict=True)):
+                if np.ndim(values) != 1 or len(values) != n_objects:
+                    raise RuntimeError(
+                        f"feature {name + suffix!r} has the wrong length for "
+                        f"object {object_name!r} — this is a bug in cp_measure"
+                    )
+                block[start + j] = values
+        start = stop
+    return block.T
+
+
+def _check_unique(columns: list[str]) -> None:
+    """Reject channel names that give two features the same column name."""
+    repeated = [name for name, n in Counter(columns).items() if n > 1]
+    if repeated:
+        raise ValueError(
+            f"{len(repeated)} feature columns appear more than once, e.g. "
+            f"{repeated[0]!r}: give the channels names that stay distinct when "
+            f"joined with '__'"
         )
-    except ValueError:  # features of different lengths
-        values = None
-    if values is None or values.shape != (len(names), n_objects):
-        raise RuntimeError(
-            f"a feature has the wrong length for object {object_name!r} — "
-            f"this is a bug in cp_measure"
-        )
-    return names, values
 
 
 def _batch_results(
-    results: list[dict[str, np.ndarray]], size: int, *, expected_rows: int | None = None
-) -> list[tuple[dict[str, np.ndarray], ...]]:
+    results: list, size: int, *, expected_rows: int | None = None
+) -> list[tuple]:
     """Group results without copying their arrays; reject incomplete rows on Python 3.11+."""
     if size < 1:
         raise ValueError("batch size must be positive")
@@ -342,12 +368,12 @@ def _featurize_batch(
         ]
         if not items:
             continue
-        # Per item, ``(suffix, names, values)`` per measurement output, in column
+        # Per item, ``(suffix, names, rows)`` per measurement output, in column
         # order; the column names are built from the first item only.
-        groups: list[list[tuple[str, tuple, np.ndarray]]] = [[] for _ in items]
+        groups: list[list[tuple[str, tuple, Any]]] = [[] for _ in items]
 
         def add(i, output, suffix=""):
-            groups[i].append((suffix, *_block(output, items[i][2].size, object_name)))
+            groups[i].append((suffix, *_feature_rows(output)))
 
         def measure_pairs(func, params, pairs):
             return _batch_results(
@@ -465,17 +491,14 @@ def _featurize_batch(
             if columns is None:
                 columns = [f"{n}{suffix}" for suffix, names in layout for n in names]
                 first_layout = layout
+                _check_unique(columns)
             elif layout != first_layout:
                 raise RuntimeError(
                     f"feature keys for object {object_name!r} differ from "
                     f"the first object — this is a bug in cp_measure"
                 )
             blocks, rows = out[b]
-            # One copy per measurement output into the item's block (a copy per
-            # feature held the GIL for most of the assembly on a many-core batch).
-            values = [v for _, _, v in item_groups]
-            block = np.concatenate(values) if values else np.empty((0, ids.size))
-            blocks.append(block.T)
+            blocks.append(_fill_block(item_groups, len(columns), ids.size, object_name))
             rows.extend(
                 zip(itertools.repeat(image_ids[b]), itertools.repeat(object_name), ids)
             )

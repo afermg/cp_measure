@@ -162,7 +162,8 @@ def _radial_distribution_blocks(
     accumulation_dtype="float64",
 ):
     """:func:`get_radial_distribution` before the dict step: each measured 2D
-    result is ``(names, (features, objects) array)`` (the featurizer's form)."""
+    result is ``(names, (features, objects) array)`` (the featurizer's form). The
+    NumPy fallback and 3D volumes give dicts, as :func:`get_radial_distribution`."""
     if center_tie_break != "first" or accumulation_dtype != "float64":
         return _numpy_radial_distribution(
             labels,
@@ -242,7 +243,8 @@ def _radial_measure(
     bin_count: int,
     maximum_radius: int,
 ) -> list:
-    """The result dict of each channel image measured with ``labels_zyx``."""
+    """The ``(names, values)`` result of each channel image measured with
+    ``labels_zyx``."""
     # Validate before the empty-image path and allocation. Unlike int(), index()
     # rejects fractional bin counts instead of silently changing the requested bins.
     bin_count = operator.index(bin_count)

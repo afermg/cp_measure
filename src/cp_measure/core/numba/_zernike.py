@@ -465,7 +465,7 @@ def zernike_per_image(
     ``shape`` (weighted only) is the same for the unweighted shape moments of each
     entry's mask, measured in the same pass as one more weight row of ones. Each entry
     then becomes ``(features, shape features)``; entries of one mask share the shape
-    dict.
+    features.
     """
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and np.ndim(labels) == 3 and labels.shape[0] != 1:

@@ -196,7 +196,7 @@ def feature_dict(output) -> dict:
     if isinstance(output, dict):
         return output
     names, values = output
-    return dict(zip(names, values))
+    return dict(zip(names, values, strict=True))
 
 
 def feature_dicts(output):
