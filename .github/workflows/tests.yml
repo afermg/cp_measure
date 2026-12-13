@@ -12,6 +12,9 @@ jobs:
   test:
     name: Test on ${{ matrix.os }} with Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      id-token: write # for codecov OIDC
+      contents: read
     defaults:
       run:
         shell: bash -e {0}
@@ -47,6 +50,46 @@ jobs:
           NUMBA_CACHE_DIR: ${{ runner.temp }}/numba-cache
           NUMBA_CPU_NAME: generic
         run: nox -s "tests-${{ matrix.python-version }}"
+      - name: Upload coverage
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          # Switch to true once the Codecov GitHub app is installed for the repo.
+          fail_ci_if_error: false
+          use_oidc: true
+          flags: default
+
+  # Covers the numba kernels' Python source, which compiled runs don't trace.
+  # Slow and not a required check.
+  coverage-numba-off:
+    name: Coverage with numba JIT disabled
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      id-token: write # for codecov OIDC
+      contents: read
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.14"
+      - name: Install nox
+        run: uv tool install nox
+      - name: Run tests
+        env:
+          NUMBA_DISABLE_JIT: "1"
+        run: nox -s tests-3.14
+      - name: Upload coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          fail_ci_if_error: false
+          use_oidc: true
+          flags: numba-off
 
   mypy:
     name: Mypy with Python ${{ matrix.python-version }}

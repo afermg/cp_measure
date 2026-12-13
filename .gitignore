@@ -7,3 +7,8 @@ bench-out/
 
 # hatch-vcs generated version file
 src/cp_measure/_version.py
+
+# coverage output
+.coverage
+.coverage.*
+coverage.xml
