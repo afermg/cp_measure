@@ -150,6 +150,8 @@ References
 .. |MT_image1| image:: {MEASURE_TEXTURE_3D_INFO2}
 """
 
+import functools
+
 import mahotas.features
 import numpy
 import skimage.exposure
@@ -204,15 +206,31 @@ def _prep_levels(masks, pixels, scale, gray_levels):
     return pixels, n_directions
 
 
+@functools.cache
+def _names(n_directions: int, scale: int, gray_levels: int) -> tuple[str, ...]:
+    """Feature names in :func:`_pack` order, direction-major."""
+    return tuple(
+        "{}_{:d}_{:02d}_{:d}".format(name, scale, direction_i, gray_levels)
+        for direction_i in range(n_directions)
+        for name in F_HARALICK
+    )
+
+
+def _block(
+    features: NDArray[numpy.floating], scale: int, gray_levels: int
+) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
+    """``(n_directions, 13, n_objects)`` -> ``(names, (n_directions * 13, n_objects))``."""
+    n_directions, n_features, n_objects = features.shape
+    names = _names(n_directions, int(scale), int(gray_levels))
+    return names, features.reshape(n_directions * n_features, n_objects)
+
+
 def _pack(
     features: NDArray[numpy.floating], scale: int, gray_levels: int
 ) -> dict[str, NDArray[numpy.floating]]:
     """``(n_directions, 13, n_objects)`` -> ``{Feature_scale_direction_levels: values}``."""
-    return {
-        "{}_{:d}_{:02d}_{:d}".format(name, scale, direction_i, gray_levels): values
-        for direction_i, direction_features in enumerate(features)
-        for name, values in zip(F_HARALICK, direction_features)
-    }
+    names, values = _block(features, scale, gray_levels)
+    return dict(zip(names, values))
 
 
 @batch_dispatch

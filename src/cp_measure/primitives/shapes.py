@@ -188,6 +188,24 @@ def memory_key(array) -> tuple:
     )
 
 
+def feature_dict(output) -> dict:
+    """A measurement's feature dict from its ``(names, values)`` form: the feature
+    names and a ``(features, objects)`` array, as the numba drivers build them (the
+    featurizer takes that form directly). A dict passes through. Each feature is a
+    view of its row, so no copy is made."""
+    if isinstance(output, dict):
+        return output
+    names, values = output
+    return dict(zip(names, values))
+
+
+def feature_dicts(output):
+    """:func:`feature_dict` of each result of a batch (a list), or of one result."""
+    if isinstance(output, list):
+        return [feature_dict(o) for o in output]
+    return feature_dict(output)
+
+
 def native(array):
     """``array`` in native byte order, which numba kernels require; no copy when it
     already is (big-endian data comes from e.g. FITS, N5 or some zarr stores)."""

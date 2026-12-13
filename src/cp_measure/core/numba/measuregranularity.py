@@ -24,6 +24,7 @@ per-object means that follow the baseline's 3D upsample voxel by voxel
 (:func:`_granularity_3d`).
 """
 
+import functools
 import math
 from typing import Literal
 
@@ -44,7 +45,7 @@ from cp_measure.core.numba._granularity import (
     trilinear_resample_3d,
 )
 from cp_measure.primitives.parallel import map_images
-from cp_measure.primitives.shapes import each_volume, memory_key, native
+from cp_measure.primitives.shapes import each_volume, feature_dict, memory_key, native
 
 
 def get_granularity(
@@ -197,16 +198,18 @@ def _granularity_2d(
     """:func:`_granularity_2d_masks` of one mask."""
     if readback is None:
         readback = _readback(orig_mask, subsample_size)
-    return _granularity_2d_masks(
-        [orig_mask],
-        orig_pixels,
-        subsample_size,
-        image_sample_size,
-        element_size,
-        ng,
-        [readback],
-        epsilon_floor,
-    )[0]
+    return feature_dict(
+        _granularity_2d_masks(
+            [orig_mask],
+            orig_pixels,
+            subsample_size,
+            image_sample_size,
+            element_size,
+            ng,
+            [readback],
+            epsilon_floor,
+        )[0]
+    )
 
 
 def _check_resample_dtype(pixels, subsample_size, image_sample_size):
@@ -266,8 +269,8 @@ def _granularity_2d_masks(
     readbacks,
     epsilon_floor=False,
 ):
-    """Granularity spectra of one 2D image for several masks, one result dict per
-    mask. The working image and its spectrum steps depend only on the image, so
+    """Granularity spectra of one 2D image for several masks, one result per mask:
+    ``(names, (ng, objects) array)``, or a dict for an image too small to resample. The working image and its spectrum steps depend only on the image, so
     they are computed once, and every step is read back for all masks in one pass
     over their concatenated readback tables (labels offset per mask). Each label's
     sums run in the same order, so each result equals measuring that mask alone.
@@ -329,13 +332,16 @@ def _granularity_2d_masks(
                 epsilon_floor,
             )
     # no objects -> the baseline returns empty arrays
+    names = _granularity_names(ng)
     return [
-        {
-            f"Granularity_{g}": spectra[i][g - 1] if i in spectra else numpy.zeros((0,))
-            for g in range(1, ng + 1)
-        }
+        (names, spectra[i] if i in spectra else numpy.zeros((ng, 0)))
         for i in range(len(readbacks))
     ]
+
+
+@functools.cache
+def _granularity_names(ng: int) -> tuple[str, ...]:
+    return tuple(f"Granularity_{g}" for g in range(1, ng + 1))
 
 
 def _granularity_shared(
@@ -353,8 +359,9 @@ def _granularity_shared(
     """Featurizer-only: :func:`get_granularity` of 2D images, each measured with
     several masks. ``masks[i]`` is the list of masks of ``pixels[i]``; entries
     whose masks are the same arrays (the channels of one image) share their
-    readback tables. Returns, per entry, one result dict per mask, equal to
-    :func:`get_granularity` of that mask and image; the image-only work (subsample,
+    readback tables. Returns, per entry, one result per mask as
+    :func:`_granularity_2d_masks` gives it, equal to :func:`get_granularity` of that
+    mask and image; the image-only work (subsample,
     background, spectrum steps) runs once per entry instead of once per mask.
     """
     if zero_signal_policy not in ("nan", "epsilon_floor"):

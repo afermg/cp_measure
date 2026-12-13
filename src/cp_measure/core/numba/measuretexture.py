@@ -15,10 +15,10 @@ expressions where they differ, and why.
 import numpy
 from numpy.typing import NDArray
 
-from cp_measure.core.measuretexture import _pack, _prep_levels
+from cp_measure.core.measuretexture import _block, _prep_levels
 from cp_measure.core.numba._texture import DELTAS_2D, DELTAS_3D, haralick_all
 from cp_measure.primitives.parallel import map_images
-from cp_measure.primitives.shapes import _reject_ragged, native
+from cp_measure.primitives.shapes import _reject_ragged, feature_dicts, native
 
 
 def get_texture(
@@ -38,6 +38,12 @@ def get_texture(
     ``pixels.ndim``, and normalising would make a 2D image indistinguishable from
     a single-slice volume.
     """
+    return feature_dicts(_texture_blocks(masks, pixels, scale, gray_levels))
+
+
+def _texture_blocks(masks, pixels, scale=3, gray_levels=256):
+    """:func:`get_texture` before the dict step: ``(names, (features, objects)
+    array)`` per image (the featurizer's form), a list for a batch."""
     masks_batched = isinstance(masks, (list, tuple)) or numpy.ndim(masks) == 4
     pixels_batched = isinstance(pixels, (list, tuple)) or numpy.ndim(pixels) == 4
     if masks_batched != pixels_batched:
@@ -93,4 +99,4 @@ def _texture_image(
     features = haralick_all(
         numpy.ascontiguousarray(labels), numpy.ascontiguousarray(levels), offsets
     )
-    return _pack(features, scale, gray_levels)
+    return _block(features, scale, gray_levels)
