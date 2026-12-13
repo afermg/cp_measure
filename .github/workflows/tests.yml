@@ -54,8 +54,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          # Switch to true once the Codecov GitHub app is installed for the repo.
-          fail_ci_if_error: false
+          fail_ci_if_error: true
           use_oidc: true
           flags: default
 
@@ -85,8 +84,7 @@ jobs:
           NUMBA_DISABLE_JIT: "1"
         run: nox -s tests-3.14
       - name: Upload coverage
-        # Some tests depend on compiled-numba behaviour and fail without the JIT;
-        # upload the coverage they produced anyway.
+        # Upload what was covered even when a test fails.
         if: always()
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
