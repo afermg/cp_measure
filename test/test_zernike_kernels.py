@@ -123,7 +123,9 @@ coeffs = _zernike.zernike_coeffs(centrosome.zernike.get_zernike_indexes(10))
 vr, vi, _, _ = _zernike._shape_sums(labels, *coeffs)
 numpy.save(sys.argv[1], numpy.concatenate([vr, vi]))
 """
-    env = {**os.environ, "NUMBA_CACHE_DIR": str(tmp_path / "cache")}
+    # Host CPU target: a generic one (as CI sets) has no fused multiply-add to differ.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NUMBA_CPU_")}
+    env["NUMBA_CACHE_DIR"] = str(tmp_path / "cache")
     for run in ("compiled", "cached"):
         subprocess.run(
             [sys.executable, "-c", code, str(tmp_path / run)], env=env, check=True
