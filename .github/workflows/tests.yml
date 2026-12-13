@@ -85,6 +85,9 @@ jobs:
           NUMBA_DISABLE_JIT: "1"
         run: nox -s tests-3.14
       - name: Upload coverage
+        # Some tests depend on compiled-numba behaviour and fail without the JIT;
+        # upload the coverage they produced anyway.
+        if: always()
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           fail_ci_if_error: false
