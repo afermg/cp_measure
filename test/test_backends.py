@@ -271,7 +271,7 @@ def test_invalid_batches_raise(accelerator, family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_empty_batch_raises(accelerator, family):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least one image"):
         measurement(family)([], [], [])
 
 
