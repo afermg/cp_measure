@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 import cp_measure
-from cp_measure.featurizer import featurize, make_featurizer_config
-from conftest import ALL_OFF
+from cp_measure.featurizer import featurize
+from conftest import featurizer_config
 
 
 def modules(backend):
@@ -47,14 +47,11 @@ def test_featurizer_precision_forwarding_and_config_roundtrip(backend, precision
     masks.setflags(write=False)
     params = {} if precision is None else {"precision": precision}
     gran_params = {"granular_spectrum_length": 2, **params}
-    config = make_featurizer_config(
+    config = featurizer_config(
         ["A", "B"],
-        **{
-            **ALL_OFF,
-            "granularity": True,
-            "correlation_manders_fold": True,
-            "correlation_rwc": True,
-        },
+        "granularity",
+        "correlation_manders_fold",
+        "correlation_rwc",
         granularity_params=gran_params,
         correlation_manders_fold_params=params,
         correlation_rwc_params=params,
