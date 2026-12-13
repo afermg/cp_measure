@@ -16,20 +16,12 @@ from math import prod, sqrt
 import numpy as np
 import pytest
 
-import cp_measure
 from cp_measure.bulk import get_core_measurements_3d
 
 
-@pytest.fixture(params=[None, "numba"], ids=["numpy", "numba"])
-def measure(request):
-    if request.param == "numba":
-        pytest.importorskip("numba")
-    previous = cp_measure._ACCELERATOR
-    cp_measure.set_accelerator(request.param)
-    try:
-        yield get_core_measurements_3d()["sizeshape"]
-    finally:
-        cp_measure.set_accelerator(previous)
+@pytest.fixture
+def measure(accelerator):
+    return get_core_measurements_3d()["sizeshape"]
 
 
 def _moment_scale(key, count):

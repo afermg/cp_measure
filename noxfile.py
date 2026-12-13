@@ -13,6 +13,8 @@ def tests(session: nox.Session) -> None:
             "pytest",
             "pytest-cov",
             "pytest-markdown-docs",
+            # Editable, so numba's cache in CI sees the checkout's fixed mtimes.
+            "-e",
             ".[numba,test]",  # numba backend + centrosome, the tests' reference
         )
     except Exception:

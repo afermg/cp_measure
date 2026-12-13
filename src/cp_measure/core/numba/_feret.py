@@ -362,8 +362,8 @@ def get_feret(
     """
     if not is_batch(masks):
         return _diameters(_boundary(masks))
-    if len(masks) == 0:  # an empty batch measures nothing (each_volume rejects it)
-        return []
+    if len(masks) == 0:
+        raise ValueError("a batch must contain at least one image")
     return map_images(
         lambda item: _diameters(_boundary(item[0])),
         per_image(masks, None),

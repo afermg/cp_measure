@@ -10,10 +10,9 @@ import pytest
 
 import cp_measure
 from cp_measure import bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.featurizer import featurize, make_featurizer_config
 
-from conftest import ALL_OFF, CELL_PAINTING_CHANNELS, SIZE_2D, get_rng
+from conftest import ALL_OFF, CELL_PAINTING_CHANNELS, SIZE_2D, get_rng, requires_numba
 
 
 def _as_single_image_batch(*arrays):
@@ -146,6 +145,24 @@ class TestSmoke:
         assert not any("Zernike" in c for c in columns)
         assert any("Intensity" in c for c in columns)
         assert any("Area" in c for c in columns)
+
+    @pytest.mark.parametrize(
+        "is_3d, feature",
+        [(False, "correlation_pearson"), (True, "zernike")],
+        ids=["correlation-on-1ch", "2d-only-on-3d"],
+    )
+    def test_no_applicable_feature_keeps_rows(
+        self, image_2d_1ch, mask_2d, image_3d_1ch, mask_3d, is_3d, feature
+    ):
+        image, mask = (image_3d_1ch, mask_3d) if is_3d else (image_2d_1ch, mask_2d)
+        config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
+        with pytest.warns(UserWarning, match="returning 2 rows with 0 feature columns"):
+            data, columns, rows = featurize(
+                *_as_single_image_batch(image, mask), config, is_3d=is_3d
+            )
+        assert data.shape == (2, 0)
+        assert columns == []
+        assert [r[2] for r in rows] == [1, 2]
 
 
 # ---------------------------------------------------------------------------
@@ -351,15 +368,9 @@ class TestMultiMask:
         assert rows == [(0, "nuclei", 1)]
 
 
-@pytest.mark.parametrize("accelerator", [None, "numba"])
-def test_no_channels_measures_shape_features(monkeypatch, accelerator):
+def test_no_channels_measures_shape_features(accelerator):
     """A shape-only run (an image with zero channels) still returns the shape
     features; channel features are skipped rather than called with an empty batch."""
-    import cp_measure
-
-    if accelerator == "numba":
-        pytest.importorskip("numba")
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", accelerator)
     masks = np.zeros((1, 1, 32, 32), np.int32)
     masks[0, 0, 4:12, 4:12] = 1
     masks[0, 0, 18:28, 16:30] = 2
@@ -395,7 +406,7 @@ def test_default_backend_works_when_numba_cannot_import(monkeypatch):
         if name == "numba" or name.startswith(("numba.", "cp_measure.core.numba")):
             monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, "numba", None)
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", None)
+    cp_measure.set_accelerator(None)
     image = get_rng(0).random((1, 1, 32, 32))
     masks = np.zeros((1, 1, 32, 32), dtype=np.int32)
     masks[0, 0, 4:20, 6:24] = 1
@@ -408,7 +419,7 @@ MISMATCHED_ZERNIKES = [
 ]
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@requires_numba
 @pytest.mark.parametrize(
     "options",
     [
@@ -421,14 +432,14 @@ MISMATCHED_ZERNIKES = [
     ],
 )
 @pytest.mark.parametrize("layout", ["contiguous", "read-only", "channel-last"])
-def test_fused_numba_zernikes_equal_separate_calls(monkeypatch, options, layout):
+def test_fused_numba_zernikes_equal_separate_calls(options, layout):
     # Shape Zernike rides in the radial pass as a weight row of ones; each row's sums
     # do not depend on the others, so the output equals each family measured alone.
     # Read-only and strided images must keep working in the fused pass.
     from cp_measure.bulk import get_core_measurements
     from cp_measure.featurizer import _fused_zernike
 
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    cp_measure.set_accelerator("numba")
     rng = np.random.default_rng(3)
     image = rng.random((2, 3, 40, 44))
     if layout == "read-only":
@@ -464,7 +475,7 @@ def test_fused_numba_zernikes_equal_separate_calls(monkeypatch, options, layout)
         )
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="needs numba")
+@requires_numba
 @pytest.mark.parametrize(
     "params",
     [
@@ -479,7 +490,7 @@ def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
     # no objects in its second mask type.
     from cp_measure import featurizer
 
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    cp_measure.set_accelerator("numba")
     assert featurizer._fused_granularity(
         make_featurizer_config(["a"]), bulk.get_core_measurements(sanitize=False)
     )

@@ -55,8 +55,8 @@ def get_texture(
         raise ValueError(
             f"batch size mismatch: {len(masks)} masks vs {len(pixels)} images"
         )
-    if len(masks) == 0:  # an empty batch measures nothing
-        return []
+    if len(masks) == 0:
+        raise ValueError("a batch must contain at least one image")
     mask_dtype = numpy.result_type(*(numpy.asarray(m).dtype for m in masks))
     pixel_dtype = numpy.result_type(*(numpy.asarray(p).dtype for p in pixels))
 

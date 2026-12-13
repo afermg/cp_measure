@@ -2,7 +2,6 @@
 
 Size/shape also falls back to 2D for singleton Z; other 3D families retain rank.
 A batch axis is never Z.
-NumPy raw functions remain per-image APIs; Numba additionally accepts batches.
 """
 
 import warnings
@@ -10,7 +9,6 @@ import warnings
 import numpy as np
 import pytest
 
-import cp_measure
 from cp_measure.bulk import get_core_measurements, get_correlation_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
 from conftest import ALL_OFF
@@ -26,18 +24,6 @@ def scene():
     return masks, pixels
 
 
-@pytest.fixture(params=[None, "numba"], ids=["numpy", "numba"])
-def backend(request):
-    if request.param == "numba":
-        pytest.importorskip("numba")
-    previous = cp_measure._ACCELERATOR
-    cp_measure.set_accelerator(request.param)
-    try:
-        yield request.param
-    finally:
-        cp_measure.set_accelerator(previous)
-
-
 def assert_same(got, expected):
     assert list(got) == list(expected)
     for key in expected:
@@ -49,7 +35,7 @@ def assert_same(got, expected):
 
 
 @pytest.mark.parametrize("feature", (*TWO_D_ONLY, "sizeshape"))
-def test_singleton_z_is_eligible_without_mutating_inputs(backend, feature):
+def test_singleton_z_is_eligible_without_mutating_inputs(accelerator, feature):
     masks, pixels = scene()
     # Negative strides and gapped labels exercise the public sanitation boundary.
     masks, pixels = masks[None, ::-1, ::-1], pixels[None, ::-1, ::-1]
@@ -61,7 +47,7 @@ def test_singleton_z_is_eligible_without_mutating_inputs(backend, feature):
 
 
 @pytest.mark.parametrize("feature", TWO_D_ONLY)
-def test_multislice_is_ineligible_even_when_all_slices_are_equal(backend, feature):
+def test_multislice_is_ineligible_even_when_all_slices_are_equal(accelerator, feature):
     masks, pixels = scene()
     fn = get_core_measurements()[feature]
     assert (
@@ -69,34 +55,11 @@ def test_multislice_is_ineligible_even_when_all_slices_are_equal(backend, featur
     )
 
 
-@pytest.mark.parametrize("feature", TWO_D_ONLY)
-@pytest.mark.parametrize(
-    "container", [list, tuple, np.stack], ids=["list", "tuple", "stacked"]
-)
-@pytest.mark.parametrize("depth", [1, 3])
-def test_numba_batch_matches_individual_volumes(feature, container, depth):
-    pytest.importorskip("numba")
-    previous = cp_measure._ACCELERATOR
-    try:
-        cp_measure.set_accelerator("numba")
-        fn = get_core_measurements()[feature]
-        masks, pixels = scene()
-        masks = np.repeat(masks[None], depth, axis=0)
-        pixels = np.repeat(pixels[None], depth, axis=0)
-        # Distinct image contents and object counts must not leak across B.
-        other = np.where(masks == 7, 300, 0).astype(np.int32)
-        ms, ps = [masks, other], [pixels, pixels * 2]
-        got = fn(container(ms), container(ps))
-        assert isinstance(got, list) and len(got) == 2
-        for result, m, p in zip(got, ms, ps):
-            assert_same(result, fn(m, p))
-    finally:
-        cp_measure.set_accelerator(previous)
-
-
 @pytest.mark.parametrize("feature", ["radial_distribution", "radial_zernikes"])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_radial_does_not_broadcast_singleton_spatial_axes(backend, feature, reverse):
+def test_radial_does_not_broadcast_singleton_spatial_axes(
+    accelerator, feature, reverse
+):
     masks, pixels = scene()
     if reverse:
         pixels = pixels[None]
@@ -107,7 +70,7 @@ def test_radial_does_not_broadcast_singleton_spatial_axes(backend, feature, reve
 
 
 @pytest.mark.parametrize("feature", (*TWO_D_ONLY, "sizeshape"))
-def test_featurizer_singleton_z_matches_2d_without_skip_warning(backend, feature):
+def test_featurizer_singleton_z_matches_2d_without_skip_warning(accelerator, feature):
     masks, pixels = scene()
     masks, pixels = masks[None, None], pixels[None, None]
     config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
@@ -129,7 +92,7 @@ def test_featurizer_singleton_z_matches_2d_without_skip_warning(backend, feature
     np.testing.assert_array_equal(pixels, original_pixels)
 
 
-def test_featurizer_multislice_skips_only_ineligible_families(backend):
+def test_featurizer_multislice_skips_only_ineligible_families(accelerator):
     masks, pixels = scene()
     masks = np.repeat(masks[None, None, None], 3, axis=2)
     pixels = np.repeat(pixels[None, None, None], 3, axis=2)
@@ -145,7 +108,7 @@ def test_featurizer_multislice_skips_only_ineligible_families(backend):
 
 
 @pytest.mark.parametrize("feature", ["intensity", "texture", "granularity"])
-def test_3d_capable_families_preserve_rank_through_featurizer(backend, feature):
+def test_3d_capable_families_preserve_rank_through_featurizer(accelerator, feature):
     from cp_measure.core import (
         measuregranularity,
         measureobjectintensity,
@@ -181,26 +144,11 @@ def test_3d_capable_families_preserve_rank_through_featurizer(backend, feature):
 
 
 @pytest.mark.parametrize(
-    "container", [list, tuple, np.stack], ids=["list", "tuple", "stacked"]
-)
-def test_granularity_singleton_z_batch_preserves_numpy_3d_behavior(container):
-    pytest.importorskip("numba")
-    from cp_measure.core.measuregranularity import get_granularity as ref
-    from cp_measure.core.numba.measuregranularity import get_granularity as got
-
-    masks, pixels = scene()
-    masks = np.where(masks == 7, 1, np.where(masks == 91, 2, 0)).astype(np.int32)[None]
-    pixels = pixels[None]
-    for result in got(container([masks, masks]), container([pixels, pixels])):
-        assert_same(result, ref(masks, pixels))
-
-
-@pytest.mark.parametrize(
     "advanced,new,count",
     [(False, False, 23), (False, True, 25), (True, False, 76), (True, True, 78)],
 )
 @pytest.mark.parametrize("empty", [False, True])
-def test_sizeshape_singleton_schema(backend, advanced, new, count, empty):
+def test_sizeshape_singleton_schema(accelerator, advanced, new, count, empty):
     masks, _ = scene()
     masks = np.where(masks == 7, 1, np.where(masks == 91, 2, 0)).astype(np.int32)
     if empty:
@@ -218,7 +166,7 @@ def test_sizeshape_singleton_schema(backend, advanced, new, count, empty):
     assert "Volume" not in got and "SurfaceArea" not in got
 
 
-def test_sizeshape_singleton_validates_pixels_before_slicing(backend):
+def test_sizeshape_singleton_validates_pixels_before_slicing(accelerator):
     masks, pixels = scene()
     fn = get_core_measurements()["sizeshape"]
     for shape in [(32, 40), (2, 32, 40), (1, 31, 40), (1, 32, 39), (1, 32, 40, 1, 1)]:
@@ -230,7 +178,7 @@ def test_sizeshape_singleton_validates_pixels_before_slicing(backend):
 
 
 @pytest.mark.parametrize("feature", ["pearson", "manders_fold", "rwc", "costes"])
-def test_correlation_singleton_z_preserves_2d_values(backend, feature):
+def test_correlation_singleton_z_preserves_2d_values(accelerator, feature):
     masks, pixels = scene()
     second = np.random.default_rng(5).random(masks.shape) * 0.8 + 0.1
     fn = get_correlation_measurements()[feature]

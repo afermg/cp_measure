@@ -9,12 +9,9 @@ The Numba hull and diameters fed by it must equal centrosome's bit for bit.
 import centrosome.cpmorphology
 import numpy as np
 import pytest
-from conftest import get_rng
+from conftest import get_rng, requires_numba
 
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.utils import masks_to_ijv
-
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
 
 
 def _boundary_ref(masks):

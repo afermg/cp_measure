@@ -3,8 +3,6 @@ from itertools import product
 import numpy
 import pytest
 
-import cp_measure
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.bulk import get_core_measurements, get_core_measurements_3d
 from cp_measure.core.measurecolocalization import get_correlation_overlap
 from cp_measure.core.measureobjectintensity import (
@@ -17,23 +15,6 @@ from cp_measure.core.measureobjectintensity import (
     get_intensity,
 )
 from cp_measure.examples import get_masks, get_pixels
-
-
-@pytest.fixture(params=[None, "numba"], ids=["numpy", "numba"])
-def accelerator(request):
-    """Run a contract test against each installed backend.
-
-    The contracts below (output length, 2D-only features) hold for every
-    accelerator, so an accelerated implementation that changes the shape or the
-    dimensionality rule of a result fails here rather than in a backend-specific
-    test that only compares values.
-    """
-    if request.param == "numba" and not HAS_NUMBA:
-        pytest.skip("numba not installed")
-    previous = cp_measure._ACCELERATOR
-    cp_measure.set_accelerator(request.param)
-    yield request.param
-    cp_measure.set_accelerator(previous)
 
 
 @pytest.mark.parametrize("named_mask", get_masks().items())
@@ -59,7 +40,7 @@ def test_measurements(
             if isinstance(result, dict):
                 # Test that at least one item contains a valid value
                 assert any(
-                    [any(~(x == 0 | numpy.isnan(x))) for x in result.values()]
+                    [any(~((x == 0) | numpy.isnan(x))) for x in result.values()]
                 ), text
                 # Test that the output and number of masks match
                 assert all([len(x) == mask.max() for x in result.values()]), (
@@ -89,7 +70,7 @@ def test_3d_measurements(accelerator):
         if name in only_2d:
             assert result == {}, f"{name} should return empty dict for 3D input"
         else:
-            assert any(any(~(x == 0 | numpy.isnan(x))) for x in result.values()), (
+            assert any(any(~((x == 0) | numpy.isnan(x))) for x in result.values()), (
                 f"{name} returned zero/null on 3D input"
             )
             assert all(len(x) == masks.max() for x in result.values()), (

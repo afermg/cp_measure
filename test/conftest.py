@@ -1,7 +1,67 @@
-"""Shared fixtures for featurizer tests."""
+"""Shared fixtures and markers."""
+
+import warnings
 
 import numpy as np
 import pytest
+
+from cp_measure import set_accelerator
+from cp_measure._detect import HAS_NUMBA
+
+requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+
+
+@pytest.fixture(autouse=True)
+def _numpy_accelerator():
+    """Start and end every test on the NumPy backend, so tests may switch freely."""
+    set_accelerator(None)
+    yield
+    set_accelerator(None)
+
+
+@pytest.fixture(
+    params=[None, pytest.param("numba", marks=requires_numba)], ids=["numpy", "numba"]
+)
+def accelerator(request):
+    """Run the test once per installed backend, with that backend selected."""
+    set_accelerator(request.param)
+    return request.param
+
+
+def assert_results_equal(got, expected, *, rtol=0.0, atol=0.0):
+    """Feature dicts match: same keys in order, shapes, dtypes and values (NaN == NaN).
+
+    ``rtol``/``atol`` may be a number or a ``{feature: tolerance}`` dict, whose
+    missing keys compare exactly.
+    """
+    assert list(got) == list(expected)
+    for key in expected:
+        g, e = np.asarray(got[key]), np.asarray(expected[key])
+        assert (g.shape, g.dtype) == (e.shape, e.dtype), key
+        r = rtol.get(key, 0.0) if isinstance(rtol, dict) else rtol
+        a = atol.get(key, 0.0) if isinstance(atol, dict) else atol
+        np.testing.assert_allclose(
+            got[key], expected[key], rtol=r, atol=a, equal_nan=True, err_msg=key
+        )
+
+
+def record_warnings(func, *args, **kwargs):
+    """Call ``func`` and return ``(result, [(category, message), ...])``."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = func(*args, **kwargs)
+    return result, [(w.category, str(w.message)) for w in caught]
+
+
+def forbid(monkeypatch, module, *names):
+    """Make ``module.<name>`` fail the test if it is called."""
+    for name in names:
+
+        def forbidden(*args, _name=name, **kwargs):
+            pytest.fail(f"{module.__name__}.{_name} must not be called")
+
+        monkeypatch.setattr(module, name, forbidden)
+
 
 CELL_PAINTING_CHANNELS = ["DNA", "ER", "RNA", "AGP", "Mito"]
 
