@@ -320,19 +320,8 @@ NUMPY_FUNCTIONS = {
 }
 
 
-KEYWORD_MISMATCH = pytest.mark.xfail(
-    raises=TypeError, strict=True, reason="Numba names the labels `masks`, NumPy `mask`"
-)
-
-
 @requires_numba
-@pytest.mark.parametrize(
-    "family",
-    [
-        pytest.param(f, marks=KEYWORD_MISMATCH) if f == "granularity" else f
-        for f in CORE
-    ],
-)
+@pytest.mark.parametrize("family", CORE)
 def test_numba_accepts_numpy_keyword_names(family):
     """Switching the accelerator must not break callers using NumPy's keywords."""
     mask_name, pixel_name = list(signature(NUMPY_FUNCTIONS[family]).parameters)[:2]
@@ -342,6 +331,20 @@ def test_numba_accepts_numpy_keyword_names(family):
     assert_results_equal(
         fn(**{mask_name: masks, pixel_name: pixels}), fn(masks, pixels)
     )
+
+
+@requires_numba
+def test_numba_granularity_masks_keyword_is_deprecated():
+    masks, pixels, _ = scene(0)
+    set_accelerator("numba")
+    granularity = get_core_measurements()["granularity"]
+    with pytest.warns(FutureWarning, match="mask="):
+        result = granularity(masks=masks, pixels=pixels)
+    assert_results_equal(result, granularity(masks, pixels))
+    with pytest.raises(TypeError, match="mask"):
+        granularity(mask=masks, masks=masks, pixels=pixels)
+    with pytest.raises(TypeError, match="mask"):
+        granularity(masks, masks=masks, pixels=pixels)
 
 
 @requires_numba
