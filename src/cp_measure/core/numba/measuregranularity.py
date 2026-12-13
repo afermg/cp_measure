@@ -80,6 +80,8 @@ def get_granularity(
     ``masks`` is a deprecated alias of ``mask``, as the NumPy backend names it.
     """
     if masks is not None:
+        if mask is not None:
+            raise TypeError("get_granularity() got both mask and masks")
         warnings.warn(
             "get_granularity(masks=...) is deprecated, use mask=...",
             FutureWarning,
