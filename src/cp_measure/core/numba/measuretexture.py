@@ -89,7 +89,7 @@ def _texture_image(
     pixels: NDArray[numpy.floating],
     scale: int,
     gray_levels: int,
-) -> dict[str, NDArray[numpy.floating]]:
+) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
     levels, n_directions = _prep_levels(masks, pixels, scale, gray_levels)
     deltas = DELTAS_2D if n_directions == 4 else DELTAS_3D
     offsets = numpy.ascontiguousarray(scale * deltas)
