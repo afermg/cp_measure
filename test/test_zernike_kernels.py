@@ -123,8 +123,13 @@ coeffs = _zernike.zernike_coeffs(centrosome.zernike.get_zernike_indexes(10))
 vr, vi, _, _ = _zernike._shape_sums(labels, *coeffs)
 numpy.save(sys.argv[1], numpy.concatenate([vr, vi]))
 """
-    # Host CPU target: a generic one (as CI sets) has no fused multiply-add to differ.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("NUMBA_CPU_")}
+    # x86-64's generic CPU (as CI sets) has no FMA, so compile for the host CPU; and
+    # compile at all, even when the parent run disables the JIT.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("NUMBA_CPU_") and k != "NUMBA_DISABLE_JIT"
+    }
     env["NUMBA_CACHE_DIR"] = str(tmp_path / "cache")
     for run in ("compiled", "cached"):
         subprocess.run(
