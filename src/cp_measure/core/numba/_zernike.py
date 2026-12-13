@@ -97,9 +97,6 @@ def _load_chunk(xm, ym, order, start, size, x, y, r2):
 
 # Thread-safety: every call allocates its own sums and chunk scratch and only reads
 # its inputs, so batches can run on threads.
-# No fastmath "contract": with it, code numba compiled in the process and code it
-# loaded from its disk cache fused multiply-adds differently, so results depended on
-# whether the cache was warm.
 @njit(cache=True, nogil=True, fastmath={"reassoc"})
 def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     """The kernel of :func:`zernike_moments_channels`; ``table`` from
@@ -114,11 +111,12 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     ``sum(weight * basis)`` per polynomial over each object's pixels in the chunk.
     The basis is per-pixel arithmetic and each sum covers the same pixels in the same
     order wherever the object lies, so an object's result does not depend on the
-    other objects. ``reassoc``
-    lets those sums vectorize; it changes rounding, which can also flip
-    the sign of a basis value within rounding of a root (an infinite pixel then
-    gives the opposite infinity) or overflow a partial sum of weights near the
-    float64 maximum. The ``r²`` of the unit-disk test is computed without it.
+    other objects. ``reassoc`` lets those sums vectorize; it changes rounding, which
+    can also flip the sign of a basis value within rounding of a root (an infinite
+    pixel then gives the opposite infinity) or overflow a partial sum of weights near
+    the float64 maximum. The ``r²`` of the unit-disk test is computed without it.
+    ``contract`` stays off: with it, freshly compiled and disk-cached code fused
+    multiply-adds differently, so results depended on the numba cache.
     """
     rows, terms = table.shape
     C = weights.shape[0]
