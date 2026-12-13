@@ -6,6 +6,7 @@ import warnings
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 from cp_measure._detect import HAS_NUMBA
 from cp_measure.core import measurecolocalization as ref
@@ -109,7 +110,7 @@ def test_no_nonnegative_candidate_keeps_cp_boundary_fallback(monkeypatch):
     np.testing.assert_allclose(thresholds, case["thresholds"])
 
 
-@pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+@requires_numba
 @pytest.mark.parametrize("second,expected", [([0.1, 0.4], 1.0), ([0.4, 0.1], -1.0)])
 def test_two_pair_linear_correlation_is_exact(second, expected):
     from cp_measure.core.numba._costes import _pearson_combt

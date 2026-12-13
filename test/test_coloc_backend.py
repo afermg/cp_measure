@@ -22,12 +22,11 @@ from conftest import (
     _stamp_objects_2d,
     _stamp_objects_3d,
     get_rng,
+    requires_numba,
 )
 
 import cp_measure.core.measurecolocalization as ref
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
 
 FUNCS = ["pearson", "manders_fold", "rwc", "overlap"]
 
@@ -128,7 +127,7 @@ def test_degenerate_object_does_not_fall_back_to_reference(name, monkeypatch):
 @requires_numba
 @pytest.mark.parametrize("name", FUNCS)
 def test_matches_numpy_3d(name):
-    masks, p1, p2 = _data_3d(float)
+    masks, p1, p2 = _data_3d()
     expected = getattr(ref, f"get_correlation_{name}")(p1, p2, masks)
     got = _numba_fn(name)(p1, p2, masks)
     _assert_match(got, expected)

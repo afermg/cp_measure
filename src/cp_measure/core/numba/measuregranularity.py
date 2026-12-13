@@ -25,6 +25,7 @@ per-object means that follow the baseline's 3D upsample voxel by voxel
 """
 
 import math
+import warnings
 from typing import Literal
 
 import numpy
@@ -48,8 +49,8 @@ from cp_measure.primitives.shapes import each_volume, memory_key, native
 
 
 def get_granularity(
-    masks,
-    pixels,
+    mask=None,
+    pixels=None,
     subsample_size: float = 0.25,
     image_sample_size: float = 0.25,
     element_size: int = 10,
@@ -58,6 +59,7 @@ def get_granularity(
     precision: Precision = "input",
     max_workers: int | None = None,
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
+    masks=None,
 ):
     """Granularity spectrum per object; accepts a single image/volume or a batch.
 
@@ -75,19 +77,31 @@ def get_granularity(
     ``os.cpu_count()``), e.g. when nesting under an outer parallel map.
     Objects without signal (raw mean intensity <= float64 eps) get NaN;
     ``zero_signal_policy="epsilon_floor"`` restores CellProfiler's eps floor (#132).
+    ``masks`` is a deprecated alias of ``mask``, as the NumPy backend names it.
     """
+    if masks is not None:
+        if mask is not None:
+            raise TypeError("get_granularity() got both mask and masks")
+        warnings.warn(
+            "get_granularity(masks=...) is deprecated, use mask=...",
+            FutureWarning,
+            stacklevel=2,
+        )
+        mask = masks
+    if mask is None or pixels is None:
+        raise TypeError("get_granularity() requires mask and pixels")
     if zero_signal_policy not in ("nan", "epsilon_floor"):
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
     epsilon_floor = zero_signal_policy == "epsilon_floor"
     validate_precision(precision)
-    is_sequence = isinstance(masks, (list, tuple))
+    is_sequence = isinstance(mask, (list, tuple))
     # The kernels index the pixels with the mask's geometry: reject mismatches.
-    pairs = zip(masks, pixels) if is_sequence else [(masks, pixels)]
+    pairs = zip(mask, pixels) if is_sequence else [(mask, pixels)]
     if any(numpy.shape(m) != numpy.shape(p) for m, p in pairs):
         raise ValueError("labels and pixels must have matching shapes and rank")
     # Views of the caller's images: no whole-batch copy (stacking a featurizer
     # batch copied every image and channel on the calling thread).
-    volumes, unwrap = each_volume(masks, pixels)
+    volumes, unwrap = each_volume(mask, pixels)
     # A mixed-dtype batch is measured at its common dtype, as when it was stacked;
     # each image is cast on its own worker thread.
     dtype = numpy.result_type(*(image.dtype for _, image, _ in volumes))
