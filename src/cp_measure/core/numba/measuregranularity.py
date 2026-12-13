@@ -270,11 +270,12 @@ def _granularity_2d_masks(
     epsilon_floor=False,
 ):
     """Granularity spectra of one 2D image for several masks, one result per mask:
-    ``(names, (ng, objects) array)``, or a dict for an image too small to resample. The working image and its spectrum steps depend only on the image, so
-    they are computed once, and every step is read back for all masks in one pass
-    over their concatenated readback tables (labels offset per mask). Each label's
-    sums run in the same order, so each result equals measuring that mask alone.
-    ``readbacks`` are the masks' :func:`_readback` results."""
+    ``(names, (ng, objects) array)``, or a dict for an image too small to
+    resample. The working image and its spectrum steps depend only on the image,
+    so they are computed once, and every step is read back for all masks in one
+    pass over their concatenated readback tables (labels offset per mask). Each
+    label's sums run in the same order, so each result equals measuring that mask
+    alone. ``readbacks`` are the masks' :func:`_readback` results."""
     # Shapes as Python numbers: under a batch, every small NumPy call on the
     # calling thread waits for the GIL.
     orig_shape = orig_pixels.shape
@@ -360,9 +361,9 @@ def _granularity_shared(
     several masks. ``masks[i]`` is the list of masks of ``pixels[i]``; entries
     whose masks are the same arrays (the channels of one image) share their
     readback tables. Returns, per entry, one result per mask as
-    :func:`_granularity_2d_masks` gives it, equal to :func:`get_granularity` of that
-    mask and image; the image-only work (subsample,
-    background, spectrum steps) runs once per entry instead of once per mask.
+    :func:`_granularity_2d_masks` gives it, equal to :func:`get_granularity` of
+    that mask and image; the image-only work (subsample, background, spectrum
+    steps) runs once per entry instead of once per mask.
     """
     if zero_signal_policy not in ("nan", "epsilon_floor"):
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")

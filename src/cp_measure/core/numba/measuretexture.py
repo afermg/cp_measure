@@ -6,7 +6,7 @@ what the measurement is. Almost all of that function's cost is
 Python); this backend replaces it with one fused GLCM + 13-feature numba kernel,
 :func:`cp_measure.core.numba._texture.haralick_object`.
 
-Host preparation and output packing are the numpy backend's ``_prep``/``_pack``,
+Host preparation and output packing are the numpy backend's ``_prep_levels``/``_haralick_block``,
 so both backends resolve dimensionality and name their features identically.
 Values agree with mahotas to ~1e-5 relative — see ``_texture`` for the two
 expressions where they differ, and why.

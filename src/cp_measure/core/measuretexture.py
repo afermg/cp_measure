@@ -158,7 +158,7 @@ import skimage.exposure
 import skimage.measure
 from numpy.typing import NDArray
 import skimage.util
-from cp_measure.primitives.shapes import batch_dispatch
+from cp_measure.primitives.shapes import batch_dispatch, feature_dict
 
 F_HARALICK = """AngularSecondMoment Contrast Correlation Variance
 InverseDifferenceMoment SumAverage SumVariance SumEntropy Entropy
@@ -229,8 +229,7 @@ def _pack(
     features: NDArray[numpy.floating], scale: int, gray_levels: int
 ) -> dict[str, NDArray[numpy.floating]]:
     """``(n_directions, 13, n_objects)`` -> ``{Feature_scale_direction_levels: values}``."""
-    names, values = _haralick_block(features, scale, gray_levels)
-    return dict(zip(names, values))
+    return feature_dict(_haralick_block(features, scale, gray_levels))
 
 
 @batch_dispatch
