@@ -92,8 +92,9 @@ def haralick_object(crop, offsets):
     for z in range(Z):
         for y in range(Y):
             for x in range(X):
-                if crop[z, y, x] + 1 > fm1:
-                    fm1 = crop[z, y, x] + 1
+                # int64 before + 1: uint8 + 1 wraps at 255 in plain Python
+                # (NUMBA_DISABLE_JIT) under NumPy 2's promotion rules
+                fm1 = max(fm1, np.int64(crop[z, y, x]) + 1)
 
     # cmat is zeroed once; each direction records its first-touched cells in
     # occ_i/occ_j (<= 2 per source pixel), reduces over only those, then resets
