@@ -8,7 +8,13 @@ from inspect import signature
 
 import numpy as np
 import pytest
-from conftest import assert_results_equal, featurizer_config, forbid, requires_numba
+from conftest import (
+    JIT_DISABLED,
+    assert_results_equal,
+    featurizer_config,
+    forbid,
+    requires_numba,
+)
 
 from cp_measure import bulk
 from cp_measure._sanitize import sanitize, sanitize_masks
@@ -44,6 +50,8 @@ def numba_function(name):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.filterwarnings("error::RuntimeWarning")
 def test_pearson_degeneracy_both_directions(dtype, accelerator):
+    if accelerator and JIT_DISABLED:
+        pytest.skip("uncompiled numba code warns on 0/0, compiled code does not")
     neighbor = np.nextafter(dtype(0.1), dtype(0))
     tiny = np.finfo(dtype).tiny
     first = np.array([[neighbor, 0.1, 0.1, 0, 1, 2, 3, 0, tiny]], dtype=dtype)
