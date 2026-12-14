@@ -12,7 +12,15 @@ from cp_measure.examples import get_masks, get_pixels
 @pytest.mark.parametrize("named_mask", get_masks().items())
 @pytest.mark.parametrize("pixels", [get_pixels()])
 def test_measurements(named_mask: tuple[str, numpy.ndarray], pixels: numpy.ndarray):
-    exceptions = (("one", "costes"), ("one", "pearson"), ("two", "costes"))
+    # Mask "one" is a single pixel of value 0: Manders and RWC are 0/0 there, NaN as
+    # in CellProfiler, on both backends.
+    exceptions = (
+        ("one", "costes"),
+        ("one", "pearson"),
+        ("one", "manders_fold"),
+        ("one", "rwc"),
+        ("two", "costes"),
+    )
     mask_name, mask = named_mask
     for name, v in get_correlation_measurements().items():
         if (mask_name, name) not in exceptions:
@@ -27,7 +35,7 @@ def test_measurements(named_mask: tuple[str, numpy.ndarray], pixels: numpy.ndarr
                 assert all(not numpy.isinf(x).any() for x in result.values())
             else:
                 assert all(
-                    [any(~(x == 0 | numpy.isnan(x))) for x in result.values()]
+                    (numpy.isfinite(x) & (x != 0)).any() for x in result.values()
                 ), text
             # Test that the output and number of masks match
             assert all([len(x) == mask.max() for x in result.values()]), (
