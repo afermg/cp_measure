@@ -11,6 +11,16 @@ from cp_measure.core import _costes_compat as compat
 from cp_measure.core import measurecolocalization as reference
 
 
+@requires_numba
+def test_compat_label_count_uint64_boundary():
+    from cp_measure.core.numba._costes import compat_label_count
+
+    limit = int(np.iinfo(np.int64).max)
+    assert compat_label_count(np.array([1, limit], dtype=np.uint64)) == limit
+    with pytest.raises(ValueError, match="labels must fit in int64"):
+        compat_label_count(np.array([1, limit + 1], dtype=np.uint64))
+
+
 @pytest.fixture(params=["numpy", "numba"])
 def measure(request):
     if request.param == "numpy":
