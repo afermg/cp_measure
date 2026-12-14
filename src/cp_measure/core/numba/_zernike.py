@@ -83,14 +83,13 @@ def _padded_lut(lut, nterms):
 
 # fastmath=False, set explicitly so the caller's fastmath is not inherited: the
 # unit-disk test compares ``r2`` with the edge, exactly 1.0 in legacy mode, so ``r2``
-# must round as the NumPy backend's ``xm*xm + ym*ym`` (a fused multiply-add moves
-# boundary pixels, such as the corners of a 7x5 rectangle, out of the disk).
+# must round as the NumPy backend's ``xm*xm + ym*ym``. A guard in case the kernel
+# ever enables ``contract``: a fused multiply-add moves boundary pixels, such as the
+# corners of a 7x5 rectangle, out of the disk.
 @njit(cache=True, nogil=True, fastmath=False)
 def _load_chunk(xm, ym, order, start, size, x, y, r2):
     """Gather pixels ``order[start:start + size]`` into the chunk and compute their
-    ``r²``, without the kernel's fastmath (numba callees inherit it): an FMA puts
-    ``r²`` of a pixel exactly on the enclosing circle above 1, which the strict
-    legacy cutoff then drops."""
+    ``r²`` exactly as the NumPy backend does, whatever fastmath the kernel uses."""
     for p in range(size):
         i = order[start + p]
         x[p] = xm[i]
@@ -100,7 +99,7 @@ def _load_chunk(xm, ym, order, start, size, x, y, r2):
 
 # Thread-safety: every call allocates its own sums and chunk scratch and only reads
 # its inputs, so batches can run on threads.
-@njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
+@njit(cache=True, nogil=True, fastmath={"reassoc"})
 def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     """The kernel of :func:`zernike_moments_channels`; ``table`` from
     :func:`_padded_lut`.
@@ -114,11 +113,13 @@ def _block_moments(weights, xm, ym, seg, table, m_arr, n, unit_disk_edge):
     ``sum(weight * basis)`` per polynomial over each object's pixels in the chunk.
     The basis is per-pixel arithmetic and each sum covers the same pixels in the same
     order wherever the object lies, so an object's result does not depend on the
-    other objects. ``reassoc``/``contract``
-    let those sums vectorize and use FMA; they change rounding, which can also flip
-    the sign of a basis value within rounding of a root (an infinite pixel then
-    gives the opposite infinity) or overflow a partial sum of weights near the
-    float64 maximum. The ``r²`` of the unit-disk test is computed without them.
+    other objects. ``reassoc`` lets those sums vectorize; it changes their rounding,
+    and can overflow a partial sum of weights near the float64 maximum.
+
+    No other fastmath flag: numba links its own optimized copy of this kernel into
+    each njit caller, and a process runs whichever copy it loaded first. With
+    ``contract`` (and also with ``nsz``) the copies round differently, so results
+    depended on the numba cache.
     """
     rows, terms = table.shape
     C = weights.shape[0]

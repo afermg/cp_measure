@@ -1,5 +1,9 @@
 """The fused numba Zernike kernel vs centrosome's basis plus a segment sum."""
 
+import os
+import subprocess
+import sys
+
 import centrosome.zernike
 import numpy
 import pytest
@@ -105,3 +109,37 @@ def test_object_moments_do_not_depend_on_other_objects(legacy_boundary):
         for k in (1, 2) if other is shorter else (0, 1):
             numpy.testing.assert_array_equal(part[0][:, k], full[0][:, k])
             numpy.testing.assert_array_equal(part[1][:, k], full[1][:, k])
+
+
+def test_compiled_and_cached_kernels_agree(tmp_path):
+    """Intent: results must not depend on whether numba compiled the kernel in this
+    process or loaded it from its disk cache (fastmath ``contract`` made them
+    differ). The first run compiles into an empty cache, the second loads it."""
+    code = """
+import sys
+import centrosome.zernike
+import numpy
+from cp_measure.core.numba import _zernike
+yy, xx = numpy.mgrid[:96, :96]
+labels = numpy.zeros((96, 96), numpy.intp)
+for k, (cy, cx, r) in enumerate([(20, 20, 15), (60, 30, 18), (40, 70, 22), (80, 80, 9)]):
+    labels[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = k + 1
+coeffs = _zernike.zernike_coeffs(centrosome.zernike.get_zernike_indexes(10))
+vr, vi, _, _ = _zernike._shape_sums(labels, *coeffs)
+numpy.save(sys.argv[1], numpy.concatenate([vr, vi]))
+"""
+    # x86-64's generic CPU (as CI sets) has no FMA, so compile for the host CPU; and
+    # compile at all, even when the parent run disables the JIT.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("NUMBA_CPU_") and k != "NUMBA_DISABLE_JIT"
+    }
+    env["NUMBA_CACHE_DIR"] = str(tmp_path / "cache")
+    for run in ("compiled", "cached"):
+        subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path / run)], env=env, check=True
+        )
+    numpy.testing.assert_array_equal(
+        numpy.load(tmp_path / "compiled.npy"), numpy.load(tmp_path / "cached.npy")
+    )

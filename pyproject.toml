@@ -46,6 +46,12 @@ version-file = "src/cp_measure/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/cp_measure"]
 
+[tool.coverage]
+run.source = ["cp_measure"]
+run.branch = true
+run.parallel = true
+paths.source = ["src/cp_measure", "*/site-packages/cp_measure"]
+
 [tool.mypy]
 python_version = "3.13"  # default; nox overrides per-version via --python-version
 ignore_missing_imports = true
