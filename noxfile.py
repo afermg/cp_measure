@@ -22,7 +22,7 @@ def tests(session: nox.Session) -> None:
             f"Could not install dependencies for Python {session.python} "
             "(likely missing binary wheels for C extensions — run via CI instead)"
         )
-    session.run("pytest", "test/", "-q")
+    session.run("pytest", "test/", "-q", "--cov", "--cov-report=xml")
 
 
 @nox.session(python=PYTHON_VERSIONS)

@@ -248,7 +248,6 @@ measurecolocalization.get_correlation_overlap
 - **Matching CellProfiler**: Use float intensities in `[0, 1]` (e.g. divide uint16 values by `65535`). Some defaults intentionally differ from CellProfiler; see [Matching CellProfiler](docs/measurement-notes.md#matching-cellprofiler) for the options that restore its behavior.
 - **Costes scale**: Float inputs require `scale_max` (e.g. `65535`); see [Costes scale](docs/measurement-notes.md#costes-scale).
 - **Costes boundary policy**: Small/constant threshold-search backgrounds no longer veto coefficients. See [details](docs/measurement-notes.md#costes-boundary-results-and-downstream-quality-control).
-- **Threads and processes**: With the Numba backend, `featurize` spreads the images of one call over threads, so pass many images per call rather than one at a time. On machines with several NUMA nodes or many cores, running one process per NUMA node, each pinned to that node's CPUs and given its own share of the images, can be faster than one process for the whole machine.
 - **Speed**: 0.4.2 reduces default featurizer Costes work for both NumPy and Numba; see the [release notes](https://github.com/afermg/cp_measure/releases/tag/v0.4.2) and [Costes pair mode](docs/measurement-notes.md#featurizer-costes-pair-mode). Earlier NumPy/SciPy improvements are described in the [v0.2.0 performance report](benchmarks/releases/v0.2.0.md).
 
 See [Measurement notes](docs/measurement-notes.md) for texture quantization, percentile formulas, radial-distribution centers, and floating-point caveats.
