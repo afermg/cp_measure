@@ -7,7 +7,7 @@ centrosome's ``cpmorphology.convex_hull``, for all objects at once.
 depends on that vertex order. Together they give CellProfiler's circles bit for
 bit, which the strict Zernike cutoff (``legacy_boundary=True``) needs: the 2-3
 pixels lying exactly on a circle fall on either side of it depending on the last
-bits of the radius.
+bits of the radius. :func:`_color_labels` ports ``cpmorphology.color_labels``.
 
 Adapted from centrosome 1.3.4 (https://github.com/CellProfiler/centrosome),
 under its license:
@@ -304,3 +304,34 @@ def minimum_enclosing_circle(masks, labels):
                 s1_idx[indexes_to_consider[s1_is_obtuse]] = v_obtuse_s1_indexes
                 within_label_indexes[v_obtuse_s1_indexes] = 1
     return centers, radii
+
+
+def _color_labels(labels):
+    """Color objects so that no two 8-connected objects share a color, as
+    ``centrosome.cpmorphology.color_labels``.
+
+    Greedy (Welsh and Powell, 1967): the objects with the most neighbors pick
+    first, each taking the lowest color its neighbors do not use.
+    """
+    # intp: bincount rejects uint64, and max() + 1 must not wrap in small dtypes
+    labels = labels.astype(numpy.intp, copy=False)
+    padded = numpy.pad(labels, 1)
+    height, width = labels.shape
+    pairs = []
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            neighbor = padded[1 + di : 1 + di + height, 1 + dj : 1 + dj + width]
+            touching = (labels > 0) & (neighbor > 0) & (labels != neighbor)
+            pairs.append(numpy.column_stack((labels[touching], neighbor[touching])))
+    pairs = numpy.unique(numpy.vstack(pairs), axis=0)
+    n_neighbors = numpy.bincount(pairs[:, 0], minlength=labels.max() + 1)
+    neighbors = numpy.split(pairs[:, 1], numpy.cumsum(n_neighbors)[:-1])
+    color = numpy.zeros(labels.max() + 1, int)
+    color[1:][n_neighbors[1:] == 0] = 1
+    connected = numpy.flatnonzero(n_neighbors[1:]) + 1
+    for label in connected[numpy.argsort(-n_neighbors[connected], kind="stable")]:
+        used = numpy.unique(color[neighbors[label]])
+        used = used[used > 0]
+        free = numpy.flatnonzero(used != numpy.arange(1, len(used) + 1))
+        color[label] = free[0] + 1 if len(free) else len(used) + 1
+    return color[labels]

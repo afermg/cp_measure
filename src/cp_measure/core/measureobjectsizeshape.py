@@ -1062,8 +1062,8 @@ def _zernike_features(
     return {f"Zernike_{n}_{m}": score[:, i] for i, (n, m) in enumerate(zernike_indexes)}
 
 
-# Vertex pairs held in memory at once (about 90 MB)
-_FERET_PAIRS = 1_000_000
+# Vertex pairs held in memory at once (about 4 MB)
+_FERET_PAIRS = 50_000
 
 
 def _feret_diameters(hull, counts):
@@ -1072,18 +1072,48 @@ def _feret_diameters(hull, counts):
 
     The maximum is the largest distance between two vertices. The minimum is the
     smallest width: over the hull's edges, the largest distance of a vertex from
-    the edge's line. Objects are measured together over every (edge, vertex) pair
-    of the same object, in chunks of about ``_FERET_PAIRS`` pairs. Same values as
+    the edge's line. Small objects are measured together over every (edge, vertex)
+    pair of the same object, in chunks of about ``_FERET_PAIRS`` pairs; an object
+    with more pairs is measured alone, a block of edges at a time. Same values as
     ``centrosome.cpmorphology.feret_diameter``.
     """
-    chunk = numpy.cumsum(counts**2) // _FERET_PAIRS
-    bounds = numpy.flatnonzero(numpy.diff(chunk, prepend=-1)).tolist() + [len(counts)]
+    min_diameter = numpy.zeros(len(counts))
+    max_diameter = numpy.zeros(len(counts))
     point_bounds = numpy.r_[0, numpy.cumsum(counts)]
-    diameters = [
-        _feret_chunk(hull[point_bounds[first] : point_bounds[last]], counts[first:last])
-        for first, last in zip(bounds[:-1], bounds[1:])
-    ]
-    return tuple(numpy.concatenate(d) for d in zip(*diameters))
+    large = counts**2 > _FERET_PAIRS
+    for k in numpy.flatnonzero(large):
+        points = hull[point_bounds[k] : point_bounds[k + 1]].astype(float)
+        min_diameter[k], max_diameter[k] = _feret_large(points)
+    small = numpy.flatnonzero(~large)
+    # Runs of consecutive small objects, split into chunks of about _FERET_PAIRS
+    run = numpy.cumsum(numpy.diff(small, prepend=-2) != 1)
+    chunk = run * len(counts) + numpy.cumsum(counts[small] ** 2) // _FERET_PAIRS
+    bounds = numpy.flatnonzero(numpy.diff(chunk, prepend=-1)).tolist() + [len(small)]
+    for first, last in zip(bounds[:-1], bounds[1:]):
+        objects = small[first:last]
+        lo, hi = objects[0], objects[-1] + 1
+        min_diameter[lo:hi], max_diameter[lo:hi] = _feret_chunk(
+            hull[point_bounds[lo] : point_bounds[hi]], counts[lo:hi]
+        )
+    return min_diameter, max_diameter
+
+
+def _feret_large(points):
+    """:func:`_feret_diameters` of one object with many vertices, a block of
+    ``u`` vertices at a time against all ``v``, so memory stays bounded."""
+    n = len(points)
+    edge = numpy.roll(points, -1, axis=0) - points
+    block = max(1, _FERET_PAIRS // n)
+    max2 = 0.0
+    edge_width2 = numpy.empty(n)
+    for start in range(0, n, block):
+        u = slice(start, start + block)
+        delta = points[numpy.newaxis] - points[u, numpy.newaxis]
+        max2 = max(max2, (delta**2).sum(2).max())
+        e = edge[u, numpy.newaxis]
+        cross = e[..., 0] * delta[..., 1] - e[..., 1] * delta[..., 0]
+        edge_width2[u] = (cross**2 / (e**2).sum(2)).max(1)
+    return numpy.sqrt(edge_width2.min()), numpy.sqrt(max2)
 
 
 def _feret_chunk(hull, counts):

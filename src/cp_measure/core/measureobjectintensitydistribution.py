@@ -4,6 +4,7 @@ import scipy.ndimage
 import scipy.sparse
 from skimage.graph import MCP_Geometric
 
+from cp_measure._hull import _color_labels
 from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch
 from cp_measure.utils import _zernike_scores, get_zernike_indexes
 from numpy.typing import NDArray
@@ -95,19 +96,6 @@ _NEIGHBORS = numpy.array(
 )
 
 
-def _object_crops(labels):
-    """``(label, crop, object mask)`` per object: its bounding box grown by one
-    pixel (clipped to the image), so the object is surrounded by other pixels."""
-    for label, bounds in enumerate(scipy.ndimage.find_objects(labels), 1):
-        if bounds is None:
-            continue
-        crop = tuple(
-            slice(max(b.start - 1, 0), min(b.stop + 1, size))
-            for b, size in zip(bounds, labels.shape)
-        )
-        yield label, crop, labels[crop] == label
-
-
 def _center_distances(labels, nobjects, center_tie_break="first"):
     """Each object's center and each pixel's distances, as CellProfiler computes them.
 
@@ -124,36 +112,44 @@ def _center_distances(labels, nobjects, center_tie_break="first"):
       steps of 1, or sqrt(2) on the diagonal.
     - ``cl``: the object's label where the center reaches, else 0.
 
-    Distances are computed within each object's crop. Legacy center selection
-    uses the assembled full-image distance map before geodesic propagation.
-    Equal to centrosome's ``distance_to_edge`` and ``propagate``.
+    Objects are measured a color at a time, where no two touching objects share a
+    color, so each step covers many objects. Equal to centrosome's
+    ``distance_to_edge`` and ``propagate``.
     """
+    colors = _color_labels(labels) if nobjects else numpy.zeros(labels.shape, int)
     d_to_edge = numpy.zeros(labels.shape)
+    for color in range(1, colors.max() + 1):
+        mask = colors == color
+        d_to_edge[mask] = scipy.ndimage.distance_transform_edt(mask)[mask]
+    if center_tie_break == "global_quicksort":
+        i, j = _legacy_radial_centers(d_to_edge, labels, nobjects)
+    else:
+        i, j = _first_maximum(d_to_edge, labels, nobjects)
+    present = labels[i, j] == numpy.arange(1, nobjects + 1)
     d_from_center = numpy.zeros(labels.shape)
     cl = numpy.zeros(labels.shape, int)
-    i = numpy.zeros(nobjects, numpy.intp)
-    j = numpy.zeros(nobjects, numpy.intp)
-    if center_tie_break == "global_quicksort":
-        for label, crop, obj in _object_crops(labels):
-            distance = scipy.ndimage.distance_transform_edt(obj)
-            d_to_edge[crop][obj] = distance[obj]
-        i, j = _legacy_radial_centers(d_to_edge, labels, nobjects)
-    for label, crop, obj in _object_crops(labels):
-        if center_tie_break == "global_quicksort":
-            center = (i[label - 1] - crop[0].start, j[label - 1] - crop[1].start)
-        else:
-            distance = scipy.ndimage.distance_transform_edt(obj)
-            d_to_edge[crop][obj] = distance[obj]
-            center = numpy.unravel_index(numpy.argmax(distance), obj.shape)
-            i[label - 1] = center[0] + crop[0].start
-            j[label - 1] = center[1] + crop[1].start
+    for color in range(1, colors.max() + 1):
+        mask = colors == color
+        starts = present & (colors[i, j] == color)
         costs, _ = MCP_Geometric(
-            numpy.where(obj, 1.0, numpy.inf), offsets=_NEIGHBORS
-        ).find_costs([center])
-        reached = obj & numpy.isfinite(costs)
-        d_from_center[crop][reached] = costs[reached]
-        cl[crop][reached] = label
+            numpy.where(mask, 1.0, numpy.inf), offsets=_NEIGHBORS
+        ).find_costs(numpy.column_stack((i[starts], j[starts])))
+        reached = mask & numpy.isfinite(costs)
+        d_from_center[reached] = costs[reached]
+        cl[reached] = labels[reached]
     return d_to_edge, (i, j), d_from_center, cl
+
+
+def _first_maximum(image, labels, nobjects):
+    """Each label's first position in C order where ``image`` is largest."""
+    index = numpy.arange(1, nobjects + 1)
+    peak = numpy.zeros(nobjects + 1)
+    peak[1:] = scipy.ndimage.maximum(image, labels, index)
+    at_peak = numpy.flatnonzero((labels > 0) & (image == peak[labels]))
+    found, first = numpy.unique(labels.ravel()[at_peak], return_index=True)
+    position = numpy.zeros(nobjects, numpy.intp)
+    position[found - 1] = at_peak[first]
+    return numpy.unravel_index(position, labels.shape)
 
 
 _LEGACY_RADIAL_SORT_DTYPE = (
