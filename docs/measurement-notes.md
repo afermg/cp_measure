@@ -408,6 +408,12 @@ constant second channel, the slope is zero even though the correlation is
 undefined. With `precision="float64"`, percentage-threshold metrics
 promote float16/float32 inputs per image and use the same float64 kernel.
 
+The per-object Slope is a cp_measure extension: CellProfiler 4.2.8 reports a
+slope only per image, from a least-squares fit. For objects whose channel is
+constant up to floating-point rounding, both backends return NaN for the
+correlation, where CellProfiler's formula returns a finite value produced by
+that rounding.
+
 Float32 inputs, including one float32 channel paired with a float64 one, are also
 accelerated with `precision="input"`. A float32 channel's percentage threshold is
 computed with the reference's own expression on float32 maxima, so
