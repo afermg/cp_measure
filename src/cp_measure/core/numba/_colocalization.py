@@ -108,7 +108,6 @@ def coloc_per_object(
     round32=(False, False),
     ranks1=None,
     ranks2=None,
-    pearson_only=False,
 ):
     """Per-object colocalization features over grouped value blocks.
 
@@ -231,8 +230,6 @@ def coloc_per_object(
             c11 += d1 * d1
             c22 += d2 * d2
             c12 += d1 * d2
-            if pearson_only:
-                continue
             above1 = v1 >= tff
             above2 = v2 >= tss
             if above1:
@@ -321,9 +318,7 @@ def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def pair_moments(
-    g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2, pearson_only
-):
+def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
     """The featurizer's per-pair features from both channels' :func:`channel_stats`
     and one pass over the pair, with :func:`coloc_per_object`'s arithmetic:
     ``(corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev)``, the last two Pearson's
@@ -364,8 +359,6 @@ def pair_moments(
             v1 = g1[i]
             v2 = g2[i]
             c12 += (v1 - mu1) * (v2 - mu2)
-            if pearson_only:
-                continue
             if v1 >= tff and v2 >= tss:
                 n_comb += 1
                 sum_fi_c += v1
@@ -397,7 +390,7 @@ def coloc_image(
     pix2,
     thr_frac,
     compute_rwc,
-    pearson_only,
+    numpy_means,
     chunk,
     frac32,
     round1,
@@ -418,13 +411,12 @@ def coloc_image(
         n,
         thr_frac,
         compute_rwc,
-        pearson_only,
+        numpy_means,
         chunk,
         frac32,
         rounding,
         ranks1,
         ranks2,
-        pearson_only,
     )
 
 
