@@ -99,6 +99,9 @@ M_FAST = "Fast"
 M_FASTER = "Faster"
 M_ACCURATE = "Accurate"
 
+NEGATIVE_LABELS = "Costes labels must be nonnegative"
+OUTSIDE_UNIT = "Costes expects normalized pixels in [0, 1]; check scale_max"
+
 """Feature name format for the correlation measurement"""
 # Modified Correlation-Pearson
 F_CORRELATION_FORMAT = "Correlation_Pearson"
@@ -349,7 +352,7 @@ def _invalid_costes_reason(fi, si) -> str | None:
     if fi.size < 3 or not (numpy.isfinite(fi).all() and numpy.isfinite(si).all()):
         return "fewer than three paired pixels or non-finite signal"
     if fi.min() < 0 or si.min() < 0 or fi.max() > 1 or si.max() > 1:
-        raise ValueError("Costes expects normalized pixels in [0, 1]; check scale_max")
+        raise ValueError(OUTSIDE_UNIT)
     non_zero = (fi > 0) | (si > 0)
     if numpy.count_nonzero(non_zero) < 3:
         return "fewer than three nonzero paired pixels"
@@ -1104,7 +1107,7 @@ def _image_costes(first, second, masks, scale, mode):
     if masks.ndim not in (2, 3):
         raise ValueError("Costes expects 2D or 3D images")
     if numpy.any(masks < 0):
-        raise ValueError("Costes labels must be nonnegative")
+        raise ValueError(NEGATIVE_LABELS)
     count = int(masks.max(initial=0))
     first_values = numpy.full(count, numpy.nan)
     second_values = numpy.full(count, numpy.nan)
@@ -1138,8 +1141,9 @@ def _image_costes(first, second, masks, scale, mode):
     }
 
 
-def _input_precision_pixels(pixels_1, pixels_2, masks, scale_max, mode):
-    """Validated ``(first, second, masks, scale)`` for input-precision Costes."""
+def _input_precision_arrays(pixels_1, pixels_2, masks, scale_max, mode):
+    """``(first, second, masks, scale)`` for input-precision Costes, with every
+    check that needs no pass over the pixels."""
     first, second = numpy.asarray(pixels_1), numpy.asarray(pixels_2)
     scale = _costes_scale(first, second, scale_max)
     masks = numpy.asarray(masks)
@@ -1147,22 +1151,29 @@ def _input_precision_pixels(pixels_1, pixels_2, masks, scale_max, mode):
         raise ValueError("Costes labels must be an integer array matching the images")
     if masks.ndim not in (2, 3):
         raise ValueError("Costes expects 2D or 3D images")
-    if numpy.any(masks < 0):
-        raise ValueError("Costes labels must be nonnegative")
     if mode not in (M_FASTER, M_FAST, M_ACCURATE):
         raise ValueError("Unknown Costes threshold-search mode")
+    for image in (first, second):
+        if image.dtype.kind not in "ui" and image.dtype.itemsize not in (4, 8):
+            raise ValueError(
+                "CellProfiler compatibility requires float32 or float64 pixels"
+            )
+    return first, second, masks, scale
+
+
+def _input_precision_pixels(pixels_1, pixels_2, masks, scale_max, mode):
+    """Validated ``(first, second, masks, scale)`` for input-precision Costes."""
+    first, second, masks, scale = _input_precision_arrays(
+        pixels_1, pixels_2, masks, scale_max, mode
+    )
+    if numpy.any(masks < 0):
+        raise ValueError(NEGATIVE_LABELS)
     prepared = []
     for image in (first, second):
         if image.dtype.kind in "ui":
             image = image.astype(numpy.float32) / numpy.float32(scale)
-        elif image.dtype.itemsize not in (4, 8):
-            raise ValueError(
-                "CellProfiler compatibility requires float32 or float64 pixels"
-            )
         if numpy.isinf(image).any() or numpy.any((image < 0) | (image > 1)):
-            raise ValueError(
-                "Costes expects normalized pixels in [0, 1]; check scale_max"
-            )
+            raise ValueError(OUTSIDE_UNIT)
         prepared.append(image)
     return prepared[0], prepared[1], masks, scale
 

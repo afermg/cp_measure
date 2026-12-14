@@ -64,11 +64,17 @@ def _regression_moments(first, second):
     """Means, variances and covariance of the pixels nonzero in either channel."""
     selected = (first > 0) | (second > 0)
     first, second = first[selected], second[selected]
-    first_var = numpy.var(first, ddof=1)
-    second_var = numpy.var(second, ddof=1)
-    first_mean = numpy.mean(first)
-    second_mean = numpy.mean(second)
-    sum_var = numpy.var(first + second, ddof=1)
+    return _regression_stats(
+        numpy.mean(first),
+        numpy.mean(second),
+        numpy.var(first, ddof=1),
+        numpy.var(second, ddof=1),
+        numpy.var(first + second, ddof=1),
+    )
+
+
+def _regression_stats(first_mean, second_mean, first_var, second_var, sum_var):
+    """:func:`_regression_moments` from the channels' and their sum's statistics."""
     covariance = numpy.float64(0.5) * (sum_var - (first_var + second_var))
     return first_mean, second_mean, first_var, second_var, covariance
 

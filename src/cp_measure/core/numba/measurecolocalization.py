@@ -34,7 +34,7 @@ from cp_measure.core import measurecolocalization as reference
 from cp_measure.core._costes_compat import (
     CONSTANT_INPUT,
     _regression_line,
-    _regression_moments,
+    _regression_stats,
 )
 from cp_measure.core.measurecolocalization import (
     F_CORRELATION_FORMAT,
@@ -75,6 +75,10 @@ from cp_measure.core.numba._costes import (
     _coefficients,
     _moment_totals,
     channel_entries,
+    compat_label_count,
+    compat_outside_unit,
+    compat_regression,
+    compat_unit_float32,
     costes_compat_image,
     costes_faster_grouped,
     costes_faster_image,
@@ -966,35 +970,58 @@ def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
     return [finish(item, sums) for item, sums in zip(items, staged)]
 
 
+def _compat_unit_pixels(image, scale):
+    """One channel's input-precision pixels (``reference._input_precision_pixels``),
+    flattened, with the range check, in compiled code that releases the GIL."""
+    image = native(image).ravel()
+    if image.dtype.kind in "ui":
+        image, outside = compat_unit_float32(image, numpy.float32(scale))
+    else:
+        outside = compat_outside_unit(image)
+    if outside:
+        raise ValueError(reference.OUTSIDE_UNIT)
+    return image
+
+
 def _compat_sums(pixels_1, pixels_2, mask, scale_max):
     """One image's :func:`costes_compat_image` sums, or ``None`` for the reference.
 
-    The reference's own functions fit the line, on the caller's arrays (NumPy can
-    sum byte-swapped arrays in another order), so it is bit-identical.
+    The full-image passes run in compiled code that releases the GIL, so pool
+    threads do not queue on it. The line is fitted from the reference's own
+    statistics, summed in its dtypes and order, so it is bit-identical.
     """
-    first, second, labels, scale = reference._input_precision_pixels(
+    first, second, labels, scale = reference._input_precision_arrays(
         pixels_1, pixels_2, mask, scale_max, M_FASTER
     )
-    count = int(labels.max(initial=0))
+    if any(x.dtype.kind == "f" and not x.dtype.isnative for x in (first, second)):
+        return None  # NumPy sums byte-swapped floats in buffer-sized chunks
+    labels = _kernel_labels(labels).ravel()
+    count = compat_label_count(labels)
+    if count < 0:
+        raise ValueError(reference.NEGATIVE_LABELS)
+    first, second = (_compat_unit_pixels(x, scale) for x in (first, second))
     if count == 0:
         return None
-    first, second = first.ravel(), second.ravel()
-    valid = ~numpy.isnan(first) & ~numpy.isnan(second)
-    f, s = (first, second) if valid.all() else (first[valid], second[valid])
+    f, s, nonzero, mean1, mean2, var1, var2, sum_var = compat_regression(
+        first, second, numpy_sum_chunk()
+    )
     # On valid pixels, only a zero covariance (or fewer than two nonzero pairs)
     # makes the reference's regression warn; leave those images to it.
-    if numpy.count_nonzero((f > 0) | (s > 0)) < 2:
+    if nonzero < 2:
         return None
-    moments = _regression_moments(f, s)
+    # The kernel returns Python floats; the line needs the reference's scalar types.
+    t1, t2 = first.dtype.type, second.dtype.type
+    t12 = numpy.result_type(first, second).type
+    moments = _regression_stats(t1(mean1), t2(mean2), t1(var1), t2(var2), t12(sum_var))
     if moments[-1] == 0:
         return None
     a, b = _regression_line(*moments)
     decided, *sums = costes_compat_image(
-        f.astype(numpy.float64, copy=False),
-        s.astype(numpy.float64, copy=False),
-        native(first),
-        native(second),
-        _kernel_labels(labels).ravel(),
+        f,
+        s,
+        first,
+        second,
+        labels,
         float(a),
         float(b),
         float(scale),
