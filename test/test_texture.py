@@ -104,3 +104,24 @@ def test_non_positive_scale_raises(texture, scale):
     masks, pixels = _scene()
     with pytest.raises(ValueError, match="scale"):
         texture(masks, pixels, scale=scale)
+
+
+@requires_numba
+def test_grey_level_255_without_jit():
+    """Grey level 255 must not wrap ``fm1`` when the kernel runs as plain Python
+    (``NUMBA_DISABLE_JIT``), where NumPy 2 keeps ``uint8 + 1`` as uint8."""
+    import mahotas.features
+
+    from cp_measure.core.numba._texture import DELTAS_2D, haralick_object
+
+    crop = np.random.default_rng(0).integers(0, 256, (12, 12)).astype(np.uint8)
+    crop[0, 0] = 255
+    # With NUMBA_DISABLE_JIT the kernel is already a plain function.
+    kernel = getattr(haralick_object, "py_func", haralick_object)
+    got = kernel(np.ascontiguousarray(crop[np.newaxis]), DELTAS_2D)
+    exp = mahotas.features.haralick(crop, distance=1, ignore_zeros=True)
+    # Variance and Correlation (columns 2 and 3) use the centred form, see above.
+    for i in range(13):
+        np.testing.assert_allclose(
+            got[:, i], exp[:, i], rtol=1e-5 if i in (2, 3) else 1e-6, atol=1e-7
+        )
