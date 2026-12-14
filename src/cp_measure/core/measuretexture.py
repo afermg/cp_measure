@@ -151,7 +151,6 @@ References
 """
 
 import functools
-import operator
 
 import mahotas.features
 import numpy
@@ -208,10 +207,10 @@ def _prep_levels(masks, pixels, scale, gray_levels):
 
 
 @functools.cache
-def _names(n_directions: int, scale: int, gray_levels: int) -> tuple[str, ...]:
+def _names(n_directions: int, scale: str, gray_levels: str) -> tuple[str, ...]:
     """Feature names in :func:`_pack` order, direction-major."""
     return tuple(
-        "{}_{:d}_{:02d}_{:d}".format(name, scale, direction_i, gray_levels)
+        f"{name}_{scale}_{direction_i:02d}_{gray_levels}"
         for direction_i in range(n_directions)
         for name in F_HARALICK
     )
@@ -222,8 +221,9 @@ def _haralick_block(
 ) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
     """``(n_directions, 13, n_objects)`` -> ``(names, (n_directions * 13, n_objects))``."""
     n_directions, n_features, n_objects = features.shape
-    # operator.index rejects a float scale or gray_levels, as ``{:d}`` did
-    names = _names(n_directions, operator.index(scale), operator.index(gray_levels))
+    # Format before the cache, which would treat 8 and 8.0 as one key: ``:d``
+    # raises ValueError for a float, as on main.
+    names = _names(n_directions, f"{scale:d}", f"{gray_levels:d}")
     return names, features.reshape(n_directions * n_features, n_objects)
 
 

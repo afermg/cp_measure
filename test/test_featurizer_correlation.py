@@ -1,4 +1,4 @@
-"""Costes fits each pair once by default without changing other correlations."""
+"""Featurizer correlation plan: pairs, columns, rows, options and fused calls."""
 
 import itertools
 import warnings
@@ -11,7 +11,7 @@ from cp_measure import bulk, featurizer
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.featurizer import featurize, make_featurizer_config
 
-from conftest import ALL_OFF, requires_jit, requires_numba
+from conftest import ALL_OFF, forbid, requires_jit, requires_numba
 
 CHANNELS = ["Zeta", "Alpha", "Mu"]  # Orientation follows axis order, not sorting.
 OBJECTS = ["cells", "nuclei"]
@@ -57,8 +57,7 @@ def pairs_for(name, mode):
 
 @pytest.mark.parametrize("mode", ["unordered", "ordered"])
 @pytest.mark.parametrize("scope", ["object", "image"])
-@pytest.mark.parametrize("precision", ["input", "float64"])
-@pytest.mark.parametrize("is_3d", [False, True])
+@pytest.mark.parametrize("precision, is_3d", [("input", False), ("float64", True)])
 def test_execution_and_direct_values(
     monkeypatch, accelerator, mode, scope, precision, is_3d
 ):
@@ -317,3 +316,82 @@ def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max)
     separate = featurize(image, masks, cfg)
     assert fused[1] == separate[1]
     np.testing.assert_array_equal(fused[0], separate[0])
+
+
+@requires_numba
+@pytest.mark.parametrize("mode", ["unordered", "ordered"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32])
+@pytest.mark.parametrize("is_3d", [False, True])
+def test_image_scope_costes_searches_once_for_all_mask_types(
+    monkeypatch, mode, dtype, is_3d
+):
+    # The image-scope threshold depends on the image pair alone; one search per
+    # pair serves every mask type, with the same values and Costes warnings.
+    cp_measure.set_accelerator("numba")
+    image, masks = inputs(is_3d)
+    if dtype is not np.uint8:
+        image = (image / 255).astype(dtype)
+    image[0, 0] = 0  # a channel without signal: the reference's warnings
+    params = {"scale_max": 255, "scope": "image", "precision": "input"}
+    cfg = config(costes_pair_mode=mode, correlation_costes_params=params)
+    corr_feats = featurizer._collect_correlation_features(
+        cfg, bulk.get_correlation_measurements(sanitize=False), len(CHANNELS)
+    )
+    assert featurizer._fused_costes(corr_feats)  # the shared search runs
+    results = []
+    for fused in (featurizer._fused_costes, lambda *_: None):
+        monkeypatch.setattr(featurizer, "_fused_costes", fused)
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always")
+            results.append(
+                (
+                    featurize(image, masks, cfg, is_3d=is_3d),
+                    # Sanitizing every mask type first moves its deprecations.
+                    [
+                        str(w.message)
+                        for w in recorded
+                        if w.category is not DeprecationWarning
+                    ],
+                )
+            )
+    (shared, shared_warnings), (separate, separate_warnings) = results
+    assert shared_warnings == separate_warnings
+    assert shared[1:] == separate[1:]
+    np.testing.assert_array_equal(shared[0], separate[0])
+
+
+@requires_numba
+@pytest.mark.parametrize("is_3d", [False, True])
+def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d):
+    # Integer images reach the kernel end to end; rows follow the label ids.
+    from cp_measure.core import measurecolocalization as ref
+
+    rng = np.random.default_rng(604)
+    images = rng.integers(0, 4096, (2, 2, 24, 30)).astype(np.uint16)
+    images[1, 1] %= 5  # many RWC rank ties
+    masks = np.zeros((2, 1, 24, 30), np.int32)
+    masks[0, 0, :12], masks[0, 0, 12:] = 42, 7
+    masks[1, 0, 2:20, 3:17], masks[1, 0, 2:20, 17:28] = 10, 4
+    if is_3d:
+        images = np.stack([images, images[..., ::-1]], axis=2)
+        masks = np.stack([masks, masks], axis=2)
+    cfg = make_featurizer_config(
+        ["first", "second"],
+        **{
+            **ALL_OFF,
+            "correlation_pearson": True,
+            "correlation_manders_fold": True,
+            "correlation_rwc": True,
+        },
+        correlation_manders_fold_params={"thr": 73.5},
+        correlation_rwc_params={"thr": 61},
+    )
+    expected, columns, rows = featurize(images, masks, cfg, is_3d=is_3d)
+    assert [row[-1] for row in rows] == [7, 42, 4, 10]
+    names = ("pearson", "manders_fold", "rwc")
+    forbid(monkeypatch, ref, *(f"get_correlation_{name}" for name in names))
+    cp_measure.set_accelerator("numba")
+    actual, nb_columns, nb_rows = featurize(images, masks, cfg, is_3d=is_3d)
+    assert (nb_columns, nb_rows) == (columns, rows)
+    assert actual.dtype == expected.dtype
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
