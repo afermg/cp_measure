@@ -3,7 +3,7 @@ import pytest
 
 from cp_measure.core import measurecolocalization as ref
 
-from conftest import requires_numba
+from conftest import requires_jit, requires_numba
 
 
 def _same_decisions(actual, expected, cutoffs):
@@ -112,6 +112,7 @@ def test_sweep_membership_at_float_neighbors(slope, intercept):
             _same_decisions(actual, expected, kernel._FAST_CUTOFFS)
 
 
+@requires_jit
 @requires_numba
 @pytest.mark.parametrize("scale", [3, 255, 4095, 65535])
 @pytest.mark.parametrize("size", [3, 40, 2000])
@@ -159,6 +160,7 @@ def test_bisection_paths_preserve_scan_state(monkeypatch, scale, size, seed, def
     np.testing.assert_array_equal(states[0], states[1])
 
 
+@requires_jit
 @requires_numba
 @pytest.mark.parametrize("scale", [255, 4095, 65535])
 @pytest.mark.parametrize("size", [3, 40, 2000])
