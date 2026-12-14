@@ -343,9 +343,10 @@ def numpy_sum_chunk() -> int:
 @njit(cache=True, nogil=True)
 def _block_sum(a, lo, n):
     """``pairwise_sum``'s leaf: a serial sum below 8 values, else eight interleaved
-    partial sums combined as a balanced tree, then the remainder."""
+    partial sums combined as a balanced tree, then the remainder. Sums in ``a``'s
+    dtype, as NumPy does."""
     if n < 8:
-        res = 0.0
+        res = a.dtype.type(0)
         for i in range(lo, lo + n):
             res += a[i]
         return res
@@ -378,7 +379,7 @@ def _pairwise_sum(a, lo, n):
     starts = np.empty(64, np.int64)
     lengths = np.empty(64, np.int64)
     stages = np.empty(64, np.int64)
-    values = np.empty(64)
+    values = np.empty(64, a.dtype)
     top = 0
     nvals = 0
     starts[0], lengths[0], stages[0] = lo, n, 0
@@ -408,12 +409,12 @@ def _pairwise_sum(a, lo, n):
 
 @njit(cache=True, nogil=True)
 def numpy_sum(a, chunk):
-    """``np.sum(a)`` of a contiguous 1D float64 array, bit for bit (``chunk`` is
-    :func:`numpy_sum_chunk`). NumPy starts the reduction from ``0.0``, which turns
-    a ``-0.0`` result into ``0.0``."""
+    """``np.sum(a)`` of a contiguous 1D float32 or float64 array, bit for bit
+    (``chunk`` is :func:`numpy_sum_chunk`). NumPy starts the reduction from ``0.0``,
+    which turns a ``-0.0`` result into ``0.0``."""
     n = a.size
     step = chunk if chunk > 0 else max(n, 1)  # NumPy >= 2.3: one chunk
-    res = 0.0
+    res = a.dtype.type(0)
     for lo in range(0, n, step):
         res += _pairwise_sum(a, lo, min(step, n - lo))
     return res
@@ -431,11 +432,13 @@ def numpy_var(a, chunk):
 
 @njit(cache=True, nogil=True, error_model="numpy")
 def numpy_mean_var(a, chunk):
-    """``(np.mean(a), np.var(a, ddof=1))`` bit for bit, sharing the sum."""
+    """``(np.mean(a), np.var(a, ddof=1))`` bit for bit, sharing the sum, in ``a``'s
+    dtype. NumPy divides a float32 sum by its integer count in float64 and casts
+    back, as here."""
     n = a.size
-    mean = numpy_sum(a, chunk) / n
-    sq = np.empty(n)
+    mean = a.dtype.type(numpy_sum(a, chunk) / n)
+    sq = np.empty(n, a.dtype)
     for i in range(n):
         d = a[i] - mean
         sq[i] = d * d
-    return mean, numpy_sum(sq, chunk) / (n - 1)
+    return mean, a.dtype.type(numpy_sum(sq, chunk) / (n - 1))

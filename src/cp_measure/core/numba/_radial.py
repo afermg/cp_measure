@@ -88,7 +88,7 @@ def radial_object(m, pix, d_to_edge, scaled, bin_count, maximum_radius):
     8)`` arrays from which the host computes ``RadialCV``.
 
     The centre is the first maximal ``d_to_edge`` pixel in C order, the
-    reference's ``_maximum_position_of_labels`` rule. ``error_model="numpy"``
+    reference's rule (``_center_distances``). ``error_model="numpy"``
     gives ``nan`` for a ``0/0`` like the reference.
     """
     if bin_count < 0:

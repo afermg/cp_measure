@@ -55,37 +55,29 @@ _LEFT, _RIGHT, _MID, _LASTMID, _VALID, _ITERATIONS, _A, _B, _CONSTANT = range(9)
 
 
 @njit(cache=True, error_model="numpy")
-def _regression_ab(g1, g2, lo, hi, chunk):
-    """The reference's regression line over the object's nonzero pixels.
+def _nonzero_regression(fz, sz, chunk):
+    """The reference's regression line over the nonzero pixels ``fz``/``sz``.
 
     Same expressions and NumPy's pairwise sums (``numpy_sum``/``numpy_var`` with
     ``chunk`` from ``numpy_sum_chunk()``), so ``a`` and ``b`` are bit-identical and
     the same pixels count against the line (#118). NaN when ill-conditioned.
     """
-    fz = np.empty(hi - lo)
-    sz = np.empty(hi - lo)
-    m = 0
-    for i in range(lo, hi):
-        if g1[i] > 0 or g2[i] > 0:
-            fz[m] = g1[i]
-            sz[m] = g2[i]
-            m += 1
-    return _nonzero_regression(fz[:m], sz[:m], chunk)
-
-
-@njit(cache=True, error_model="numpy")
-def _nonzero_regression(fz, sz, chunk):
-    """:func:`_regression_ab` from the nonzero pixels ``fz``/``sz``, in pixel order."""
-    zz = fz + sz
-    xmean, xvar = numpy_mean_var(fz, chunk)
-    ymean, yvar = numpy_mean_var(sz, chunk)
-    zvar = numpy_var(zz, chunk)
+    xmean, ymean, xvar, yvar, zvar = _nonzero_moments(fz, sz, chunk)
     covar = 0.5 * (zvar - (xvar + yvar))
     if abs(covar) <= 8 * np.finfo(np.float64).eps * max(xvar, yvar):
         return np.nan, np.nan
     num = (yvar - xvar) + np.sqrt((yvar - xvar) * (yvar - xvar) + 4 * (covar * covar))
     a = num / (2 * covar)
     return a, ymean - a * xmean
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def _nonzero_moments(fz, sz, chunk):
+    """The reference regression's means and ddof=1 variances of ``fz`` and ``sz``
+    and the variance of their sum, in their dtypes and NumPy's summation order."""
+    xmean, xvar = numpy_mean_var(fz, chunk)
+    ymean, yvar = numpy_mean_var(sz, chunk)
+    return xmean, ymean, xvar, yvar, numpy_var(fz + sz, chunk)
 
 
 @njit(cache=True, error_model="numpy")
@@ -301,21 +293,6 @@ def _bisection_end(scale, state):
     """The thresholds of a finished bisection: ``(thr_fi, thr_si)``."""
     thr_fi_c = (state[_VALID] - 1) / scale
     return thr_fi_c, state[_A] * thr_fi_c + state[_B]
-
-
-@njit(cache=True, error_model="numpy")
-def _bisection(g1, g2, lo, hi, a, b, scale):
-    """``bisection_costes`` (M_FASTER): narrowing-window search for the threshold.
-
-    Returns ``(thr_fi, thr_si, status)``; NaN thresholds with ``SEARCHED`` where
-    only the reference can decide (see the status codes at the top of the module).
-    """
-    state = _bisection_state(a, b, scale)
-    totals = _moment_totals(g1, g2, lo, hi)
-    if _bisection_steps(g1, g2, lo, hi, scale, state, totals, True):
-        return np.nan, np.nan, SEARCHED
-    thr_fi, thr_si = _bisection_end(scale, state)
-    return thr_fi, thr_si, SEARCHED
 
 
 # The linear search tests one grid step at a time: up to ``scale`` candidates (65535 for
@@ -1343,28 +1320,34 @@ def _grid_count_pearson(
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def costes_compat_image(
-    f, s, first, second, labels, a, b, scale, count, round1, round2
-):
-    """CellProfiler 4.2.8's image-wide Faster Costes (``_costes_compat.image_costes``)
-    for the reference's line ``a``/``b``: :func:`_bisection_steps` over the valid
-    pixel pairs ``f``/``s`` (float64), then per-label sums over the flattened image.
+def compat_search(f, s, a, b, scale, round1, round2):
+    """CellProfiler 4.2.8's image-wide Faster threshold search
+    (``_costes_compat.image_costes``) for the reference's line ``a``/``b``:
+    :func:`_bisection_steps` over the valid pixel pairs ``f``/``s`` (float64).
 
-    Returns ``(decided, num1, den1, num2, den2, joint, constant)``. ``decided`` is
-    False when a step is too close to zero (or the search did not converge); the
-    wrapper then measures the image with the reference. ``den``/``num`` sum the
-    above-threshold and jointly-above pixels in raster order, as
-    ``scipy.ndimage.sum`` does; ``constant`` reports a constant search background.
+    Returns ``(decided, thr1, thr2, constant)``. ``decided`` is False when a step is
+    too close to zero (or the search did not converge); the wrapper then measures
+    the image with the reference. ``constant`` reports a constant search background.
+    The thresholds depend on the image pair alone, so every mask type shares them.
     """
+    no_totals = np.empty(0)  # _bisection_steps computes them if it needs them
+    state = _bisection_state(a, b, scale)
+    if _bisection_steps(f, s, 0, f.size, scale, state, no_totals, True, round1, round2):
+        return False, np.nan, np.nan, False
+    thr1, thr2 = _thresholds_at(state[_VALID] - 1, a, b, scale, round1, round2)
+    return True, thr1, thr2, state[_CONSTANT] == 1.0
+
+
+@njit(cache=True, nogil=True)
+def compat_label_sums(first, second, labels, count, thr1, thr2):
+    """Per-label sums over the flattened image for :func:`compat_search`'s
+    thresholds: ``(num1, den1, num2, den2, joint)``. ``den``/``num`` sum the
+    above-threshold and jointly-above pixels in raster order, as
+    ``scipy.ndimage.sum`` does."""
     num1 = np.zeros(count)
     den1 = np.zeros(count)
     num2 = np.zeros(count)
     den2 = np.zeros(count)
-    no_totals = np.empty(0)  # _bisection_steps computes them if it needs them
-    state = _bisection_state(a, b, scale)
-    if _bisection_steps(f, s, 0, f.size, scale, state, no_totals, True, round1, round2):
-        return False, num1, den1, num2, den2, False, False
-    thr1, thr2 = _thresholds_at(state[_VALID] - 1, a, b, scale, round1, round2)
     joint = False
     for i in range(labels.size):
         if labels[i] == 0:
@@ -1380,4 +1363,67 @@ def costes_compat_image(
             num1[k] += x
             num2[k] += y
             joint = True
-    return True, num1, den1, num2, den2, joint, state[_CONSTANT] == 1.0
+    return num1, den1, num2, den2, joint
+
+
+@njit(cache=True, nogil=True)
+def compat_label_count(labels):
+    """``labels.max(initial=0)``, or -1 when a label is negative."""
+    if not labels.size:
+        return 0
+    count = labels[0]
+    for label in labels:
+        if label < 0:
+            return -1
+        count = max(count, label)
+    if np.uint64(count) > np.uint64(np.iinfo(np.int64).max):
+        raise ValueError("labels must fit in int64")
+    return np.int64(count)
+
+
+@njit(cache=True, nogil=True)
+def compat_unit_float32(pixels, scale):
+    """The reference's ``pixels.astype(float32) / float32(scale)`` of integer pixels,
+    and whether a value falls outside ``[0, 1]``."""
+    out = np.empty(pixels.size, np.float32)
+    outside = False
+    for i in range(pixels.size):
+        out[i] = np.float32(pixels[i]) / scale
+        outside |= out[i] < 0 or out[i] > 1
+    return out, outside
+
+
+@njit(cache=True, nogil=True)
+def compat_outside_unit(pixels):
+    """Whether a float pixel is infinite or outside ``[0, 1]`` (NaN is neither)."""
+    for v in pixels:
+        if np.isinf(v) or v < 0 or v > 1:
+            return True
+    return False
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def compat_regression(first, second, chunk):
+    """The inputs of ``_costes_compat._regression_moments`` in one kernel.
+
+    Returns the valid (non-NaN) pixel pairs ``f``/``s`` in float64 for the search,
+    the count of pairs nonzero in either channel, and over those pairs the means,
+    variances (``ddof=1``) and the variance of the sum, each in its input dtype and
+    NumPy's summation order, so the line fitted from them is bit-identical.
+    """
+    n = first.size
+    f, s = np.empty(n), np.empty(n)
+    fz, sz = np.empty(n, first.dtype), np.empty(n, second.dtype)
+    j = k = 0
+    for i in range(n):
+        x, y = first[i], second[i]
+        if x == x and y == y:
+            f[j], s[j] = x, y
+            j += 1
+            if x > 0 or y > 0:
+                fz[k], sz[k] = x, y
+                k += 1
+    f, s, fz, sz = f[:j], s[:j], fz[:k], sz[:k]
+    if k < 2:
+        return f, s, k, 0.0, 0.0, 0.0, 0.0, 0.0
+    return (f, s, k) + _nonzero_moments(fz, sz, chunk)
