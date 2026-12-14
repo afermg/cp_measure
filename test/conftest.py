@@ -1,5 +1,6 @@
 """Shared fixtures and markers."""
 
+import os
 import warnings
 
 import numpy as np
@@ -10,6 +11,10 @@ from cp_measure._detect import HAS_NUMBA
 from cp_measure.featurizer import make_featurizer_config
 
 requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+# The coverage job runs the numba kernels as Python (NUMBA_DISABLE_JIT=1): tests that
+# patch compiled dispatchers or expect numba's floating-point behaviour are skipped there.
+JIT_DISABLED = os.environ.get("NUMBA_DISABLE_JIT", "0") != "0"
+requires_jit = pytest.mark.skipif(JIT_DISABLED, reason="needs compiled numba kernels")
 
 
 @pytest.fixture(autouse=True)
