@@ -13,7 +13,6 @@ jobs:
     name: Test on ${{ matrix.os }} with Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
     permissions:
-      id-token: write # for codecov OIDC
       contents: read
     defaults:
       run:
@@ -50,10 +49,31 @@ jobs:
           NUMBA_CACHE_DIR: ${{ runner.temp }}/numba-cache
           NUMBA_CPU_NAME: generic
         run: nox -s "tests-${{ matrix.python-version }}"
-      - name: Upload coverage
+      - name: Save coverage report
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-default
+          path: coverage.xml
+          if-no-files-found: error
+          overwrite: true
+
+  upload-coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: coverage-default
+      - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
+          files: ./coverage.xml
+          disable_search: true
           fail_ci_if_error: true
           use_oidc: true
           flags: default
@@ -85,9 +105,11 @@ jobs:
         run: nox -s tests-3.14
       - name: Upload coverage
         # Upload what was covered even when a test fails.
-        if: always()
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
+          files: ./coverage.xml
+          disable_search: true
           fail_ci_if_error: false
           use_oidc: true
           flags: numba-off
