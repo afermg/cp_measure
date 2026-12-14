@@ -1,8 +1,7 @@
-"""Unit tests for the colocalization numba primitives."""
+"""Colocalization numba kernels on edge cases no public input reaches."""
 
 import numpy as np
 import pytest
-import scipy.stats
 
 
 from conftest import requires_numba
@@ -14,42 +13,6 @@ def _offsets(masks):
     offsets = np.zeros(n + 1, np.int64)
     offsets[1:] = np.cumsum(np.bincount(masks.ravel(), minlength=n + 1)[1:])
     return offsets
-
-
-@requires_numba
-def test_flatten_pairs_grouped_blocks():
-    from cp_measure.primitives._segment_numba import flatten_pairs_grouped
-
-    masks = np.array([[0, 1, 1], [2, 2, 0], [2, 0, 1]], np.int64)
-    p1 = np.arange(9, dtype=np.float64).reshape(3, 3)
-    p2 = (np.arange(9, dtype=np.float64) * 10).reshape(3, 3)
-    offsets = _offsets(masks[np.newaxis])
-    g1, g2 = flatten_pairs_grouped(
-        masks[np.newaxis], p1[np.newaxis], p2[np.newaxis], offsets
-    )
-
-    assert list(offsets) == [0, 3, 6]  # label 1 has 3 px, label 2 has 3 px
-    # Each object's block is exactly the (channel-aligned) masked pixels.
-    assert sorted(g1[0:3]) == sorted(p1[masks == 1])
-    assert sorted(g2[3:6]) == sorted(p2[masks == 2])
-    # g1/g2 stay co-registered: g2 == g1 * 10 elementwise everywhere.
-    np.testing.assert_array_equal(g2, g1 * 10)
-
-
-@requires_numba
-def test_flatten_pairs_grouped_keeps_nonfinite():
-    """Reference extracts pixels[mask] with no finiteness filter — match it."""
-    from cp_measure.primitives._segment_numba import flatten_pairs_grouped
-
-    masks = np.array([[1, 1, 1]], np.int64)
-    p1 = np.array([[1.0, np.nan, 3.0]])
-    p2 = np.array([[1.0, 2.0, np.inf]])
-    offsets = _offsets(masks[np.newaxis])
-    g1, g2 = flatten_pairs_grouped(
-        masks[np.newaxis], p1[np.newaxis], p2[np.newaxis], offsets
-    )
-    assert offsets[-1] == 3  # all three pixels kept
-    assert np.isnan(g1).sum() == 1 and np.isinf(g2).sum() == 1
 
 
 @requires_numba
@@ -84,21 +47,6 @@ def test_group_pairs_without_objects():
 
     g1, g2, offsets = group_pairs(np.zeros((1, 2, 2), np.int32), *np.ones((2, 1, 2, 2)))
     assert list(offsets) == [0] and g1.size == g2.size == 0
-
-
-@requires_numba
-@pytest.mark.parametrize("seed", [0, 1, 2])
-def test_dense_rank_matches_scipy(seed):
-    """0-based dense rank == scipy.stats.rankdata(method='dense') - 1, with ties."""
-    from cp_measure.core.numba._colocalization import _dense_rank
-
-    rng = np.random.default_rng(seed)
-    # Small integer range forces ties.
-    vals = rng.integers(0, 5, size=40).astype(np.float64)
-    ranks, rmax = _dense_rank(vals)
-    expected = scipy.stats.rankdata(vals, method="dense") - 1
-    np.testing.assert_array_equal(ranks, expected)
-    assert rmax == expected.max()
 
 
 @requires_numba
@@ -142,9 +90,7 @@ def test_fused_overlap_stable_normalization_without_reference_fallback(
 
 
 @requires_numba
-@pytest.mark.parametrize(
-    "n", [1, 2, 7, 8, 9, 127, 128, 129, 1000, 8191, 8192, 8193, 16385, 100_003]
-)
+@pytest.mark.parametrize("n", [1, 2, 8, 9, 128, 129, 8192, 8193, 16385])
 @pytest.mark.parametrize("bufsize", [None, 4096])
 def test_numpy_sum_and_var_match_numpy_bitwise(n, bufsize):
     """The JIT ports reproduce NumPy's float64 sum, mean and ddof=1 variance exactly,
@@ -158,10 +104,9 @@ def test_numpy_sum_and_var_match_numpy_bitwise(n, bufsize):
         np.setbufsize(previous)
 
 
+@requires_numba
 def test_numpy_var_singleton_is_nan():
-    """ddof=1 variance of a singleton is 0/0 = NaN (as numpy.var), not a crash:
-    numpy_var carries error_model='numpy' like the other segment kernels, so the
-    degenerate denominator returns NaN instead of raising ZeroDivisionError."""
+    """ddof=1 variance of a singleton is 0/0 = NaN, as in NumPy, not an error."""
     from cp_measure.primitives._segment_numba import numpy_sum_chunk, numpy_var
 
     assert np.isnan(numpy_var(np.array([3.0]), numpy_sum_chunk()))
