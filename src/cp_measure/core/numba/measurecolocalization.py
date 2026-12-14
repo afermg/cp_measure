@@ -535,7 +535,9 @@ def _featurize_pairs(
             out.append(features)
             if not (pearson or manders_fold or rwc):
                 continue
-            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2)
+            res = pair_moments(
+                g1, g2, offsets, s1, s2, rwc, r1, r2, not (manders_fold or rwc)
+            )
             if pearson:
                 features["pearson"] = {
                     F_CORRELATION_FORMAT: res[0],

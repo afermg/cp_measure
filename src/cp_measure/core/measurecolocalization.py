@@ -147,6 +147,8 @@ def _pearson_pair(
 ) -> tuple[float, float]:
     if fi.size < 2 or numpy.all(fi == fi[0]):
         return numpy.nan, numpy.nan
+    if numpy.all(si == si[0]) and numpy.isfinite(si[0]):
+        return numpy.nan, 0.0 if numpy.isfinite(fi).all() else numpy.nan
     with numpy.errstate(invalid="ignore", divide="ignore"):
         corr = numpy.corrcoef(fi, si)[0, 1]
     # OLS slope of si on fi is cov/var — avoids a per-object lstsq + design-matrix build.
@@ -855,6 +857,10 @@ def get_correlation_pearson(
     masks: NDArray[numpy.integer],
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Pearson correlation and slope between two channels.
+
+    For finite pixels, a constant first channel (including a singleton) gives
+    NaN for both measurements. If only the second channel is constant, the
+    correlation is NaN and the slope is zero.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
     """
