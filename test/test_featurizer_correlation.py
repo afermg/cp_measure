@@ -11,7 +11,7 @@ from cp_measure import bulk, featurizer
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.featurizer import featurize, make_featurizer_config
 
-from conftest import ALL_OFF, forbid, requires_numba
+from conftest import ALL_OFF, forbid, requires_jit, requires_numba
 
 CHANNELS = ["Zeta", "Alpha", "Mu"]  # Orientation follows axis order, not sorting.
 OBJECTS = ["cells", "nuclei"]
@@ -234,6 +234,7 @@ def test_empty_fov_and_auto_names(accelerator):
     assert "Correlation_Costes_2__ch2__ch0" not in columns
 
 
+@requires_jit
 @requires_numba
 @pytest.mark.parametrize("dtype", [np.uint8, np.float16, np.float32, ">f8"])
 @pytest.mark.parametrize(
