@@ -675,7 +675,7 @@ def featurize(
                 skipped_indices.append(index)
         all_blocks.extend(blocks)
         all_rows.extend(rows)
-    if skipped_count and columns:
+    if skipped_count:
         truncated = " (first 10 shown)" if skipped_count > len(skipped_indices) else ""
         warnings.warn(
             f"{skipped_count} of {batch_size} image(s) had no labelled objects; "

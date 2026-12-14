@@ -175,7 +175,7 @@ def test_no_applicable_feature_keeps_rows(image, masks, is_3d, feature):
         UserWarning, match="returning 4 rows with 0 feature columns"
     ) as caught:
         data, columns, rows = featurize(image, masks, config, is_3d=is_3d)
-    assert not any("had no labelled objects" in str(w.message) for w in caught)
+    assert any("batch indices [1]" in str(w.message) for w in caught)
     assert data.shape == (4, 0) and columns == []
     assert rows == [(index, "object", label) for index in (0, 2) for label in (1, 2)]
 
