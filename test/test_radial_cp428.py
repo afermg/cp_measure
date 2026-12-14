@@ -37,6 +37,11 @@ def test_native_radial_bins(path):
             native["distance"], labels, int(labels.max())
         )
         np.testing.assert_array_equal(centers, native["centers"])
+        distance, crop_centers, _, _ = radial_module._center_distances(
+            labels, int(labels.max()), center_tie_break="global_quicksort"
+        )
+        np.testing.assert_array_equal(distance, native["distance"])
+        np.testing.assert_array_equal(crop_centers, native["centers"])
 
 
 def radial(*args, **kwargs):

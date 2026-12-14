@@ -1,11 +1,12 @@
-import centrosome.cpmorphology
-import centrosome.propagate
 import numpy
 import numpy.ma
+import scipy.ndimage
 import scipy.sparse
-from centrosome import zernike
+from skimage.graph import MCP_Geometric
+
+from cp_measure._hull import _color_labels
 from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch
-from cp_measure.utils import _zernike_scores
+from cp_measure.utils import _zernike_scores, get_zernike_indexes
 from numpy.typing import NDArray
 
 """"
@@ -89,33 +90,66 @@ MEASUREMENT_ALIASES = {
 }
 
 
-def _maximum_position_of_labels(
-    image: NDArray[numpy.floating],
-    labels: NDArray[numpy.integer],
-    nobjects: int,
-) -> tuple[NDArray[numpy.intp], NDArray[numpy.intp]]:
-    """Return the first C-order maximum position for each label ``1..N``.
+# The 8 neighbors, in skimage's default order; passing them skips MCP's setup.
+_NEIGHBORS = numpy.array(
+    [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]]
+)
 
-    SciPy versions through 1.16 use an unstable global sort for list-valued
-    ``index`` in ``ndimage.maximum_position``. Consequently, ties within one
-    label can be reordered by values under unrelated labels (SciPy gh-25279).
-    Linear reductions make the tie-break deterministic and label-independent.
+
+def _center_distances(labels, nobjects, center_tie_break="first"):
+    """Each object's center and each pixel's distances, as CellProfiler computes them.
+
+    Returns ``(d_to_edge, (i, j), d_from_center, cl)``:
+
+    - ``d_to_edge``: Euclidean distance to the nearest pixel outside the object.
+    - ``(i, j)``: each object's center, the point farthest from its edge. This does
+      better than the centroid, because the center is within the object, and it
+      tends to be an interesting point, like the center of the nucleus or of one
+      of two touching cells. By default, tied maxima use the first position in
+      C order. ``global_quicksort`` instead reproduces the legacy whole-image
+      sort, including background and other objects.
+    - ``d_from_center``: geodesic distance from the center within the object, with
+      steps of 1, or sqrt(2) on the diagonal.
+    - ``cl``: the object's label where the center reaches, else 0.
+
+    Objects are measured a color at a time, where no two touching objects share a
+    color, so each step covers many objects. Equal to centrosome's
+    ``distance_to_edge`` and ``propagate``.
     """
-    if nobjects == 0:
-        empty = numpy.empty(0, dtype=numpy.intp)
-        return empty, empty
+    colors = _color_labels(labels) if nobjects else numpy.zeros(labels.shape, int)
+    d_to_edge = numpy.zeros(labels.shape)
+    for color in range(1, colors.max() + 1):
+        mask = colors == color
+        d_to_edge[mask] = scipy.ndimage.distance_transform_edt(mask)[mask]
+    if center_tie_break == "global_quicksort":
+        i, j = _legacy_radial_centers(d_to_edge, labels, nobjects)
+    else:
+        i, j = _first_maximum(d_to_edge, labels, nobjects)
+    present = labels[i, j] == numpy.arange(1, nobjects + 1)
+    d_from_center = numpy.zeros(labels.shape)
+    cl = numpy.zeros(labels.shape, int)
+    for color in range(1, colors.max() + 1):
+        mask = colors == color
+        starts = present & (colors[i, j] == color)
+        costs, _ = MCP_Geometric(
+            numpy.where(mask, 1.0, numpy.inf), offsets=_NEIGHBORS
+        ).find_costs(numpy.column_stack((i[starts], j[starts])))
+        reached = mask & numpy.isfinite(costs)
+        d_from_center[reached] = costs[reached]
+        cl[reached] = labels[reached]
+    return d_to_edge, (i, j), d_from_center, cl
 
-    flat_labels = labels.ravel()
-    flat_image = image.ravel()
-    maxima = numpy.full(nobjects + 1, -numpy.inf, dtype=flat_image.dtype)
-    numpy.maximum.at(maxima, flat_labels, flat_image)
 
-    is_maximum = (flat_labels > 0) & (flat_image == maxima[flat_labels])
-    candidate_positions = numpy.flatnonzero(is_maximum)
-    first_positions = numpy.full(nobjects + 1, labels.size, dtype=numpy.intp)
-    numpy.minimum.at(first_positions, flat_labels[is_maximum], candidate_positions)
-    positions = numpy.unravel_index(first_positions[1:], labels.shape)
-    return positions[0], positions[1]
+def _first_maximum(image, labels, nobjects):
+    """Each label's first position in C order where ``image`` is largest."""
+    index = numpy.arange(1, nobjects + 1)
+    peak = numpy.zeros(nobjects + 1)
+    peak[1:] = scipy.ndimage.maximum(image, labels, index)
+    at_peak = numpy.flatnonzero((labels > 0) & (image == peak[labels]))
+    found, first = numpy.unique(labels.ravel()[at_peak], return_index=True)
+    position = numpy.zeros(nobjects, numpy.intp)
+    position[found - 1] = at_peak[first]
+    return numpy.unravel_index(position, labels.shape)
 
 
 _LEGACY_RADIAL_SORT_DTYPE = (
@@ -133,7 +167,8 @@ def _legacy_radial_centers(image, labels, nobjects):
     and all labels, as in SciPy 1.9's list-index maximum-position calculation.
     """
     if nobjects == 0:
-        return _maximum_position_of_labels(image, labels, nobjects)
+        empty = numpy.empty(0, dtype=numpy.intp)
+        return empty, empty
     order = image.ravel().astype(_LEGACY_RADIAL_SORT_DTYPE).argsort(kind="quicksort")
     last_rank = numpy.zeros(nobjects + 1, dtype=numpy.intp)
     numpy.maximum.at(last_rank, labels.ravel()[order], numpy.arange(order.size))
@@ -228,46 +263,9 @@ def get_radial_distribution(
         pixels = numpy.asarray(pixels, dtype=numpy.float64)
 
     nobjects = int(labels.max())
-    d_to_edge = centrosome.cpmorphology.distance_to_edge(labels)
-
-    # Find the point in each object farthest away from the edge.
-    # This does better than the centroid:
-    # * The center is within the object
-    # * The center tends to be an interesting point, like the
-    #   center of the nucleus or the center of one or the other
-    #   of two touching cells.
-    select_centers = (
-        _legacy_radial_centers
-        if center_tie_break == "global_quicksort"
-        else _maximum_position_of_labels
+    d_to_edge, (i, j), d_from_center, cl = _center_distances(
+        labels, nobjects, center_tie_break
     )
-    i, j = select_centers(d_to_edge, labels, nobjects)
-
-    center_labels = numpy.zeros(labels.shape, int)
-
-    center_labels[i, j] = labels[i, j]
-
-    #
-    # Use the coloring trick here to process touching objects
-    # in separate operations
-    #
-    colors = centrosome.cpmorphology.color_labels(labels)
-
-    ncolors = numpy.max(colors)
-
-    d_from_center = numpy.zeros(labels.shape)
-
-    cl = numpy.zeros(labels.shape, int)
-
-    for color in range(1, ncolors + 1):
-        mask = colors == color
-        l_, d = centrosome.propagate.propagate(
-            numpy.zeros(center_labels.shape), center_labels, mask, 1
-        )
-
-        d_from_center[mask] = d[mask]
-
-        cl[mask] = l_[mask]
 
     good_mask = cl > 0
 
@@ -414,7 +412,7 @@ def get_radial_zernikes(
     if measured is None:
         return {}
     labels, pixels = measured
-    zernike_indexes = zernike.get_zernike_indexes(zernike_degree + 1)
+    zernike_indexes = get_zernike_indexes(zernike_degree + 1)
 
     # Intensity-weighted moment sums via the shared helper (pixels as the per-pixel weight);
     # radial Zernikes normalise by pixel count, not the enclosing-circle area. See _zernike_scores.

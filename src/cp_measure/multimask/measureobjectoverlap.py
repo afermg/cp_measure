@@ -68,6 +68,7 @@ import scipy.ndimage
 import scipy.optimize
 import scipy.sparse
 
+from cp_measure._hull import _color_labels
 from cp_measure.utils import labels_to_binmasks as labels_to_binmasks
 from cp_measure.utils import masks_to_ijv
 
@@ -948,37 +949,6 @@ def _poisson_equation(image):
         if numpy.percentile(difference, 90.0) <= 0.01:
             break
     return pe[1:-1, 1:-1]
-
-
-def _color_labels(labels):
-    """Color objects so that no two 8-connected objects share a color, as
-    ``centrosome.cpmorphology.color_labels``.
-
-    Greedy (Welsh and Powell, 1967): the objects with the most neighbors pick
-    first, each taking the lowest color its neighbors do not use.
-    """
-    # intp: bincount rejects uint64, and max() + 1 must not wrap in small dtypes
-    labels = labels.astype(numpy.intp, copy=False)
-    padded = numpy.pad(labels, 1)
-    height, width = labels.shape
-    pairs = []
-    for di in (-1, 0, 1):
-        for dj in (-1, 0, 1):
-            neighbor = padded[1 + di : 1 + di + height, 1 + dj : 1 + dj + width]
-            touching = (labels > 0) & (neighbor > 0) & (labels != neighbor)
-            pairs.append(numpy.column_stack((labels[touching], neighbor[touching])))
-    pairs = numpy.unique(numpy.vstack(pairs), axis=0)
-    n_neighbors = numpy.bincount(pairs[:, 0], minlength=labels.max() + 1)
-    neighbors = numpy.split(pairs[:, 1], numpy.cumsum(n_neighbors)[:-1])
-    color = numpy.zeros(labels.max() + 1, int)
-    color[1:][n_neighbors[1:] == 0] = 1
-    connected = numpy.flatnonzero(n_neighbors[1:]) + 1
-    for label in connected[numpy.argsort(-n_neighbors[connected], kind="stable")]:
-        used = numpy.unique(color[neighbors[label]])
-        used = used[used > 0]
-        free = numpy.flatnonzero(used != numpy.arange(1, len(used) + 1))
-        color[label] = free[0] + 1 if len(free) else len(used) + 1
-    return color[labels]
 
 
 def _propagate(markers, mask):

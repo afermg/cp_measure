@@ -8,6 +8,7 @@ from conftest import assert_results_equal, forbid, requires_numba
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measureobjectintensitydistribution import (
+    _center_distances,
     get_radial_distribution as numpy_radial,
 )
 
@@ -350,3 +351,53 @@ def test_numba_distance_transform_matches_scipy(seed):
     np.testing.assert_array_equal(
         distance_transform_edt(full), scipy.ndimage.distance_transform_edt(full)
     )
+
+
+def test_radial_center_uses_first_c_order_maximum_per_label():
+    """Tied distances to the edge pick the first position in C order."""
+    labels = np.zeros((6, 9), int)
+    labels[1:3, 1:5] = 1  # 2 pixels thick: every pixel ties
+    labels[3:5, 3:8] = 2  # touches object 1
+    _, (rows, columns), _, _ = _center_distances(labels, 2)
+    np.testing.assert_array_equal(rows, [1, 3])
+    np.testing.assert_array_equal(columns, [1, 3])
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_numpy_center_distances_match_centrosome(seed):
+    """Touching objects, a label split in two parts, a single pixel and objects on
+    the image edge: the NumPy backend's distances equal centrosome's."""
+    import centrosome.cpmorphology
+    import centrosome.propagate
+    from skimage.measure import label
+    from skimage.segmentation import expand_labels
+
+    rng = np.random.default_rng(seed)
+    smooth = scipy.ndimage.gaussian_filter(rng.random((120, 120)), 4)
+    labels = expand_labels(label(smooth > 0.5), 3)
+    labels[labels == 1] = 0
+    labels[0:5, 0:5] = 1
+    labels[110:115, 110:115] = 1
+    labels[60, 60] = labels.max() + 1
+    n = int(labels.max())
+
+    d_to_edge = centrosome.cpmorphology.distance_to_edge(labels)
+    # First maximum in C order per object
+    first = [np.argmax(np.where(labels == k, d_to_edge, -1)) for k in range(1, n + 1)]
+    i, j = np.unravel_index(first, labels.shape)
+    centers = np.zeros(labels.shape, int)
+    centers[i, j] = labels[i, j]
+    colors = centrosome.cpmorphology.color_labels(labels)
+    d_from_center = np.zeros(labels.shape)
+    cl = np.zeros(labels.shape, int)
+    for color in range(1, colors.max() + 1):
+        mask = colors == color
+        l_, d = centrosome.propagate.propagate(np.zeros(labels.shape), centers, mask, 1)
+        d_from_center[mask] = d[mask]
+        cl[mask] = l_[mask]
+
+    got_d_to_edge, got_centers, got_d_from_center, got_cl = _center_distances(labels, n)
+    np.testing.assert_array_equal(got_d_to_edge, d_to_edge)
+    np.testing.assert_array_equal(got_centers, (i, j))
+    np.testing.assert_array_equal(got_cl, cl)
+    np.testing.assert_array_equal(got_d_from_center[cl > 0], d_from_center[cl > 0])
