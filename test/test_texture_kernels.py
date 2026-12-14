@@ -103,7 +103,9 @@ def test_grey_level_255_without_jit():
 
     crop = np.random.default_rng(0).integers(0, 256, (12, 12)).astype(np.uint8)
     crop[0, 0] = 255
-    got = haralick_object.py_func(np.ascontiguousarray(crop[np.newaxis]), DELTAS_2D)
+    # With NUMBA_DISABLE_JIT the kernel is already a plain function.
+    kernel = getattr(haralick_object, "py_func", haralick_object)
+    got = kernel(np.ascontiguousarray(crop[np.newaxis]), DELTAS_2D)
     _assert_features_close(
         got, mahotas.features.haralick(crop, distance=1, ignore_zeros=True)
     )
