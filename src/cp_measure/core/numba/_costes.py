@@ -1398,12 +1398,16 @@ def compat_label_sums(first, second, labels, count, thr1, thr2):
 @njit(cache=True, nogil=True)
 def compat_label_count(labels):
     """``labels.max(initial=0)``, or -1 when a label is negative."""
-    count = 0
+    if not labels.size:
+        return 0
+    count = labels[0]
     for label in labels:
         if label < 0:
             return -1
-        count = max(count, np.int64(label))  # uint64 and int64 unify to float64
-    return count
+        count = max(count, label)
+    if np.uint64(count) > np.uint64(np.iinfo(np.int64).max):
+        raise ValueError("labels must fit in int64")
+    return np.int64(count)
 
 
 @njit(cache=True, nogil=True)
