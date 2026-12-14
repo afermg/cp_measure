@@ -4,6 +4,8 @@
 
 # cp_measure: Morphological features for imaging data
 
+[![Code coverage on main](https://codecov.io/gh/afermg/cp_measure/branch/main/graph/badge.svg)](https://app.codecov.io/gh/afermg/cp_measure)
+
 Do you need to use [CellProfiler](https://github.com/CellProfiler) features, but you want to do it in a programmatic way? Look no more, this package was developed by and for the click-a-phobic scientists.
 
 ### Preprint
