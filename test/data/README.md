@@ -77,7 +77,7 @@ zero-denominator rule (`null` represents NaN for both directions), not a full CP
 application run. Both NumPy public APIs and Numba are checked against them.
 
 ```bash
-python test/make_costes_boundary_reference.py --source /path/to/measurecolocalization.py --out /path/to/new-boundaries.json
+python test/make_costes_reference.py --boundaries --source /path/to/measurecolocalization.py --out /path/to/new-boundaries.json
 ```
 
 **Scope:** parity of these threshold routines on these fixtures, not validation
