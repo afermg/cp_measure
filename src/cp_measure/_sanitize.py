@@ -94,14 +94,17 @@ def sanitize(func: Callable) -> Callable:
     function directly with gapped IDs — the entry points already sanitize.
     """
     sig = inspect.signature(func)
-    param = next((name for name in _MASK_PARAMS if name in sig.parameters), None)
-    if param is None:
+    params = [name for name in _MASK_PARAMS if name in sig.parameters]
+    if not params:
         return func
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         bound = sig.bind(*args, **kwargs)
-        bound.arguments[param] = _sanitize_arg(bound.arguments[param])
+        # A deprecated alias (numba granularity's ``masks``) may stand in for it.
+        for name in params:
+            if bound.arguments.get(name) is not None:
+                bound.arguments[name] = _sanitize_arg(bound.arguments[name])
         return func(*bound.args, **bound.kwargs)
 
     return wrapper

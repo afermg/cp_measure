@@ -1,12 +1,20 @@
 """Shared fixtures and markers."""
 
+import os
+import warnings
+
 import numpy as np
 import pytest
 
 from cp_measure import set_accelerator
 from cp_measure._detect import HAS_NUMBA
+from cp_measure.featurizer import make_featurizer_config
 
 requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+# The coverage job runs the numba kernels as Python (NUMBA_DISABLE_JIT=1): tests that
+# patch compiled dispatchers or expect numba's floating-point behaviour are skipped there.
+JIT_DISABLED = os.environ.get("NUMBA_DISABLE_JIT", "0") != "0"
+requires_jit = pytest.mark.skipif(JIT_DISABLED, reason="needs compiled numba kernels")
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +34,40 @@ def accelerator(request):
     return request.param
 
 
-CELL_PAINTING_CHANNELS = ["DNA", "ER", "RNA", "AGP", "Mito"]
+def assert_results_equal(got, expected, *, rtol=0.0, atol=0.0):
+    """Feature dicts match: same keys in order, shapes, dtypes and values (NaN == NaN).
+
+    ``rtol``/``atol`` may be a number or a ``{feature: tolerance}`` dict, whose
+    missing keys compare exactly.
+    """
+    assert list(got) == list(expected)
+    for key in expected:
+        g, e = np.asarray(got[key]), np.asarray(expected[key])
+        assert (g.shape, g.dtype) == (e.shape, e.dtype), key
+        r = rtol.get(key, 0.0) if isinstance(rtol, dict) else rtol
+        a = atol.get(key, 0.0) if isinstance(atol, dict) else atol
+        np.testing.assert_allclose(
+            got[key], expected[key], rtol=r, atol=a, equal_nan=True, err_msg=key
+        )
+
+
+def record_warnings(func, *args, **kwargs):
+    """Call ``func`` and return ``(result, [(category, message), ...])``."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = func(*args, **kwargs)
+    return result, [(w.category, str(w.message)) for w in caught]
+
+
+def forbid(monkeypatch, module, *names):
+    """Make ``module.<name>`` fail the test if it is called."""
+    for name in names:
+
+        def forbidden(*args, _name=name, **kwargs):
+            pytest.fail(f"{module.__name__}.{_name} must not be called")
+
+        monkeypatch.setattr(module, name, forbidden)
+
 
 # All feature flags set to False — tests override only what they need.
 ALL_OFF = dict(
@@ -43,6 +84,13 @@ ALL_OFF = dict(
     correlation_manders_fold=False,
     correlation_rwc=False,
 )
+
+
+def featurizer_config(channels, *families, **kwargs):
+    """A featurizer config with only ``families`` switched on."""
+    return make_featurizer_config(
+        channels, **{**ALL_OFF, **dict.fromkeys(families, True)}, **kwargs
+    )
 
 
 def get_rng(seed=42):
@@ -81,80 +129,6 @@ def _stamp_objects_3d(mask_3d, n_objects=2):
         r = step * (i + 1) - obj_size // 2
         c = step * (i + 1) - obj_size // 2
         mask_3d[z0:z1, r : r + obj_size, c : c + obj_size] = i + 1
-
-
-# -- 2D fixtures -------------------------------------------------------------
-
-
-@pytest.fixture()
-def image_2d_1ch():
-    """Random 2D image ``(1, H, W)``."""
-    return get_rng().random((1, SIZE_2D, SIZE_2D))
-
-
-@pytest.fixture()
-def image_2d_2ch():
-    """Random 2D image ``(2, H, W)``."""
-    return get_rng().random((2, SIZE_2D, SIZE_2D))
-
-
-@pytest.fixture()
-def mask_2d():
-    """Integer mask ``(1, H, W)`` with 2 objects."""
-    mask = np.zeros((1, SIZE_2D, SIZE_2D), dtype=np.int32)
-    _stamp_objects_2d(mask[0])
-    return mask
-
-
-@pytest.fixture()
-def masks_2d_multi():
-    """Two-type 2D masks ``(2, H, W)``: nuclei (2 labels) + cells (3 labels)."""
-    nuclei = np.zeros((SIZE_2D, SIZE_2D), dtype=np.int32)
-    nuclei[5:15, 5:15] = 1
-    nuclei[30:40, 30:40] = 2
-    cells = np.zeros((SIZE_2D, SIZE_2D), dtype=np.int32)
-    cells[3:18, 3:18] = 1
-    cells[28:45, 28:45] = 2
-    cells[50:60, 50:60] = 3
-    masks = np.stack([nuclei, cells], axis=0)
-
-    return masks
-
-
-# -- 3D fixtures -------------------------------------------------------------
-
-
-@pytest.fixture()
-def image_3d_1ch():
-    """Random 3D volumetric image ``(1, Z, H, W)``."""
-    return get_rng().random((1, DEPTH_3D, SIZE_3D, SIZE_3D))
-
-
-@pytest.fixture()
-def image_3d_2ch():
-    """Random 3D volumetric image ``(2, Z, H, W)``."""
-    return get_rng().random((2, DEPTH_3D, SIZE_3D, SIZE_3D))
-
-
-@pytest.fixture()
-def mask_3d():
-    """Integer mask ``(1, Z, H, W)`` with 2 objects."""
-    mask = np.zeros((1, DEPTH_3D, SIZE_3D, SIZE_3D), dtype=np.int32)
-    _stamp_objects_3d(mask[0])
-    return mask
-
-
-@pytest.fixture()
-def masks_3d_multi():
-    """Two-type 3D masks ``(2, Z, H, W)``: nuclei (1 label) + cells (2 labels)."""
-    nuclei = np.zeros((DEPTH_3D, SIZE_3D, SIZE_3D), dtype=np.int32)
-    nuclei[2:6, 5:15, 5:15] = 1
-    cells = np.zeros((DEPTH_3D, SIZE_3D, SIZE_3D), dtype=np.int32)
-    cells[2:6, 3:18, 3:18] = 1
-    cells[2:6, 20:28, 20:28] = 2
-    masks = np.stack([nuclei, cells], axis=0)
-
-    return masks
 
 
 def onto_unit_disk(xm, ym):
