@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 import scipy.stats
-from conftest import record_warnings, requires_numba
+from conftest import record_warnings, requires_jit, requires_numba
 
 from cp_measure.core import measurecolocalization as ref
 
@@ -384,6 +384,7 @@ BISECTION_CASES = [
 ]
 
 
+@requires_jit
 @requires_numba
 @pytest.mark.parametrize("scale, size, seed", BISECTION_CASES)
 @pytest.mark.parametrize("defer", [False, True])
@@ -427,6 +428,7 @@ def test_bisection_paths_keep_the_scan_state(monkeypatch, scale, size, seed, def
 LINEAR_CASES = [(255, 40, 2), (255, 3, 2), (255, 3, 0), (65535, 40, 2)]
 
 
+@requires_jit
 @requires_numba
 @pytest.mark.parametrize("scale, size, seed", LINEAR_CASES)
 @pytest.mark.parametrize("accurate", [False, True])
