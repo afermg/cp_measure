@@ -258,7 +258,9 @@ def test_options_only_select_columns(sizeshape, advanced, new):
     masks = _scene("holes")
     pixels = np.random.default_rng(0).random(masks.shape)
     full = sizeshape(masks, pixels)
-    got = sizeshape(masks, pixels, calculate_advanced=advanced, new_features=new)
+    kwargs = dict(calculate_advanced=advanced, new_features=new)
+    got = sizeshape(masks, pixels, **kwargs)
+    assert list(got) == list(get_sizeshape_numpy(masks, pixels, **kwargs))
     assert set(got) < set(full)
     assert_results_equal(got, {key: full[key] for key in got})
 
