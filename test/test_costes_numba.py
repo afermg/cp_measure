@@ -305,7 +305,7 @@ def test_compiled_image_fit_does_not_replay_the_reference(monkeypatch):
     args = (
         [x.astype(np.float32) for x in first],
         [x.astype(np.float32) for x in second],
-        list(labels),
+        [labels[0], labels[1].astype(np.uint64)],
     )
     expected = record_warnings(
         ref.get_correlation_costes, *args, scale_max=65535, **COMPILED
@@ -400,3 +400,12 @@ def test_correlated_objects_match_numpy():
     second = [0.65 * p + 0.35 * rng.random((24, 24)) for p in first]
     for item in zip(first, second, masks):
         parity(*item, scale_max=255)
+
+
+def test_compat_label_count_uint64_boundary():
+    from cp_measure.core.numba._costes import compat_label_count
+
+    limit = int(np.iinfo(np.int64).max)
+    assert compat_label_count(np.array([1, limit], dtype=np.uint64)) == limit
+    with pytest.raises(ValueError, match="labels must fit in int64"):
+        compat_label_count(np.array([1, limit + 1], dtype=np.uint64))

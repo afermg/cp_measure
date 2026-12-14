@@ -5,7 +5,7 @@
 # cp_measure: Morphological features for imaging data
 
 [![Tests](https://github.com/afermg/cp_measure/actions/workflows/tests.yml/badge.svg)](https://github.com/afermg/cp_measure/actions/workflows/tests.yml)
-[![Codecov](https://codecov.io/gh/afermg/cp_measure/branch/main/graph/badge.svg)](https://app.codecov.io/gh/afermg/cp_measure)
+[![Code coverage on main](https://codecov.io/gh/afermg/cp_measure/branch/main/graph/badge.svg)](https://app.codecov.io/gh/afermg/cp_measure)
 [![PyPI](https://img.shields.io/pypi/v/cp-measure.svg)](https://pypi.org/project/cp-measure/)
 
 Do you need to use [CellProfiler](https://github.com/CellProfiler) features, but you want to do it in a programmatic way? Look no more, this package was developed by and for the click-a-phobic scientists.
