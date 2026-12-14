@@ -97,3 +97,26 @@ def test_matches_centrosome_on_random_labels(feret):
 def test_empty_mask_raises(feret):
     with pytest.raises(ValueError):
         feret(np.zeros((16, 16), np.int32), None)
+
+
+def test_numpy_memory_is_bounded_within_one_hull():
+    """One 1,600-vertex hull used to hold all 2.6M vertex pairs (about 195 MiB);
+    edges are now measured in blocks. Values equal the all-pairs computation."""
+    import tracemalloc
+
+    from cp_measure.core.measureobjectsizeshape import _feret_diameters
+
+    angle = np.sort(np.random.default_rng(0).uniform(0, 2 * np.pi, 1600))
+    hull = np.round(1e5 * np.c_[np.sin(angle), np.cos(angle)])
+    delta = hull[np.newaxis] - hull[:, np.newaxis]
+    edge = np.roll(hull, -1, axis=0) - hull
+    cross = edge[:, 0, None] * delta[..., 1] - edge[:, 1, None] * delta[..., 0]
+    width2 = (cross**2 / (edge**2).sum(1)[:, None]).max(1)
+    expected = np.sqrt(width2.min()), np.sqrt((delta**2).sum(2).max())
+
+    tracemalloc.start()
+    got = _feret_diameters(hull, np.array([len(hull)]))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 20 * 2**20
+    np.testing.assert_array_equal(np.concatenate(got), expected)

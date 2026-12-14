@@ -3,11 +3,9 @@ from typing import Callable, Optional
 
 from numpy.typing import NDArray
 
-import centrosome.cpmorphology
 import numpy
 import scipy.ndimage
 import skimage.measure
-from centrosome import zernike
 from cp_measure.primitives._moments import (
     axes_eccentricity_orientation,
     inertia_2d,
@@ -15,7 +13,8 @@ from cp_measure.primitives._moments import (
     spatial_moments_2d,
 )
 from cp_measure.primitives.shapes import as_2d, batch_dispatch, feature_dict
-from cp_measure.utils import _zernike_scores, masks_to_ijv
+from cp_measure._hull import convex_hulls
+from cp_measure.utils import _zernike_scores, get_zernike_indexes
 
 __doc__ = """\
 MeasureObjectSizeShape
@@ -1042,7 +1041,7 @@ def get_zernike(
     if measured_masks is None:
         return {}
     masks = measured_masks
-    zernike_indexes = zernike.get_zernike_indexes(zernike_numbers + 1)
+    zernike_indexes = get_zernike_indexes(zernike_numbers + 1)
 
     real_sums, imag_sums, radii, _counts = _zernike_scores(
         masks, zernike_indexes, legacy_boundary=legacy_boundary
@@ -1073,6 +1072,94 @@ def _zernike_names(indexes: tuple) -> tuple[str, ...]:
     return tuple(f"Zernike_{n}_{m}" for n, m in indexes)
 
 
+# Vertex pairs held in memory at once (about 4 MB)
+_FERET_PAIRS = 50_000
+
+
+def _feret_diameters(hull, counts):
+    """Min and max Feret diameter of each object from its convex hull vertices
+    (``hull`` rows grouped by object, in hull order; ``counts`` per object).
+
+    The maximum is the largest distance between two vertices. The minimum is the
+    smallest width: over the hull's edges, the largest distance of a vertex from
+    the edge's line. Small objects are measured together over every (edge, vertex)
+    pair of the same object, in chunks of about ``_FERET_PAIRS`` pairs; an object
+    with more pairs is measured alone, a block of edges at a time. Same values as
+    ``centrosome.cpmorphology.feret_diameter``.
+    """
+    min_diameter = numpy.zeros(len(counts))
+    max_diameter = numpy.zeros(len(counts))
+    point_bounds = numpy.r_[0, numpy.cumsum(counts)]
+    large = counts**2 > _FERET_PAIRS
+    for k in numpy.flatnonzero(large):
+        points = hull[point_bounds[k] : point_bounds[k + 1]].astype(float)
+        min_diameter[k], max_diameter[k] = _feret_large(points)
+    small = numpy.flatnonzero(~large)
+    # Runs of consecutive small objects, split into chunks of about _FERET_PAIRS
+    run = numpy.cumsum(numpy.diff(small, prepend=-2) != 1)
+    chunk = run * len(counts) + numpy.cumsum(counts[small] ** 2) // _FERET_PAIRS
+    bounds = numpy.flatnonzero(numpy.diff(chunk, prepend=-1)).tolist() + [len(small)]
+    for first, last in zip(bounds[:-1], bounds[1:]):
+        objects = small[first:last]
+        lo, hi = objects[0], objects[-1] + 1
+        min_diameter[lo:hi], max_diameter[lo:hi] = _feret_chunk(
+            hull[point_bounds[lo] : point_bounds[hi]], counts[lo:hi]
+        )
+    return min_diameter, max_diameter
+
+
+def _feret_large(points):
+    """:func:`_feret_diameters` of one object with many vertices, a block of
+    ``u`` vertices at a time against all ``v``, so memory stays bounded."""
+    n = len(points)
+    edge = numpy.roll(points, -1, axis=0) - points
+    block = max(1, _FERET_PAIRS // n)
+    max2 = 0.0
+    edge_width2 = numpy.empty(n)
+    for start in range(0, n, block):
+        u = slice(start, start + block)
+        delta = points[numpy.newaxis] - points[u, numpy.newaxis]
+        max2 = max(max2, (delta**2).sum(2).max())
+        e = edge[u, numpy.newaxis]
+        cross = e[..., 0] * delta[..., 1] - e[..., 1] * delta[..., 0]
+        edge_width2[u] = (cross**2 / (e**2).sum(2)).max(1)
+    return numpy.sqrt(edge_width2.min()), numpy.sqrt(max2)
+
+
+def _feret_chunk(hull, counts):
+    """:func:`_feret_diameters` for one chunk of objects."""
+    min_diameter = numpy.zeros(len(counts))
+    max_diameter = numpy.zeros(len(counts))
+    measured = counts > 0
+    points = hull.astype(float)
+    start = numpy.cumsum(counts) - counts
+    obj = numpy.repeat(numpy.arange(len(counts)), counts)
+    # Every (u, v) pair of vertices of the same object, grouped by u
+    size = counts[obj]
+    u_start = numpy.cumsum(size) - size  # first pair of each u
+    u = numpy.repeat(numpy.arange(len(points)), size)
+    v = start[obj[u]] + numpy.arange(len(u)) - u_start[u]
+    pairs_start = u_start[start[measured]]  # first pair of each object
+    delta = points[v] - points[u]
+    max_diameter[measured] = numpy.sqrt(
+        numpy.maximum.reduceat((delta**2).sum(1), pairs_start)
+    )
+    # Edge u runs from vertex u to the next one of its object
+    following = start[obj] + (numpy.arange(len(points)) - start[obj] + 1) % size
+    edge = points[following] - points
+    cross = edge[u, 0] * delta[:, 1] - edge[u, 1] * delta[:, 0]
+    # A single vertex has a zero-length edge (0/0); its width is not used.
+    with numpy.errstate(invalid="ignore"):
+        width2 = cross**2 / (edge[u] ** 2).sum(1)
+    edge_width2 = numpy.maximum.reduceat(width2, u_start)
+    polygons = (counts >= 3)[measured]
+    min_width2 = numpy.minimum.reduceat(edge_width2, start[measured])
+    min_diameter[numpy.flatnonzero(measured)[polygons]] = numpy.sqrt(
+        min_width2[polygons]
+    )
+    return min_diameter, max_diameter
+
+
 @batch_dispatch
 def get_feret(
     masks: NDArray[numpy.integer], pixels: NDArray[numpy.floating] | None
@@ -1085,17 +1172,11 @@ def get_feret(
     measured_masks = as_2d(masks)
     if measured_masks is None:
         return {}
-    masks = measured_masks
-    ijv = masks_to_ijv(masks)
-    indices = numpy.arange(1, int(masks.max()) + 1)  # contiguous 1..N
-    chulls, chull_counts = centrosome.cpmorphology.convex_hull_ijv(ijv, indices)
-    #
-    # Feret diameter
-    #
-    (
-        min_feret_diameter,
-        max_feret_diameter,
-    ) = centrosome.cpmorphology.feret_diameter(chulls, chull_counts, indices)
+    if not measured_masks.any():
+        # As CellProfiler's (centrosome's) hull, and the numba backend
+        raise ValueError("Feret diameters need at least one labelled pixel")
+    hull, counts = convex_hulls(measured_masks, int(measured_masks.max()))
+    min_feret_diameter, max_feret_diameter = _feret_diameters(hull[:, 1:], counts)
 
     features_to_record = {
         F_MIN_FERET_DIAMETER: min_feret_diameter,

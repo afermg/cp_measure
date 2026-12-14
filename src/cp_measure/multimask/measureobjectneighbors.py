@@ -4,8 +4,6 @@ import numpy
 from numpy.typing import NDArray
 from scipy import ndimage, signal, sparse
 from skimage.morphology import ball
-from centrosome.cpmorphology import centers_of_labels, strel_disk
-from centrosome.outline import outline
 
 from cp_measure._sanitize import sanitize_masks
 
@@ -88,10 +86,8 @@ def measureobjectneighbors(
         M_PERCENT_TOUCHING: numpy.zeros(nobjects),
     }
     if nobjects and neighbor_ids.size > int(same_objects):
-        object_centers = centers_of_labels(labels).T
-        neighbor_centers = (
-            object_centers if same_objects else centers_of_labels(neighbor_labels).T
-        )
+        object_centers = _centers(labels)
+        neighbor_centers = object_centers if same_objects else _centers(neighbor_labels)
         _measure_centroid_neighbors(
             object_centers, neighbor_centers, neighbor_ids, same_objects, measurements
         )
@@ -143,6 +139,39 @@ def _measure_centroid_neighbors(
             )
 
 
+def _centers(labels: NDArray) -> NDArray:
+    """Centroid of each label ``1..max``, one row per object."""
+    centers = ndimage.center_of_mass(
+        numpy.ones(labels.shape), labels, numpy.arange(1, int(labels.max()) + 1)
+    )
+    return numpy.array(centers).reshape(-1, labels.ndim)
+
+
+def _disk(radius: float) -> NDArray:
+    """Pixels within ``radius`` of the centre pixel, in a ``2 * int(radius) + 1`` square."""
+    i, j = numpy.ogrid[-int(radius) : int(radius) + 1, -int(radius) : int(radius) + 1]
+    return (i * i + j * j <= radius * radius).astype(float)
+
+
+def _outline(labels: NDArray) -> NDArray:
+    """Labels on object outlines, as ``centrosome.outline.outline``: pixels with an
+    8-neighbor of another value along the first two axes, and every pixel on the
+    edges of those axes. Other pixels are 0."""
+    different = numpy.zeros(labels.shape, bool)
+    for a, b in (
+        ((slice(1, None),), (slice(None, -1),)),
+        ((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
+        ((slice(1, None), slice(1, None)), (slice(None, -1), slice(None, -1))),
+        ((slice(1, None), slice(None, -1)), (slice(None, -1), slice(1, None))),
+    ):
+        changed = labels[a] != labels[b]
+        different[a] |= changed
+        different[b] |= changed
+    different[0] = different[-1] = True
+    different[:, 0] = different[:, -1] = True
+    return numpy.where(different, labels, 0).astype(labels.dtype)
+
+
 def _measure_neighbor_contact(
     labels: NDArray,
     neighbor_labels: NDArray,
@@ -151,8 +180,8 @@ def _measure_neighbor_contact(
     measurements: dict[str, NDArray],
 ) -> None:
     if labels.ndim == 2:
-        neighbor_footprint = strel_disk(distance)
-        touching_footprint = strel_disk(distance + 0.5)
+        neighbor_footprint = _disk(distance)
+        touching_footprint = _disk(distance + 0.5)
     else:
         neighbor_footprint = ball(distance)
         squared = numpy.arange(-distance, distance + 1) ** 2
@@ -160,7 +189,7 @@ def _measure_neighbor_contact(
             squared[:, None, None] + squared[None, :, None] + squared[None, None, :]
             <= (distance + 0.5) ** 2
         )
-    outlines = outline(labels)
+    outlines = _outline(labels)
     for index, bounds in enumerate(ndimage.find_objects(labels)):
         number = index + 1
         region = tuple(
