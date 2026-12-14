@@ -16,6 +16,8 @@ from cp_measure.core.measureobjectintensity import (
 )
 from cp_measure.examples import get_masks, get_pixels
 
+from conftest import JIT_DISABLED
+
 
 # Small examples keep this smoke test fast; the shapes match the 789 px defaults.
 SIZE = 96
@@ -91,6 +93,8 @@ def test_3d_measurements(accelerator):
 @pytest.fixture
 def overlap_function(accelerator):
     if accelerator == "numba":
+        if JIT_DISABLED:  # as Python, numba's float division raises under errstate
+            pytest.skip("needs compiled numba kernels")
         from cp_measure.core.numba.measurecolocalization import (
             get_correlation_overlap as numba_overlap,
         )
