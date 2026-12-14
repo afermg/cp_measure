@@ -150,13 +150,15 @@ References
 .. |MT_image1| image:: {MEASURE_TEXTURE_3D_INFO2}
 """
 
+import functools
+
 import mahotas.features
 import numpy
 import skimage.exposure
 import skimage.measure
 from numpy.typing import NDArray
 import skimage.util
-from cp_measure.primitives.shapes import batch_dispatch
+from cp_measure.primitives.shapes import batch_dispatch, feature_dict
 
 F_HARALICK = """AngularSecondMoment Contrast Correlation Variance
 InverseDifferenceMoment SumAverage SumVariance SumEntropy Entropy
@@ -204,15 +206,32 @@ def _prep_levels(masks, pixels, scale, gray_levels):
     return pixels, n_directions
 
 
+@functools.cache
+def _names(n_directions: int, scale: str, gray_levels: str) -> tuple[str, ...]:
+    """Feature names in :func:`_pack` order, direction-major."""
+    return tuple(
+        f"{name}_{scale}_{direction_i:02d}_{gray_levels}"
+        for direction_i in range(n_directions)
+        for name in F_HARALICK
+    )
+
+
+def _haralick_block(
+    features: NDArray[numpy.floating], scale: int, gray_levels: int
+) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
+    """``(n_directions, 13, n_objects)`` -> ``(names, (n_directions * 13, n_objects))``."""
+    n_directions, n_features, n_objects = features.shape
+    # Format before the cache, which would treat 8 and 8.0 as one key: ``:d``
+    # raises ValueError for a float, as on main.
+    names = _names(n_directions, f"{scale:d}", f"{gray_levels:d}")
+    return names, features.reshape(n_directions * n_features, n_objects)
+
+
 def _pack(
     features: NDArray[numpy.floating], scale: int, gray_levels: int
 ) -> dict[str, NDArray[numpy.floating]]:
     """``(n_directions, 13, n_objects)`` -> ``{Feature_scale_direction_levels: values}``."""
-    return {
-        "{}_{:d}_{:02d}_{:d}".format(name, scale, direction_i, gray_levels): values
-        for direction_i, direction_features in enumerate(features)
-        for name, values in zip(F_HARALICK, direction_features)
-    }
+    return feature_dict(_haralick_block(features, scale, gray_levels))
 
 
 @batch_dispatch

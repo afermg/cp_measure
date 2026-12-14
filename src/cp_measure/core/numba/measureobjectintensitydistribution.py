@@ -3,13 +3,13 @@
 ``get_radial_zernikes`` mirrors :func:`cp_measure.core.measureobjectintensitydistribution.get_radial_zernikes`
 but replaces its per-moment Horner array operations and ``bincount`` reductions
 with a single fused Numba kernel
-(:func:`cp_measure.core.numba._zernike.zernike_moments`). Centrosome still provides
-the radial LUT (degree-only); the enclosing circles and pixel coordinates are numba
-kernels too. Batch handling is :func:`cp_measure.core.numba._zernike.zernike_per_image`.
+(:func:`cp_measure.core.numba._zernike.zernike_moments`). The radial LUT
+(degree-only) comes from :mod:`cp_measure.utils`; the enclosing circles and pixel
+coordinates are numba kernels too. Batch handling is :func:`cp_measure.core.numba._zernike.zernike_per_image`.
 
 ``get_radial_distribution`` processes each object on its bounding-box crop,
-grown by one pixel and clipped to the image. It replaces centrosome's
-``propagate`` with a numba chamfer geodesic plus centre and histogram/wedge
+grown by one pixel and clipped to the image. It replaces the NumPy
+backend's geodesic distance with a numba chamfer geodesic plus centre and histogram/wedge
 reductions, fused into one per-crop kernel
 (:func:`cp_measure.core.numba._radial.radial_object`). The exact Euclidean
 distance transform is the bit-identical numba port in
@@ -19,6 +19,7 @@ expression with identical results, run per image on the batch threads.
 Results match the NumPy reference, which is label-independent since #96 (Issue #22).
 """
 
+import functools
 import operator
 
 import numpy
@@ -32,6 +33,7 @@ from cp_measure.core.measureobjectintensitydistribution import (
     OF_FRAC_AT_D,
     OF_MEAN_FRAC,
     OF_RADIAL_CV,
+    _radial_zernike_block,
     _radial_zernike_features,
     get_radial_distribution as _numpy_radial_distribution,
 )
@@ -40,7 +42,7 @@ from cp_measure.core.numba._radial import (
     radial_cv,
     radial_object,
 )
-from cp_measure.core.measureobjectsizeshape import _zernike_features
+from cp_measure.core.measureobjectsizeshape import _zernike_block
 from cp_measure.core.numba._zernike import (
     _pixel_tuple,
     zernike_per_image,
@@ -48,7 +50,7 @@ from cp_measure.core.numba._zernike import (
 from cp_measure.primitives._edt_numba import distance_transform_edt
 from cp_measure.primitives._segment_numba import numpy_sum_chunk
 from cp_measure.primitives.parallel import map_images
-from cp_measure.primitives.shapes import each_volume, memory_key, native
+from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key, native
 
 
 def get_radial_zernikes(
@@ -70,8 +72,8 @@ def get_radial_zernikes(
     modulo 2π; near-zero moments have numerically unstable phases. ``max_workers``
     caps the batch thread pool (default: the CPUs this process may use); pass it when nesting
     under an outer parallel map.
-    ``legacy_boundary=True`` restores the historical centrosome coordinates and
-    strict unit-disk cutoff. The default includes rounded boundary pixels.
+    ``legacy_boundary=True`` restores CellProfiler's enclosing circle (the NumPy
+    backend's coordinates) and the strict unit-disk cutoff. The default includes rounded boundary pixels.
     """
     return zernike_per_image(
         labels,
@@ -95,17 +97,18 @@ def _radial_and_shape_zernikes(
     """Featurizer-only: :func:`get_radial_zernikes` of every entry and the numba
     ``get_zernike`` of its mask, from one basis pass per mask (the shape moments are
     one more weight row of ones). Returns ``(radial, shape)``, a list each, one
-    entry per input entry; entries of one mask share their shape dict.
+    entry per input entry as ``(names, (features, objects) array)``; entries of one
+    mask share their shape result.
     """
     pairs = zernike_per_image(
         labels,
         pixels,
         zernike_degree,
-        lambda vr, vi, _radii, counts, indexes: _radial_zernike_features(
+        lambda vr, vi, _radii, counts, indexes: _radial_zernike_block(
             vr, vi, counts, indexes
         ),
         legacy_boundary=legacy_boundary,
-        shape=lambda vr, vi, radii, _counts, indexes: _zernike_features(
+        shape=lambda vr, vi, radii, _counts, indexes: _zernike_block(
             vr, vi, radii, indexes
         ),
     )
@@ -135,6 +138,32 @@ def get_radial_distribution(
     uses the full-field NumPy implementation. Use both to match CellProfiler
     4.2.8; see the NumPy docstring for input and center selection details.
     """
+    return feature_dicts(
+        _radial_distribution_blocks(
+            labels,
+            pixels,
+            scaled,
+            bin_count,
+            maximum_radius,
+            center_tie_break=center_tie_break,
+            accumulation_dtype=accumulation_dtype,
+        )
+    )
+
+
+def _radial_distribution_blocks(
+    labels,
+    pixels,
+    scaled=True,
+    bin_count=4,
+    maximum_radius=100,
+    *,
+    center_tie_break="first",
+    accumulation_dtype="float64",
+):
+    """:func:`get_radial_distribution` before the dict step: each measured 2D
+    result is ``(names, (features, objects) array)`` (the featurizer's form). The
+    NumPy fallback and 3D volumes give dicts, as :func:`get_radial_distribution`."""
     if center_tie_break != "first" or accumulation_dtype != "float64":
         return _numpy_radial_distribution(
             labels,
@@ -201,6 +230,12 @@ def _radial_features(scaled, bin_count):
             yield col, (of if b == bin_count else mf % (b + 1, bin_count)), b
 
 
+@functools.cache
+def _radial_names(scaled: bool, bin_count: int) -> tuple[str, ...]:
+    """Feature names in :func:`_radial_features` order."""
+    return tuple(name for _, name, _ in _radial_features(scaled, bin_count))
+
+
 def _radial_measure(
     labels_zyx: NDArray[numpy.integer],
     channels: list[NDArray[numpy.floating]],
@@ -208,7 +243,8 @@ def _radial_measure(
     bin_count: int,
     maximum_radius: int,
 ) -> list:
-    """The result dict of each channel image measured with ``labels_zyx``."""
+    """The ``(names, values)`` result of each channel image measured with
+    ``labels_zyx``."""
     # Validate before the empty-image path and allocation. Unlike int(), index()
     # rejects fractional bin counts instead of silently changing the requested bins.
     bin_count = operator.index(bin_count)
@@ -275,10 +311,9 @@ def _radial_measure(
                 ) = radial_object(m, pix, d_to_edge, scaled, bin_count, radius)
 
     cv = radial_cv(wedge_sums, wedge_counts, numpy_sum_chunk())
-    return [
-        {
-            name: (frac_at_d, mean_frac, cv)[col][c, :, b]
-            for col, name, b in _radial_features(scaled, bin_count)
-        }
-        for c in range(len(channels))
-    ]
+    # (3, C, n, bins) -> per channel (bins * 3, n), bin-major as _radial_features.
+    bins = bin_count + (0 if scaled else 1)
+    values = numpy.stack((frac_at_d, mean_frac, cv))[..., :bins]
+    values = values.transpose(1, 3, 0, 2).reshape(len(channels), bins * 3, n)
+    names = _radial_names(scaled, bin_count)
+    return [(names, channel_values) for channel_values in values]

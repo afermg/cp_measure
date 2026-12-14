@@ -432,14 +432,10 @@ def test_numba_radial_rejects_mismatched_pixels(batch, empty, pixel_shape):
         _numba("radial_zernikes", mask, pixels)
 
 
-@requires_numba
-def test_numba_enclosing_circles_match_centrosome():
-    """The minimum enclosing circle is unique: same centre, radius to rounding, for
-    ragged and holed objects, thin lines, single pixels and pairs, and an absent
-    label (NaN centre, radius 0)."""
+def _circle_scenes():
+    """Ragged and holed objects, thin lines, single pixels and pairs; the last
+    label of each scene is absent (NaN centre, radius 0)."""
     from skimage.draw import line
-
-    from cp_measure.core.numba._zernike import enclosing_circles
 
     rng = np.random.default_rng(0)
     for _ in range(40):
@@ -458,7 +454,25 @@ def test_numba_enclosing_circles_match_centrosome():
             labels.flat[pts] = np.arange(1, pts.size + 1)
             labels.flat[pts[::2] + 1] = np.arange(1, pts.size + 1)[::2]
         n = int(labels.max()) + 1
-        want_c, want_r = zernike.minimum_enclosing_circle(labels, np.arange(1, n + 1))
+        yield labels, n, zernike.minimum_enclosing_circle(labels, np.arange(1, n + 1))
+
+
+def test_numpy_enclosing_circles_match_centrosome():
+    """The NumPy backend runs centrosome's algorithm, so it matches bit for bit."""
+    from cp_measure._hull import minimum_enclosing_circle
+
+    for labels, n, (want_c, want_r) in _circle_scenes():
+        got_c, got_r = minimum_enclosing_circle(labels, np.arange(1, n + 1))
+        np.testing.assert_array_equal(got_c, want_c)
+        np.testing.assert_array_equal(got_r, want_r)
+
+
+@requires_numba
+def test_numba_enclosing_circles_match_centrosome():
+    """The minimum enclosing circle is unique: same centre, radius to rounding."""
+    from cp_measure.core.numba._zernike import enclosing_circles
+
+    for labels, n, (want_c, want_r) in _circle_scenes():
         got_c, got_r = enclosing_circles(labels, n)
         np.testing.assert_array_equal(np.isnan(got_c), np.isnan(want_c))
         np.testing.assert_allclose(got_c, want_c, rtol=0, atol=1e-12)

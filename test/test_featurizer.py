@@ -304,6 +304,15 @@ CONFIG_2CH = featurizer_config(["DNA", "ER"], "intensity")
             ValueError,
             "non-negative",
         ),
+        # Pairs (A, B__C) and (A__B, C) would share one column name.
+        (
+            ones(1, 4, 16, 16),
+            ones(1, 1, 16, 16),
+            False,
+            featurizer_config(["A", "B__C", "A__B", "C"], "correlation_pearson"),
+            ValueError,
+            "more than once",
+        ),
         # Channel features need channels.
         (
             ones(1, 2, 16, 16),

@@ -446,6 +446,11 @@ def get_correlation_rwc(
     )
 
 
+_PEARSON_NAMES = (F_CORRELATION_FORMAT, F_SLOPE_FORMAT)
+_MANDERS_NAMES = (f"{F_MANDERS_FORMAT}_1", f"{F_MANDERS_FORMAT}_2")
+_RWC_NAMES = (f"{F_RWC_FORMAT}_1", f"{F_RWC_FORMAT}_2")
+
+
 def _featurize_pairs(
     pixels_1,
     pixels_2,
@@ -458,7 +463,7 @@ def _featurize_pairs(
     precision: Precision = "input",
     rank_scope: str = "object",
     costes: dict | None = None,
-) -> list[dict[str, dict[str, NDArray[numpy.float64]]]]:
+) -> list[dict[str, dict | tuple]]:
     """Featurizer-only: Pearson, Manders fold, RWC and Costes of channel pairs.
 
     The batch is ``(B, Z, Y, X)`` arrays or lists of ``(Z, Y, X)`` images, as the
@@ -470,7 +475,8 @@ def _featurize_pairs(
     ``precision`` and ``rank_scope`` are Manders' and RWC's (the featurizer fuses
     them only when they agree). Returns, per entry, a dict mapping ``"pearson"``,
     ``"pearson_swapped"`` (the pair in the other order), ``"manders_fold"`` and
-    ``"rwc"`` (the enabled ones) to their features, equal to the public functions'.
+    ``"rwc"`` (the enabled ones) to their features as ``(names, (arrays))``, equal
+    to the public functions'.
     ``costes`` (the keyword arguments of :func:`get_correlation_costes`, at its
     default Faster search, object scope and float64 precision) adds ``"costes"``:
     after the other families, each pair runs the Costes search on the shared grouped
@@ -542,25 +548,14 @@ def _featurize_pairs(
             if not (pearson or manders_fold or rwc):
                 continue
             res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2)
+            # (names, values) per family, the featurizer's form (see its _block).
             if pearson:
-                features["pearson"] = {
-                    F_CORRELATION_FORMAT: res[0],
-                    F_SLOPE_FORMAT: res[1],
-                }
-                features["pearson_swapped"] = {
-                    F_CORRELATION_FORMAT: res[6],
-                    F_SLOPE_FORMAT: res[7],
-                }
+                features["pearson"] = _PEARSON_NAMES, (res[0], res[1])
+                features["pearson_swapped"] = _PEARSON_NAMES, (res[6], res[7])
             if manders_fold:
-                features["manders_fold"] = {
-                    f"{F_MANDERS_FORMAT}_1": res[2],
-                    f"{F_MANDERS_FORMAT}_2": res[3],
-                }
+                features["manders_fold"] = _MANDERS_NAMES, (res[2], res[3])
             if rwc:
-                features["rwc"] = {
-                    f"{F_RWC_FORMAT}_1": res[4],
-                    f"{F_RWC_FORMAT}_2": res[5],
-                }
+                features["rwc"] = _RWC_NAMES, (res[4], res[5])
         if costes is not None:
             # Costes canonicalizes the grouped pixels in place (it snaps encoded
             # levels; idempotent), so it runs after the other families read them:
