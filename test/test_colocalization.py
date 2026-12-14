@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import warnings
+from inspect import signature
 
 import numpy as np
 import pytest
@@ -766,3 +767,16 @@ def test_narrow_float_threshold_on_integer_images(name, thr, dtype, monkeypatch)
     else:
         forbid(monkeypatch, nb, "_run")
     numba_function(name)(first, second, masks, thr=thr)
+
+
+@requires_numba
+@pytest.mark.parametrize("name", [*NAMES, "costes"])
+def test_numba_signature_matches_numpy(name):
+    """Both backends take the same parameters, in the same order, kinds and defaults."""
+
+    def params(fn):
+        return [(p.name, p.kind, p.default) for p in signature(fn).parameters.values()]
+
+    assert params(numba_function(name)) == params(
+        getattr(ref, f"get_correlation_{name}")
+    )
