@@ -1,0 +1,54 @@
+{
+  "cellprofiler": "4.2.8",
+  "module": "MeasureObjectIntensityDistribution",
+  "python": "3.9.16 (main, Dec  6 2022, 18:36:13) \n[GCC 11.3.0]",
+  "affinity": [
+    184
+  ],
+  "packages": {
+    "numpy": "1.23.3",
+    "scipy": "1.9.1",
+    "centrosome": "1.2.3",
+    "scikit-image": "0.19.3"
+  },
+  "fixtures": {
+    "tied_disconnected_scaled": [
+      "invalid value encountered in divide"
+    ],
+    "tied_disconnected_unscaled": [
+      "invalid value encountered in divide"
+    ],
+    "empty_scaled": [],
+    "empty_unscaled": [],
+    "single_pixel_scaled": [
+      "invalid value encountered in divide"
+    ],
+    "single_pixel_unscaled": [
+      "invalid value encountered in divide"
+    ],
+    "zero_scaled": [
+      "invalid value encountered in divide"
+    ],
+    "zero_unscaled": [
+      "invalid value encountered in divide"
+    ],
+    "negative_scaled": [
+      "invalid value encountered in divide"
+    ],
+    "negative_unscaled": [
+      "invalid value encountered in divide"
+    ],
+    "nonfinite_scaled": [
+      "invalid value encountered in divide"
+    ],
+    "nonfinite_unscaled": [
+      "invalid value encountered in divide"
+    ],
+    "border_scaled": [
+      "invalid value encountered in divide"
+    ],
+    "border_unscaled": [
+      "invalid value encountered in divide"
+    ]
+  }
+}

@@ -122,6 +122,21 @@ def test_legacy_matches_unmodified_centrosome(measurement, feature, scene, degre
     assert_features_equal(actual, expected)
 
 
+def test_legacy_keeps_pixels_on_the_circle(measurement, feature):
+    # The corners of a 7x5 rectangle have r² of exactly 1.0, which the strict legacy
+    # cutoff keeps; a fused multiply-add in r² rounds them just outside.
+    masks = np.zeros((9, 7), dtype=np.int32)
+    masks[1:8, 1:6] = 1
+    pixels = np.random.default_rng(0).random(masks.shape)
+    expected = (
+        shape_reference(masks, 9, legacy_boundary=True)
+        if feature == "zernike"
+        else radial_reference(masks, pixels, 9, legacy_boundary=True)
+    )
+    actual = measurement(masks, pixels, 9, legacy_boundary=True)
+    assert_features_equal(actual, expected)
+
+
 def test_default_is_corrected_and_legacy_changes_boundary_membership(
     measurement,
     feature,
@@ -189,24 +204,20 @@ def test_featurizer_forwards_boundary_policy(
 ):
     masks, pixels = scene
     expected = measurement(masks, pixels, legacy_boundary=legacy_boundary)
-    previous = cp_measure._ACCELERATOR
-    try:
-        cp_measure.set_accelerator(None if backend == "numpy" else "numba")
-        config = make_featurizer_config(
-            ["DNA"],
-            **{
-                **ALL_OFF,
-                feature: True,
-                feature + "_params": {"legacy_boundary": legacy_boundary},
-            },
-        )
-        values, columns, rows = featurize(
-            pixels[None, None],
-            masks[None, None],
-            config,
-        )
-    finally:
-        cp_measure.set_accelerator(previous)
+    cp_measure.set_accelerator(None if backend == "numpy" else "numba")
+    config = make_featurizer_config(
+        ["DNA"],
+        **{
+            **ALL_OFF,
+            feature: True,
+            feature + "_params": {"legacy_boundary": legacy_boundary},
+        },
+    )
+    values, columns, rows = featurize(
+        pixels[None, None],
+        masks[None, None],
+        config,
+    )
     assert len(rows) == 2
     assert len(columns) == len(expected)
     np.testing.assert_allclose(

@@ -12,6 +12,8 @@ jobs:
   test:
     name: Test on ${{ matrix.os }} with Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash -e {0}
@@ -20,6 +22,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # macOS runners are scarce; test it on the newest Python only.
+        exclude:
+          - os: macos-latest
+            python-version: "3.11"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.13"
 
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +40,87 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install nox
         run: uv tool install nox
+      # numba validates its cache by each source file's mtime but not by the files a
+      # kernel calls into, so restore only for byte-identical sources (no restore-keys)
+      # and give them a fixed mtime. Any change under src/ compiles everything again.
+      # numba also keys each entry on the host CPU, which varies between runners, so
+      # compile for a generic CPU to make the cache portable.
+      - name: Fix source mtimes for the numba cache
+        run: find src -name '*.py' -exec touch -t 200001010000 {} +
+      - name: Restore numba cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/numba-cache
+          key: numba-generic-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('src/**/*.py', 'pyproject.toml') }}
       - name: Run tests
+        env:
+          NUMBA_CACHE_DIR: ${{ runner.temp }}/numba-cache
+          NUMBA_CPU_NAME: generic
         run: nox -s "tests-${{ matrix.python-version }}"
+      - name: Save coverage report
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-default
+          path: coverage.xml
+          if-no-files-found: error
+          overwrite: true
+
+  upload-coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: coverage-default
+      - name: Upload coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ./coverage.xml
+          disable_search: true
+          fail_ci_if_error: true
+          use_oidc: true
+          flags: default
+
+  # Covers the numba kernels' Python source, which compiled runs don't trace.
+  # Slow and not a required check.
+  coverage-numba-off:
+    name: Coverage with numba JIT disabled
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      id-token: write # for codecov OIDC
+      contents: read
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.14"
+      - name: Install nox
+        run: uv tool install nox
+      - name: Run tests
+        env:
+          NUMBA_DISABLE_JIT: "1"
+        run: nox -s tests-3.14
+      - name: Upload coverage
+        # Upload what was covered even when a test fails.
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ./coverage.xml
+          disable_search: true
+          fail_ci_if_error: false
+          use_oidc: true
+          flags: numba-off
 
   mypy:
     name: Mypy with Python ${{ matrix.python-version }}

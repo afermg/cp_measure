@@ -292,7 +292,7 @@ def test_mixed_dtype_batch_uses_common_precision(container, precision):
 
 
 @pytest.mark.parametrize("is_3d", [False, True], ids=["2d", "3d"])
-def test_featurizer_batch_matches_numpy(monkeypatch, is_3d):
+def test_featurizer_batch_matches_numpy(is_3d):
     """Exercise the rebased backend through #106's explicit batch interface."""
     scenes = [_scene(seed=0), _scene(n=3, seed=1)]
     masks = numpy.stack([m for m, _ in scenes])[:, None]
@@ -307,11 +307,11 @@ def test_featurizer_batch_matches_numpy(monkeypatch, is_3d):
         granularity_params={"element_size": 2, "granular_spectrum_length": 3},
     )
     image_before, masks_before = image.copy(), masks.copy()
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", None)
+    cp_measure.set_accelerator(None)
     expected, columns, rows = featurize(
         image, masks, config, is_3d=is_3d, image_ids=["A", "B"]
     )
-    monkeypatch.setattr(cp_measure, "_ACCELERATOR", "numba")
+    cp_measure.set_accelerator("numba")
     actual, actual_columns, actual_rows = featurize(
         image, masks, config, is_3d=is_3d, image_ids=["A", "B"]
     )
@@ -377,6 +377,18 @@ def test_3d_matches_baseline(sub, img, dtype, precision):
         precision=precision,
     )
     _assert_same_or_same_error(mask, pixels, **params)
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("dtype", [numpy.uint8, numpy.uint64, ">i4"])
+def test_label_dtypes_match_int32(ndim, dtype):
+    # The kernels read the caller's labels where they fit intp (uint64 is cast:
+    # bincount rejects it); every dtype gives the int32 values bit for bit.
+    mask, pixels = _scene() if ndim == 2 else _volume()
+    expected = gran_numba(mask, pixels)
+    actual = gran_numba(mask.astype(dtype), pixels)
+    for key in expected:
+        numpy.testing.assert_array_equal(actual[key], expected[key], err_msg=key)
 
 
 @pytest.mark.parametrize("shape", [(1, 17, 15), (2, 17, 15), (3, 1, 15), (4, 7, 17)])
@@ -446,39 +458,36 @@ def test_invalid_zero_signal_policy(granularity, policy, batched):
 @pytest.mark.parametrize("policy", ["nan", "epsilon_floor"])
 def test_zero_signal_policy_batch_and_featurizer(backend, ndim, policy):
     cp_measure.set_accelerator(backend)
-    try:
-        shape = (32, 32) if ndim == 2 else (3, 32, 32)
-        mask = numpy.ones(shape, dtype=numpy.int32)
-        pixels = numpy.zeros(shape, dtype=numpy.float32)
-        params = dict(
-            zero_signal_policy=policy,
-            granular_spectrum_length=2,
-            element_size=2,
-            subsample_size=1,
-            image_sample_size=1,
-        )
-        granularity = gran_numpy if backend is None else gran_numba
-        batch = granularity([mask, mask], [pixels, pixels], **params)
-        for result in batch:
-            for values in result.values():
-                if policy == "nan":
-                    assert numpy.isnan(values).all()
-                else:
-                    assert (values == 0).all()
-        flags = {**ALL_OFF, "granularity": True}
-        config = make_featurizer_config(
-            ["DNA"], objects=["Cells"], granularity_params=params, **flags
-        )
-        values, _, _ = featurize(
-            numpy.stack([pixels, pixels])[:, None],
-            numpy.stack([mask, mask])[:, None],
-            config,
-            is_3d=ndim == 3,
-        )
-        assert values.shape == (2, 2)
-        if policy == "nan":
-            assert numpy.isnan(values).all()
-        else:
-            assert (values == 0).all()
-    finally:
-        cp_measure.set_accelerator(None)
+    shape = (32, 32) if ndim == 2 else (3, 32, 32)
+    mask = numpy.ones(shape, dtype=numpy.int32)
+    pixels = numpy.zeros(shape, dtype=numpy.float32)
+    params = dict(
+        zero_signal_policy=policy,
+        granular_spectrum_length=2,
+        element_size=2,
+        subsample_size=1,
+        image_sample_size=1,
+    )
+    granularity = gran_numpy if backend is None else gran_numba
+    batch = granularity([mask, mask], [pixels, pixels], **params)
+    for result in batch:
+        for values in result.values():
+            if policy == "nan":
+                assert numpy.isnan(values).all()
+            else:
+                assert (values == 0).all()
+    flags = {**ALL_OFF, "granularity": True}
+    config = make_featurizer_config(
+        ["DNA"], objects=["Cells"], granularity_params=params, **flags
+    )
+    values, _, _ = featurize(
+        numpy.stack([pixels, pixels])[:, None],
+        numpy.stack([mask, mask])[:, None],
+        config,
+        is_3d=ndim == 3,
+    )
+    assert values.shape == (2, 2)
+    if policy == "nan":
+        assert numpy.isnan(values).all()
+    else:
+        assert (values == 0).all()

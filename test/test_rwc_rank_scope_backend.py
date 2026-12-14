@@ -2,14 +2,14 @@
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 import cp_measure
 from cp_measure import bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.core import measurecolocalization as ref
 from test_rwc_rank_scope import same, scene
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -40,11 +40,10 @@ def test_scope_parity_and_immutability(dtype, scope, precision, shape):
     for key in expected:
         assert isinstance(actual[key], np.ndarray)
         assert actual[key].dtype == np.float64
-        tolerance = (
-            1e-6
-            if dtype == np.float32 and precision == "input" and scope == "object"
-            else 1e-12
-        )
+        if scope == "object_set":
+            np.testing.assert_array_equal(actual[key], expected[key])
+            continue
+        tolerance = 1e-6 if dtype == np.float32 and precision == "input" else 1e-12
         np.testing.assert_allclose(
             actual[key], expected[key], rtol=tolerance, atol=1e-12
         )
@@ -90,25 +89,22 @@ def test_object_set_bulk_and_featurizer_forwarding(dtype, precision):
         correlation_rwc_params={"rank_scope": "object_set", "precision": precision},
     )
     images, masks = np.stack([a, b])[None], labels[None, None]
-    try:
-        cp_measure.set_accelerator(None)
-        expected = featurize(images, masks, config)
-        cp_measure.set_accelerator("numba")
-        raw = bulk.get_correlation_measurements(sanitize=False)["rwc"]
-        assert "numba" in raw.__module__
-        assert same(
-            bulk.get_correlation_measurements()["rwc"](
-                a, b, labels, rank_scope="object_set", precision=precision
-            ),
-            ref.get_correlation_rwc(
-                a, b, labels, rank_scope="object_set", precision=precision
-            ),
-        )
-        actual = featurize(images, masks, config)
-        assert actual[1:] == expected[1:]
-        np.testing.assert_array_equal(actual[0], expected[0])
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator(None)
+    expected = featurize(images, masks, config)
+    cp_measure.set_accelerator("numba")
+    raw = bulk.get_correlation_measurements(sanitize=False)["rwc"]
+    assert "numba" in raw.__module__
+    assert same(
+        bulk.get_correlation_measurements()["rwc"](
+            a, b, labels, rank_scope="object_set", precision=precision
+        ),
+        ref.get_correlation_rwc(
+            a, b, labels, rank_scope="object_set", precision=precision
+        ),
+    )
+    actual = featurize(images, masks, config)
+    assert actual[1:] == expected[1:]
+    np.testing.assert_array_equal(actual[0], expected[0])
 
 
 def test_scope_validation_and_nonfinite_foreground():
@@ -122,3 +118,25 @@ def test_scope_validation_and_nonfinite_foreground():
         get_correlation_rwc(a, b, labels, rank_scope="object_set")
     with pytest.raises(ValueError, match="(same|matching) shape"):
         get_correlation_rwc(a, b, labels[None], rank_scope="object_set")
+
+
+@pytest.mark.parametrize("dtype", ["<f4", ">f8"])
+def test_object_set_runs_compiled(monkeypatch, dtype):
+    """Above 2**16 foreground pixels (radix ranks), big-endian too, without the
+    reference; ties and -0.0 (ranked with 0.0) included."""
+    from cp_measure.core.numba.measurecolocalization import get_correlation_rwc
+
+    rng = np.random.default_rng(7)
+    labels = rng.integers(0, 40, (320, 320)).astype(np.int32)
+    first = (rng.integers(0, 3000, labels.shape) / 4095).astype(dtype)
+    second = rng.random(labels.shape).astype(dtype)
+    first[::9, ::7] = -0.0
+    expected = ref.get_correlation_rwc(first, second, labels, rank_scope="object_set")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("object-set ranks must run in the fused kernel")
+
+    monkeypatch.setattr(ref, "_rwc_object_set", forbidden)
+    assert same(
+        get_correlation_rwc(first, second, labels, rank_scope="object_set"), expected
+    )

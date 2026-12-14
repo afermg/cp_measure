@@ -1,5 +1,9 @@
 """The fused numba Zernike kernel vs centrosome's basis plus a segment sum."""
 
+import os
+import subprocess
+import sys
+
 import centrosome.zernike
 import numpy
 import pytest
@@ -68,3 +72,69 @@ def test_enclosing_circles_match_centrosome(seed):
         numpy.testing.assert_array_equal(numpy.isnan(got_c), numpy.isnan(want_c))
         numpy.testing.assert_allclose(got_c, want_c, rtol=0, atol=1e-12)
         numpy.testing.assert_allclose(got_r, want_r, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("legacy_boundary", [False, True])
+def test_object_moments_do_not_depend_on_other_objects(legacy_boundary):
+    """Each object's sums are taken over its own pixels in a fixed order, so removing
+    another object, or changing its size, leaves them bit for bit unchanged."""
+    pytest.importorskip("numba")
+    from cp_measure.core.numba._zernike import zernike_moments_per_object
+
+    rng = numpy.random.default_rng(7)
+    labels = numpy.zeros((80, 160), numpy.intp)
+    labels[10:13, 5 : 5 + 37] = 1  # a strip ahead of the others in label order
+    yy, xx = numpy.mgrid[:80, :160]
+    labels[(yy - 40) ** 2 / 300 + (xx - 60) ** 2 / 500 < 1] = 2
+    labels[(yy - 50) ** 2 / 200 + (xx - 125) ** 2 / 150 < 1] = 3
+    pixels = [rng.random(labels.shape)]
+    indexes = centrosome.zernike.get_zernike_indexes(10)
+    coeffs = zernike_coeffs(indexes)
+    full = zernike_moments_per_object(
+        labels, pixels, coeffs, legacy_boundary=legacy_boundary
+    )
+    shorter = labels.copy()
+    shorter[10:13, 30:42] = 0  # strip of another length
+    fewer = labels.copy()
+    fewer[labels == 3] = 0
+    for other in (shorter, fewer):
+        part = zernike_moments_per_object(
+            other, pixels, coeffs, legacy_boundary=legacy_boundary
+        )
+        for k in (1, 2) if other is shorter else (0, 1):
+            numpy.testing.assert_array_equal(part[0][:, k], full[0][:, k])
+            numpy.testing.assert_array_equal(part[1][:, k], full[1][:, k])
+
+
+def test_compiled_and_cached_kernels_agree(tmp_path):
+    """Intent: results must not depend on whether numba compiled the kernel in this
+    process or loaded it from its disk cache (fastmath ``contract`` made them
+    differ). The first run compiles into an empty cache, the second loads it."""
+    code = """
+import sys
+import centrosome.zernike
+import numpy
+from cp_measure.core.numba import _zernike
+yy, xx = numpy.mgrid[:96, :96]
+labels = numpy.zeros((96, 96), numpy.intp)
+for k, (cy, cx, r) in enumerate([(20, 20, 15), (60, 30, 18), (40, 70, 22), (80, 80, 9)]):
+    labels[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = k + 1
+coeffs = _zernike.zernike_coeffs(centrosome.zernike.get_zernike_indexes(10))
+vr, vi, _, _ = _zernike._shape_sums(labels, *coeffs)
+numpy.save(sys.argv[1], numpy.concatenate([vr, vi]))
+"""
+    # x86-64's generic CPU (as CI sets) has no FMA, so compile for the host CPU; and
+    # compile at all, even when the parent run disables the JIT.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("NUMBA_CPU_") and k != "NUMBA_DISABLE_JIT"
+    }
+    env["NUMBA_CACHE_DIR"] = str(tmp_path / "cache")
+    for run in ("compiled", "cached"):
+        subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path / run)], env=env, check=True
+        )
+    numpy.testing.assert_array_equal(
+        numpy.load(tmp_path / "compiled.npy"), numpy.load(tmp_path / "cached.npy")
+    )

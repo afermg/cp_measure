@@ -4,9 +4,8 @@ import mahotas.features
 import numpy as np
 import pytest
 
-from cp_measure._detect import HAS_NUMBA
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+from conftest import requires_numba
 
 # Variance and Correlation use the centred form where mahotas uses the raw
 # dot(px, k**2) - ux**2, which loses up to ~1e-6 relative to cancellation on
@@ -94,3 +93,19 @@ def test_constant_crop_matches_mahotas(size, scale):
     np.testing.assert_array_equal(got[:, 2], 1.0)  # Correlation
     np.testing.assert_array_equal(got[:, 11], 0.0)  # InfoMeas1
     _assert_features_close(got, exp)
+
+
+@requires_numba
+def test_grey_level_255_without_jit():
+    """Grey level 255 must not wrap ``fm1`` when the kernel runs as plain Python
+    (``NUMBA_DISABLE_JIT``), where NumPy 2 keeps ``uint8 + 1`` as uint8."""
+    from cp_measure.core.numba._texture import DELTAS_2D, haralick_object
+
+    crop = np.random.default_rng(0).integers(0, 256, (12, 12)).astype(np.uint8)
+    crop[0, 0] = 255
+    # With NUMBA_DISABLE_JIT the kernel is already a plain function.
+    kernel = getattr(haralick_object, "py_func", haralick_object)
+    got = kernel(np.ascontiguousarray(crop[np.newaxis]), DELTAS_2D)
+    _assert_features_close(
+        got, mahotas.features.haralick(crop, distance=1, ignore_zeros=True)
+    )

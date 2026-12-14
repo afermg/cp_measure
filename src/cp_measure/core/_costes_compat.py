@@ -20,13 +20,18 @@ def _threshold_scalar(pixels, threshold):
     return pixels.dtype.type(threshold)
 
 
+CONSTANT_INPUT = (
+    "An input array is constant; the correlation coefficient is not defined."
+)
+
+
 def _pearson(first, second):
     """SciPy 1.9 Pearson coefficient arithmetic, without the unused p-value."""
     if first.size < 2:
         raise ValueError("Pearson requires at least two paired pixels")
     if numpy.ptp(first) == 0 or numpy.ptp(second) == 0:
         warnings.warn(
-            "An input array is constant; the correlation coefficient is not defined.",
+            CONSTANT_INPUT,
             scipy.stats.ConstantInputWarning,
             stacklevel=3,
         )
@@ -52,6 +57,11 @@ def _pearson(first, second):
 
 
 def _regression(first, second):
+    return _regression_line(*_regression_moments(first, second))
+
+
+def _regression_moments(first, second):
+    """Means, variances and covariance of the pixels nonzero in either channel."""
     selected = (first > 0) | (second > 0)
     first, second = first[selected], second[selected]
     first_var = numpy.var(first, ddof=1)
@@ -60,6 +70,12 @@ def _regression(first, second):
     second_mean = numpy.mean(second)
     sum_var = numpy.var(first + second, ddof=1)
     covariance = numpy.float64(0.5) * (sum_var - (first_var + second_var))
+    return first_mean, second_mean, first_var, second_var, covariance
+
+
+def _regression_line(first_mean, second_mean, first_var, second_var, covariance):
+    """Orthogonal regression ``(slope, intercept)``; a zero covariance divides by
+    zero."""
     difference = second_var - first_var
     numerator = difference + numpy.sqrt(
         difference * difference + 4 * (covariance * covariance)

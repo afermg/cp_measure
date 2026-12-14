@@ -9,12 +9,11 @@ k in isolation), and the 2D-only / batch / invalid-input paths.
 import numpy as np
 import pytest
 
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.core.measureobjectintensitydistribution import (
     get_radial_distribution as ref,
 )
 
-requires_numba = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+from conftest import requires_numba
 
 
 def _numba():
@@ -328,17 +327,14 @@ def test_layout_label_remapping_and_input_immutability(layout, scaled):
         masks, pixels = masks[::-1, ::-1], pixels[::-1, ::-1]
     before = masks.copy(), pixels.copy()
     kwargs = dict(scaled=scaled, bin_count=5, maximum_radius=7)
-    try:
-        set_accelerator(None)
-        expected = bulk.get_core_measurements()["radial_distribution"](
-            labels=masks, pixels=pixels, **kwargs
-        )
-        set_accelerator("numba")
-        got = bulk.get_core_measurements()["radial_distribution"](
-            labels=masks, pixels=pixels, **kwargs
-        )
-    finally:
-        set_accelerator(None)
+    set_accelerator(None)
+    expected = bulk.get_core_measurements()["radial_distribution"](
+        labels=masks, pixels=pixels, **kwargs
+    )
+    set_accelerator("numba")
+    got = bulk.get_core_measurements()["radial_distribution"](
+        labels=masks, pixels=pixels, **kwargs
+    )
     assert list(got) == list(expected)
     for key in got:
         assert got[key].dtype == expected[key].dtype == np.float64
@@ -399,13 +395,10 @@ def test_featurizer_radial_label_ids_columns_and_immutability():
     labels = np.stack([masks, masks])[:, None]
     before = images.copy(), labels.copy()
     config = make_featurizer_config(["DNA"], **{**ALL_OFF, "radial_distribution": True})
-    try:
-        set_accelerator(None)
-        expected = featurize(images, labels, config, image_ids=["a", "b"])
-        set_accelerator("numba")
-        got = featurize(images, labels, config, image_ids=["a", "b"])
-    finally:
-        set_accelerator(None)
+    set_accelerator(None)
+    expected = featurize(images, labels, config, image_ids=["a", "b"])
+    set_accelerator("numba")
+    got = featurize(images, labels, config, image_ids=["a", "b"])
     assert got[1] == expected[1]
     assert len(got[1]) == 12
     assert (

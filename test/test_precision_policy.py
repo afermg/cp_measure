@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 import cp_measure
-from cp_measure.featurizer import featurize, make_featurizer_config
-from conftest import ALL_OFF
+from cp_measure.featurizer import featurize
+from conftest import featurizer_config
 
 
 def modules(backend):
@@ -38,27 +38,20 @@ def test_invalid_precision_rejected_even_without_objects(backend, metric):
 
 @pytest.mark.parametrize("backend", ["numpy", "numba"])
 @pytest.mark.parametrize("precision", [None, "input", "float64"])
-def test_featurizer_precision_forwarding_and_config_roundtrip(
-    monkeypatch, backend, precision
-):
+def test_featurizer_precision_forwarding_and_config_roundtrip(backend, precision):
     coloc, gran = modules(backend)
-    monkeypatch.setattr(
-        cp_measure, "_ACCELERATOR", None if backend == "numpy" else "numba"
-    )
+    cp_measure.set_accelerator(None if backend == "numpy" else "numba")
     pixels = np.random.default_rng(51).random((2, 40, 40)).astype(np.float32)
     masks = np.ones((40, 40), np.int32)
     pixels.setflags(write=False)
     masks.setflags(write=False)
     params = {} if precision is None else {"precision": precision}
     gran_params = {"granular_spectrum_length": 2, **params}
-    config = make_featurizer_config(
+    config = featurizer_config(
         ["A", "B"],
-        **{
-            **ALL_OFF,
-            "granularity": True,
-            "correlation_manders_fold": True,
-            "correlation_rwc": True,
-        },
+        "granularity",
+        "correlation_manders_fold",
+        "correlation_rwc",
         granularity_params=gran_params,
         correlation_manders_fold_params=params,
         correlation_rwc_params=params,

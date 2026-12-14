@@ -5,14 +5,14 @@ import warnings
 
 import numpy as np
 import pytest
+from conftest import requires_numba
 
 import cp_measure
 from cp_measure import bulk
-from cp_measure._detect import HAS_NUMBA
 from cp_measure.core import measurecolocalization as ref
 from test_costes import FIXTURES, arrays
 
-pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="numba not installed")
+pytestmark = requires_numba
 MODES = (ref.M_FASTER, ref.M_FAST, ref.M_ACCURATE)
 
 
@@ -287,19 +287,16 @@ def test_costes_bulk_and_featurizer_forwarding(is_3d, precision, scope):
             "scope": scope,
         },
     )
-    try:
-        cp_measure.set_accelerator(None)
-        expected = featurize(images, labels, config, is_3d=is_3d)
-        cp_measure.set_accelerator("numba")
-        assert (
-            "numba"
-            in bulk.get_correlation_measurements(sanitize=False)["costes"].__module__
-        )
-        actual = featurize(images, labels, config, is_3d=is_3d)
-        assert actual[1:] == expected[1:]
-        np.testing.assert_allclose(actual[0], expected[0], rtol=1e-12, atol=1e-12)
-    finally:
-        cp_measure.set_accelerator(None)
+    cp_measure.set_accelerator(None)
+    expected = featurize(images, labels, config, is_3d=is_3d)
+    cp_measure.set_accelerator("numba")
+    assert (
+        "numba"
+        in bulk.get_correlation_measurements(sanitize=False)["costes"].__module__
+    )
+    actual = featurize(images, labels, config, is_3d=is_3d)
+    assert actual[1:] == expected[1:]
+    np.testing.assert_allclose(actual[0], expected[0], rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -579,7 +576,9 @@ def test_costes_image_kernel_returns_pixels_only_for_replays():
     chunk = numpy_sum_chunk()
     for defer, replayed in ((True, True), (False, False)):
         a, b = (tie[:, i : i + 1] / 255 for i in (0, 1))
-        got = costes_faster_image(masks, a, b, 255.0, defer, chunk)
+        got = costes_faster_image(
+            masks, a, b, np.empty(0, np.int64), 255.0, defer, chunk
+        )
         g1, g2, offsets = group_pairs(masks, a, b)
         expected = costes_faster(g1, g2, offsets, 255.0, defer, chunk)
         for value, want in zip(got[:3], expected[:3]):
