@@ -22,11 +22,13 @@ Example
 
 from __future__ import annotations
 
+import functools
 import inspect
 import itertools
 import warnings
+from collections import Counter
 from collections.abc import Callable
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 
@@ -58,9 +60,58 @@ _CORRELATION_FEATURE_NAMES = (
 )
 
 
+def _feature_rows(output) -> tuple[tuple, Any]:
+    """``(names, rows)`` of one measurement output: a feature dict, or the
+    ``(names, values)`` form of the numba drivers (``values`` a ``(features,
+    objects)`` array or one array per name), which skips a dict entry per feature."""
+    if isinstance(output, tuple):
+        return output
+    return tuple(output), list(output.values())
+
+
+def _fill_block(groups, n_columns: int, n_objects: int, object_name: str):
+    """One item's ``(objects, features)`` block, written in place from its
+    ``(suffix, names, rows)`` groups: a ``(features, objects)`` array is one slice
+    copy (a copy per feature held the GIL for most of the assembly on a many-core
+    batch), and a dict's features one row each, as before."""
+    block = np.empty((n_columns, n_objects))
+    start = 0
+    for suffix, names, rows in groups:
+        stop = start + len(names)
+        if isinstance(rows, np.ndarray) and rows.ndim == 2:
+            if rows.shape != (len(names), n_objects):
+                raise RuntimeError(
+                    f"features {[n + suffix for n in names[:2]]}... have the wrong "
+                    f"shape {rows.shape} for object {object_name!r} — this is a bug "
+                    f"in cp_measure"
+                )
+            block[start:stop] = rows
+        else:
+            for j, (name, values) in enumerate(zip(names, rows, strict=True)):
+                if np.ndim(values) != 1 or len(values) != n_objects:
+                    raise RuntimeError(
+                        f"feature {name + suffix!r} has the wrong length for "
+                        f"object {object_name!r} — this is a bug in cp_measure"
+                    )
+                block[start + j] = values
+        start = stop
+    return block.T
+
+
+def _check_unique(columns: list[str]) -> None:
+    """Reject channel names that give two features the same column name."""
+    repeated = [name for name, n in Counter(columns).items() if n > 1]
+    if repeated:
+        raise ValueError(
+            f"{len(repeated)} feature columns appear more than once, e.g. "
+            f"{repeated[0]!r}: give the channels names that stay distinct when "
+            f"joined with '__'"
+        )
+
+
 def _batch_results(
-    results: list[dict[str, np.ndarray]], size: int, *, expected_rows: int | None = None
-) -> list[tuple[dict[str, np.ndarray], ...]]:
+    results: list, size: int, *, expected_rows: int | None = None
+) -> list[tuple]:
     """Group results without copying their arrays; reject incomplete rows on Python 3.11+."""
     if size < 1:
         raise ValueError("batch size must be positive")
@@ -272,6 +323,7 @@ def _featurize_batch(
     outputs from them, so columns keep their place.
     """
     n_ch = len(channels)
+    block_forms = _block_forms()
     out: dict[int, tuple[list[np.ndarray], list[tuple]]] = {
         b: ([], []) for b in batch_idx
     }
@@ -343,7 +395,12 @@ def _featurize_batch(
         ]
         if not items:
             continue
-        results: list[dict[str, np.ndarray]] = [{} for _ in items]
+        # Per item, ``(suffix, names, rows)`` per measurement output, in column
+        # order; the column names are built from the first item only.
+        groups: list[list[tuple[str, tuple, Any]]] = [[] for _ in items]
+
+        def add(i, output, suffix=""):
+            groups[i].append((suffix, *_feature_rows(output)))
 
         def measure_pairs(func, params, pairs):
             return _batch_results(
@@ -364,10 +421,17 @@ def _featurize_batch(
         fused: dict[Callable, list] = {}
 
         def measure(func, *args, **params):
-            if func not in fused:
-                return func(*args, **params)
-            out = fused.pop(func)
-            return out() if callable(out) else out
+            if func in fused:
+                out = fused.pop(func)
+                return out() if callable(out) else out
+            # (names, values) instead of a dict per image, also through a partial
+            # (the bulk registries bind ``legacy`` that way)
+            base = func.func if isinstance(func, functools.partial) else func
+            if base in block_forms:
+                if base is not func:
+                    args, params = (*func.args, *args), {**func.keywords, **params}
+                return block_forms[base](*args, **params)
+            return func(*args, **params)
 
         if granularity_out is not None:
             fused[fused_granularity[2]["granularity"]] = [
@@ -418,8 +482,8 @@ def _featurize_batch(
         # per feature over the whole batch.
         for func, params in shape_feats:
             outputs = measure(func, [clean for _, clean, _ in items], None, **params)
-            for result, output in zip(results, outputs, strict=True):
-                result.update(output)
+            for i, output in zip(range(len(items)), outputs, strict=True):
+                add(i, output)
 
         # One call per channel feature, returned channel-major (image i, channel c).
         # Reshape each flat result to one row of n_ch per image, so the scatter
@@ -438,11 +502,10 @@ def _featurize_batch(
             )
             for func, params in (channel_feats if n_ch else [])
         ]
-        for i, result in enumerate(results):
+        for i in range(len(items)):
             for c, ch_name in enumerate(channels):
                 for channel_rows in per_feature:
-                    for key, values in channel_rows[i][c].items():
-                        result[f"{key}__{ch_name}"] = values
+                    add(i, channel_rows[i][c], f"__{ch_name}")
 
         # One call per correlation feature, returned pair-major (image i, pair p);
         # reshaped to one row of len(pairs) per image so the scatter indexes [i][p].
@@ -451,34 +514,25 @@ def _featurize_batch(
             if not pairs:
                 continue
             pair_rows = measure_pairs(func, params, pairs)
-            for i, result in enumerate(results):
+            for i in range(len(items)):
                 for p, (ch_i, ch_j) in enumerate(pairs):
-                    for key, values in pair_rows[i][p].items():
-                        result[f"{key}__{channels[ch_i]}__{channels[ch_j]}"] = values
+                    add(i, pair_rows[i][p], f"__{channels[ch_i]}__{channels[ch_j]}")
 
         # Every item uses the same feature lists, and all measurement functions
-        # return plain dicts in a deterministic order, so the columns must match.
-        for result, (b, _, ids) in zip(results, items):
+        # return their features in a deterministic order, so the names must match.
+        for item_groups, (b, _, ids) in zip(groups, items):
+            layout = [(suffix, names) for suffix, names, _ in item_groups]
             if columns is None:
-                columns = list(result)
-            elif list(result) != columns:
+                columns = [f"{n}{suffix}" for suffix, names in layout for n in names]
+                first_layout = layout
+                _check_unique(columns)
+            elif layout != first_layout:
                 raise RuntimeError(
                     f"feature keys for object {object_name!r} differ from "
                     f"the first object — this is a bug in cp_measure"
                 )
             blocks, rows = out[b]
-            # One feature per row of a preallocated array, then transposed:
-            # column_stack over ~1000 columns was a large share of the time the
-            # calling thread spends with the GIL on a many-core batch.
-            block = np.empty((len(columns), len(ids)))
-            for j, key in enumerate(columns):
-                if np.ndim(result[key]) != 1 or len(result[key]) != len(ids):
-                    raise RuntimeError(
-                        f"feature {key!r} has the wrong length for object "
-                        f"{object_name!r} — this is a bug in cp_measure"
-                    )
-                block[j] = result[key]
-            blocks.append(block.T)
+            blocks.append(_fill_block(item_groups, len(columns), ids.size, object_name))
             rows.extend(
                 zip(itertools.repeat(image_ids[b]), itertools.repeat(object_name), ids)
             )
@@ -537,6 +591,13 @@ def featurize(
         Feature column names (identical across batch items).
     rows : list[tuple]
         One ``(image_id, object_name, label)`` per row.
+
+    Raises
+    ------
+    ValueError
+        If two feature columns would get the same name, e.g. channels ``"A"`` and
+        ``"B__C"`` against ``"A__B"`` and ``"C"`` in a correlation pair. Give the
+        channels names that stay distinct once joined with ``__``.
     """
     _validate_batch_inputs(image, masks, is_3d)
     batch_size = image.shape[0]
@@ -810,6 +871,25 @@ def _fused_granularity(config: dict, core_funcs: dict) -> _Fused | None:
     from cp_measure.core.numba.measuregranularity import _granularity_shared
 
     return _granularity_shared, config["granularity_params"], funcs
+
+
+def _block_forms() -> dict[Callable, Callable]:
+    """The numba families whose batch driver can return ``(names, values)`` per
+    image (see :func:`_block`), keyed by their public function. Empty unless the
+    numba backend is selected."""
+    from cp_measure import _ACCELERATOR
+
+    if _ACCELERATOR != "numba":
+        return {}
+    from cp_measure.core.numba import measureobjectintensity as intensity
+    from cp_measure.core.numba import measureobjectintensitydistribution as radial
+    from cp_measure.core.numba import measuretexture as texture
+
+    return {
+        radial.get_radial_distribution: radial._radial_distribution_blocks,
+        intensity.get_intensity: intensity._intensity_blocks,
+        texture.get_texture: texture._texture_blocks,
+    }
 
 
 def _fused_costes(corr_feats: list[_CorrelationFeature]) -> _Fused | None:

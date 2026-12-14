@@ -1,3 +1,4 @@
+import functools
 from typing import Callable, Optional
 
 from numpy.typing import NDArray
@@ -11,7 +12,7 @@ from cp_measure.primitives._moments import (
     moment_feature_dict,
     spatial_moments_2d,
 )
-from cp_measure.primitives.shapes import as_2d, batch_dispatch
+from cp_measure.primitives.shapes import as_2d, batch_dispatch, feature_dict
 from cp_measure._hull import convex_hulls
 from cp_measure.utils import _zernike_scores, get_zernike_indexes
 
@@ -1055,11 +1056,20 @@ def _zernike_features(
     zernike_indexes: NDArray[numpy.integer],
 ) -> dict[str, NDArray[numpy.floating]]:
     """Name and normalise the moment sums; shared with the numba backend."""
+    return feature_dict(_zernike_block(real_sums, imag_sums, radii, zernike_indexes))
+
+
+def _zernike_block(real_sums, imag_sums, radii, zernike_indexes):
+    """:func:`_zernike_features` as ``(names, (features, objects) array)``."""
     areas = numpy.pi * radii * radii
     with numpy.errstate(divide="ignore", invalid="ignore"):
         score = numpy.sqrt(real_sums**2 + imag_sums**2) / areas[:, numpy.newaxis]
+    return _zernike_names(tuple(map(tuple, zernike_indexes.tolist()))), score.T
 
-    return {f"Zernike_{n}_{m}": score[:, i] for i, (n, m) in enumerate(zernike_indexes)}
+
+@functools.cache
+def _zernike_names(indexes: tuple) -> tuple[str, ...]:
+    return tuple(f"Zernike_{n}_{m}" for n, m in indexes)
 
 
 # Vertex pairs held in memory at once (about 4 MB)

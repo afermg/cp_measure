@@ -1,3 +1,5 @@
+import functools
+
 import numpy
 import numpy.ma
 import scipy.ndimage
@@ -5,7 +7,7 @@ import scipy.sparse
 from skimage.graph import MCP_Geometric
 
 from cp_measure._hull import _color_labels
-from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch
+from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch, feature_dict
 from cp_measure.utils import _zernike_scores, get_zernike_indexes
 from numpy.typing import NDArray
 
@@ -429,20 +431,34 @@ def _radial_zernike_features(
     zernike_indexes: NDArray[numpy.integer],
 ) -> dict[str, NDArray[numpy.floating]]:
     """Name and normalise the moment sums; shared with the numba backend."""
+    return feature_dict(_radial_zernike_block(vr, vi, counts, zernike_indexes))
+
+
+def _radial_zernike_block(vr, vi, counts, zernike_indexes):
+    """:func:`_radial_zernike_features` as ``(names, (features, objects) array)``:
+    each index's magnitude row, then its phase row."""
     magnitude = numpy.sqrt(vr * vr + vi * vi) / counts[:, numpy.newaxis]
     # CellProfiler convention: arctan2(real, imag), not textbook arctan2(imag, real).
     # Kept for 1:1 parity — do not "fix" the argument order.
     phase = numpy.arctan2(vr, vi)
 
-    #
-    # Results will be formatted in a dictionary with the following keys:
-    # Zernike{Magnitude|Phase}_{n}_{m}
-    # n - the radial moment of the Zernike
-    # m - the azimuthal moment of the Zernike
-    #
-    results: dict[str, NDArray[numpy.floating]] = {}
-    for i, (n, m) in enumerate(zernike_indexes):
-        results[f"{M_CATEGORY}_ZernikeMagnitude_{n}_{m}"] = magnitude[:, i]
-        results[f"{M_CATEGORY}_ZernikePhase_{n}_{m}"] = phase[:, i]
+    # Names Zernike{Magnitude|Phase}_{n}_{m}: n the radial moment, m the azimuthal.
+    values = numpy.empty(
+        (2 * magnitude.shape[1], magnitude.shape[0]),
+        numpy.result_type(magnitude, phase),
+    )
+    values[0::2] = magnitude.T
+    values[1::2] = phase.T
+    return _radial_zernike_names(tuple(map(tuple, zernike_indexes.tolist()))), values
 
-    return results
+
+@functools.cache
+def _radial_zernike_names(indexes: tuple) -> tuple[str, ...]:
+    return tuple(
+        name
+        for n, m in indexes
+        for name in (
+            f"{M_CATEGORY}_ZernikeMagnitude_{n}_{m}",
+            f"{M_CATEGORY}_ZernikePhase_{n}_{m}",
+        )
+    )

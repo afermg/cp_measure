@@ -46,7 +46,7 @@ from cp_measure.core.numba._intensity import (
     intensity_layout_2d,
 )
 from cp_measure.primitives.parallel import map_images
-from cp_measure.primitives.shapes import each_volume, memory_key, native
+from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key, native
 from cp_measure.primitives._segment_numba import (
     flatten_numba,
     inner_boundary,
@@ -107,10 +107,8 @@ def _intensity_2d(layout, pixels, edge, legacy):
     nobj = layout[0].size - 1
     out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
     fill_intensity_2d(*layout, pixels, legacy, edge, out)
-    # Each feature is a view of its own row of the buffer (rows do not overlap), so no
-    # copy is made; copying every row held the GIL for about 20 ms of a 160-image batch.
-    keys = _BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS
-    return {k: out[f] for f, k in enumerate(keys)}
+    # The names and the buffer, one row per feature: no dict or copy per feature.
+    return (_BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS), out
 
 
 def get_intensity(
@@ -128,6 +126,13 @@ def get_intensity(
     ``legacy=True`` retains the original quartiles and rank-dependent MAD;
     a singleton-Z image uses the 3D convention.
     """
+    return feature_dicts(_intensity_blocks(masks, pixels, edge_measurements, legacy))
+
+
+def _intensity_blocks(masks, pixels, edge_measurements=True, legacy=False):
+    """:func:`get_intensity` before the dict step: each 2D result is
+    ``(names, (features, objects) array)`` (the featurizer's form), each volume's a
+    dict."""
     # each_volume validates the batch once (matching shapes and rank, ragged and
     # empty rejection) and yields per-image (Z, Y, X) views, the same normalizer the
     # other numba families use, instead of a hand-rolled copy of that logic.

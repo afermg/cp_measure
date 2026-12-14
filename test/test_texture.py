@@ -97,6 +97,14 @@ def test_mask_and_pixels_shape_mismatch_raises(texture):
         texture(masks, get_rng().random((4, SIZE_2D, SIZE_2D)))
 
 
+def test_float_gray_levels_raise_after_an_integer_call(texture):
+    """A cached ``gray_levels=8`` must not let ``8.0`` through."""
+    masks, pixels = _scene()
+    texture(masks, pixels, gray_levels=8)
+    with pytest.raises(ValueError, match="Unknown format code 'd'"):
+        texture(masks, pixels, gray_levels=8.0)
+
+
 @pytest.mark.parametrize("scale", [0, -3])
 def test_non_positive_scale_raises(texture, scale):
     """A negative scale would walk the other way under a ``_-3_`` key, and
