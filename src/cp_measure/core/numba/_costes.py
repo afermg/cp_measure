@@ -1320,28 +1320,34 @@ def _grid_count_pearson(
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def costes_compat_image(
-    f, s, first, second, labels, a, b, scale, count, round1, round2
-):
-    """CellProfiler 4.2.8's image-wide Faster Costes (``_costes_compat.image_costes``)
-    for the reference's line ``a``/``b``: :func:`_bisection_steps` over the valid
-    pixel pairs ``f``/``s`` (float64), then per-label sums over the flattened image.
+def compat_search(f, s, a, b, scale, round1, round2):
+    """CellProfiler 4.2.8's image-wide Faster threshold search
+    (``_costes_compat.image_costes``) for the reference's line ``a``/``b``:
+    :func:`_bisection_steps` over the valid pixel pairs ``f``/``s`` (float64).
 
-    Returns ``(decided, num1, den1, num2, den2, joint, constant)``. ``decided`` is
-    False when a step is too close to zero (or the search did not converge); the
-    wrapper then measures the image with the reference. ``den``/``num`` sum the
-    above-threshold and jointly-above pixels in raster order, as
-    ``scipy.ndimage.sum`` does; ``constant`` reports a constant search background.
+    Returns ``(decided, thr1, thr2, constant)``. ``decided`` is False when a step is
+    too close to zero (or the search did not converge); the wrapper then measures
+    the image with the reference. ``constant`` reports a constant search background.
+    The thresholds depend on the image pair alone, so every mask type shares them.
     """
+    no_totals = np.empty(0)  # _bisection_steps computes them if it needs them
+    state = _bisection_state(a, b, scale)
+    if _bisection_steps(f, s, 0, f.size, scale, state, no_totals, True, round1, round2):
+        return False, np.nan, np.nan, False
+    thr1, thr2 = _thresholds_at(state[_VALID] - 1, a, b, scale, round1, round2)
+    return True, thr1, thr2, state[_CONSTANT] == 1.0
+
+
+@njit(cache=True, nogil=True)
+def compat_label_sums(first, second, labels, count, thr1, thr2):
+    """Per-label sums over the flattened image for :func:`compat_search`'s
+    thresholds: ``(num1, den1, num2, den2, joint)``. ``den``/``num`` sum the
+    above-threshold and jointly-above pixels in raster order, as
+    ``scipy.ndimage.sum`` does."""
     num1 = np.zeros(count)
     den1 = np.zeros(count)
     num2 = np.zeros(count)
     den2 = np.zeros(count)
-    no_totals = np.empty(0)  # _bisection_steps computes them if it needs them
-    state = _bisection_state(a, b, scale)
-    if _bisection_steps(f, s, 0, f.size, scale, state, no_totals, True, round1, round2):
-        return False, num1, den1, num2, den2, False, False
-    thr1, thr2 = _thresholds_at(state[_VALID] - 1, a, b, scale, round1, round2)
     joint = False
     for i in range(labels.size):
         if labels[i] == 0:
@@ -1357,7 +1363,7 @@ def costes_compat_image(
             num1[k] += x
             num2[k] += y
             joint = True
-    return True, num1, den1, num2, den2, joint, state[_CONSTANT] == 1.0
+    return num1, den1, num2, den2, joint
 
 
 @njit(cache=True, nogil=True)
