@@ -1,6 +1,6 @@
 # Measurement notes
 
-For essential input and performance guidance, see the [README](../README.md#important-notes). For dimensions, label requirements, empty masks, and Feret batch shapes, see the [measurement support table](measurement-support.md).
+For inputs, label rules and 2D/3D support, see the [docs home page](index.md) and [Measurement functions](functions.md#2d-and-3d).
 
 ## Matching CellProfiler
 

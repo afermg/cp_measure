@@ -57,6 +57,16 @@ By default the registries relabel non-contiguous IDs for you. With `sanitize=Fal
 | `overlap` | Overlap between two segmentations of the same image | `wants_emd` |
 | `neighbors` | Neighbour counts and distances between objects | `distance_method`, `distance` |
 
+## 2D and 3D
+
+| Family | 2D | Volumes (`Z > 1`) |
+| --- | --- | --- |
+| `intensity`, `sizeshape`, `texture`, `granularity` | Yes | Yes |
+| `pearson`, `costes`, `manders_fold`, `rwc` | Yes | Yes |
+| `radial_distribution`, `radial_zernikes`, `zernike`, `feret` | Yes | No, returns `{}` |
+
+A volume with `Z = 1` is measured as a 2D image by every family. "Yes" means the family runs, not that every feature is defined for every object: constant intensities and tiny objects can give NaN.
+
 ## Single functions
 
 Every family can also be imported from `cp_measure.core`. These always use the NumPy backend and need contiguous labels.
