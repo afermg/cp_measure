@@ -87,6 +87,8 @@ The direct Numba `get_intensity` function accepts matching 2D or 3D images and r
 
 Both intensity backends require matching label and image shapes. The NumPy function previously broadcast a 2D mask across a 3D image; callers who want that measurement can now pass `np.broadcast_to(mask_2d, pixels_3d.shape)` explicitly. Each repeated label is measured as one object across the volume.
 
+When an object's total intensity is zero, including positive and negative pixels that cancel exactly, its intensity-weighted centroid (`Location_CenterMassIntensity_X/Y/Z`) and `Intensity_MassDisplacement` are undefined, and both backends return NaN. CellProfiler 4.2.8 can return ±inf there.
+
 For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. NumPy previously selected the first one, so `Location_MaxIntensity_X/Y/Z` can change on tied inputs; the intensity value itself does not change.
 
 The Numba backend measures 2D images by reading the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.

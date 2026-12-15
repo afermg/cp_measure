@@ -54,7 +54,8 @@ def _cancels(total, abs_total, count, low, high, kind):
         return False
     gamma = _gamma(count, _UNIT_ROUNDOFF[0]) + _gamma(count, _UNIT_ROUNDOFF[kind])
     # Factor 2: covers the rounding of abs_total itself and float16's extra
-    # float32 step per addition.
+    # float32 step per addition. It only selects objects to re-sum: whether the
+    # mass is zero is decided by that NumPy-order sum (input_dtype_sum) alone.
     return abs(total) <= 2.0 * gamma * abs_total
 
 

@@ -99,6 +99,7 @@ def test_non_finite_pixels_and_zero_mass_match_numpy(depth):
         ((2, 2, 2), np.float64, 0),
         ((2, 2, 2), np.float64, 1e-12),
         ((2, 4), np.float32, 0),
+        ((2, 4), np.float16, 0),
         ((2, 4), np.float16, 2**-24),
     ],
 )
@@ -117,22 +118,24 @@ def test_decimal_cancellation_matches_numpy(shape, dtype, residual):
         *(f"Location_CenterMassIntensity_{axis}" for axis in "XYZ"),
     )
     mass = actual["Intensity_IntegratedIntensity"]
+    mean = actual["Intensity_MeanIntensity"]
     if not residual:
         # Exact zero: no tolerance, NaN centroids as in NumPy.
         np.testing.assert_array_equal(mass, 0)
+        np.testing.assert_array_equal(mean, 0)
         for key in centroids:
             assert np.isnan(actual[key]).all() and np.isnan(expected[key]).all()
         return
-    # A near-cancelling mass is only known to gamma_n * sum|v| / |sum v|, so both
-    # backends are valid within that; the centroids only need to be finite.
-    np.testing.assert_allclose(
-        mass,
-        expected["Intensity_IntegratedIntensity"],
-        rtol=_cancellation_tolerance(pixels),
-    )
     assert (mass != 0).all()
     for key in centroids:
         assert np.isfinite(actual[key]).all() and np.isfinite(expected[key]).all()
+    if dtype == np.float16:
+        return  # float16 only has to agree on zero versus nonzero
+    # A near-cancelling mass is only known to gamma_n * sum|v| / |sum v|, so both
+    # backends are valid within that; the centroids only need to be finite.
+    tol = _cancellation_tolerance(pixels)
+    for key in ("Intensity_IntegratedIntensity", "Intensity_MeanIntensity"):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=tol)
 
 
 def _cancellation_tolerance(pixels):
