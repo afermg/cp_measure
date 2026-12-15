@@ -24,6 +24,37 @@ def _batch(counts):
     return masks, pix
 
 
+@pytest.mark.parametrize("shape", [(5, 7, 9), (5, 1, 9), (5, 7, 1)])
+def test_volume_edge_statistics_match_skimage(shape):
+    from skimage.segmentation import find_boundaries
+
+    from cp_measure.primitives._segment_numba import inner_boundary_3d
+
+    labels = np.ones(shape, dtype=np.int32)
+    labels[2:] = 2
+    labels[-1, -1, -1] = 0
+    labels = labels[:, :, ::-1]
+    labels.flags.writeable = False
+    edge = find_boundaries(labels, mode="inner")
+    np.testing.assert_array_equal(inner_boundary_3d(labels), edge)
+    pixels = np.arange(labels.size, dtype=np.float64).reshape(shape)
+    pixels[1, 0, 0] = np.inf
+    pixels.flags.writeable = False
+    result = get_intensity(labels, pixels)
+    for label in (1, 2):
+        values = pixels[(labels == label) & edge & np.isfinite(pixels)]
+        for name, reducer in [
+            ("Integrated", np.sum),
+            ("Mean", np.mean),
+            ("Std", np.std),
+            ("Min", np.min),
+            ("Max", np.max),
+        ]:
+            np.testing.assert_allclose(
+                result[f"Intensity_{name}IntensityEdge"][label - 1], reducer(values)
+            )
+
+
 @pytest.mark.parametrize("as_bool", [False, True], ids=["int", "bool"])
 def test_batch_with_empty_and_all_nan_images_matches_single_calls(as_bool):
     masks, pix = _batch([3, 0, 1])
