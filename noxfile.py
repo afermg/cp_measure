@@ -39,3 +39,28 @@ def mypy(session: nox.Session) -> None:
         f"--python-version={session.python}",
         "--ignore-missing-imports",
     )
+
+
+@nox.session(python="3.14")
+def docs(session: nox.Session) -> None:
+    """Build the docs site into docs/_build/html, failing on any warning."""
+    session.install("-e", ".[docs,numba]")
+    session.run(
+        "sphinx-build", "-M", "html", "docs", "docs/_build", "-W", "--keep-going"
+    )
+
+
+@nox.session(python="3.14")
+def examples(session: nox.Session) -> None:
+    """Run every runnable Python block in README.md and docs/*.md."""
+    session.install("-e", ".[numba,test]")
+    session.run(
+        "pytest",
+        "--markdown-docs",
+        "-p",
+        "no:cacheprovider",
+        "--ignore=docs/_build",
+        "--ignore=docs/conf.py",
+        "README.md",
+        "docs/",
+    )

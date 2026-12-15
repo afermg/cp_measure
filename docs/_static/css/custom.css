@@ -1,0 +1,12 @@
+/* Site colours taken from logos/cpm.svg. */
+html[data-theme="light"],
+html[data-theme="dark"] {
+    --pst-color-primary: #09719d;
+    --pst-color-secondary: #50a3a4;
+    --pst-color-accent: #fcaf38;
+}
+
+html[data-theme="dark"] {
+    --pst-color-primary: #50a3a4;
+    --pst-color-secondary: #fcaf38;
+}
