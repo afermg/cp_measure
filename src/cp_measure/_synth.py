@@ -14,7 +14,7 @@ Model, in order:
    decides whether neighbours touch (pixel kept if d1 <= fill * (d1 + d2) / 2). Optional rejection
    resamples cells until area, eccentricity and solidity fall in target ranges (a "cell line" is
    just these ranges).
-3. Nuclei: ellipses with a radial Fourier wobble, aligned with the cell, clipped to it.
+3. Nuclei: ellipses with a radial Fourier wobble, aligned with the cell; the cell always contains its whole nucleus.
 4. Fluorophores: each channel is a weighted sum of localization profiles (nucleus with chromatin,
    nucleoli, cytoplasm, perinuclear, membrane, puncta, fibres), times per-cell expression drawn
    lognormal with a given correlation matrix, times a within-cell polarity gradient; some cells
