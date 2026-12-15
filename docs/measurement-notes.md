@@ -14,6 +14,7 @@ Inputs must be float images scaled to `[0, 1]` (e.g. uint16 ÷ 65535), as in Cel
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Intensity percentiles](#legacy-percentile-convention)      | `legacy=False`: standard linear quantiles, `(n - 1) * q`                          | `legacy=True`: CellProfiler's `n * q`                                                                                                | Standard quantiles match NumPy. CellProfiler's 3D MAD also has a bug: it uses the ⅓ quantile instead of the median. `legacy=True` reproduces that bug.                |
 | [Granularity](#granularity-of-objects-without-signal)       | `zero_signal_policy="nan"`: NaN for objects without signal                        | `zero_signal_policy="epsilon_floor"`                                                                                                 | CellProfiler floors the object's mean at machine epsilon, giving 0, or values around 1e15 when a bright neighbor's signal leaks in. NaN marks the value as undefined. |
+| [Granularity resampling](#granularity-resampling)           | `resampling="exact"`: pixel `i` maps back to subsampled coordinate `i * subsample_size` | `resampling="cellprofiler"`                                                                                                          | CellProfiler stretches the subsampled grid so the last pixel lands on its last sample, so values change when an unchanged object moves in the image.                  |
 | [Costes](#explicit-cellprofiler-costes-compatibility)       | `scope="object"`, `precision="float64"`: thresholds fitted per object, in float64 | `scope="image"`, `precision="input"`, `scale_max` matching the data                                                                  | With per-object thresholds, an object's values stay the same when other objects are added. float64 reduces rounding.                                                  |
 | [RWC](#rwc-ranking-scope)                                   | `rank_scope="object"`: each object ranked on its own                              | `rank_scope="object_set"`: ranks shared across all objects                                                                           | An object's coefficient stays the same when other objects are added.                                                                                                  |
 | [Radial distribution](#radial-distribution-centers)         | `center_tie_break="first"`, `accumulation_dtype="float64"`                        | `center_tie_break="global_quicksort"`, `accumulation_dtype="input"` with the original full-field masks and normalized float32 images | The first tied pixel in row-major order doesn't depend on other objects. Float64 reduces rounding during accumulation.                                                |
@@ -28,7 +29,7 @@ channels = ["DNA", "ER"]  # your channel names
 config = make_featurizer_config(
     channels,
     legacy=True,  # intensity percentiles only
-    granularity_params={"zero_signal_policy": "epsilon_floor"},
+    granularity_params={"zero_signal_policy": "epsilon_floor", "resampling": "cellprofiler"},
     correlation_costes_params={"scope": "image", "precision": "input", "scale_max": 65535},
     correlation_rwc_params={"rank_scope": "object_set"},
     radial_distribution_params={
@@ -106,6 +107,12 @@ For 2D float16 images with `subsample_size=1`, the Numba backend retains its his
 3D volumes use the same numba scheme as 2D (ball opening, 6-connectivity reconstruction) and follow the NumPy path's upsampling and per-object means voxel by voxel, so results are bit-identical to NumPy, including its float32 rounding of the upsampled reconstruction.
 
 Kernel bit-parity checks require identical dtype, shape, NaN locations, and all non-NaN bits (including signed zeros and infinities). NaN sign and payload encodings are excluded: CI observed different NaN signs between SciPy and Numba for the same non-finite interpolation inputs, without differences in NaN locations or non-NaN values.
+
+## Granularity resampling
+
+Granularity measures the spectrum on a subsampled image (`subsample_size`, default 0.25) and maps each step back to the original pixels to take per-object means. Both backends take `ceil(n * subsample_size)` samples per axis, as CellProfiler does. With the default `resampling="exact"`, original pixel `i` reads subsampled coordinate `i * subsample_size`, the inverse of the subsampling, and the background (`image_sample_size`) maps back the same way. Coordinates past the last sample are clamped to it. An object moved by `1 / subsample_size` pixels then keeps its values.
+
+CellProfiler 4.2.8 instead maps the last pixel onto the last sample, a stretch of up to about one subsampled pixel across the image (pixel 1079 of a 1080-pixel axis reads 269 instead of 269.75 at the default size). On six JUMP fields this moved about 60% of objects by more than one percentage point. In 3D it also samples the background on the subsample grid instead of the background grid. Pass `resampling="cellprofiler"` (or `granularity_params={"resampling": "cellprofiler"}` to the featurizer) to reproduce CellProfiler, for example to compare with existing CellProfiler profiles.
 
 ## Granularity of objects without signal
 
