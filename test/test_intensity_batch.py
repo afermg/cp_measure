@@ -58,12 +58,11 @@ with ThreadPoolExecutor(4) as pool:
 
 
 @pytest.mark.parametrize("depth", [0, 3], ids=["2d", "3d"])
-def test_non_finite_pixels_match_numpy(depth):
-    """Non-finite pixels are skipped as in NumPy: an object with none finite gets
-    zeros, and edge features use only finite edge pixels."""
+def test_non_finite_pixels_and_zero_mass_match_numpy(depth):
+    """Non-finite pixels are skipped; finite intensities that cancel give NaN centroids."""
     from cp_measure.core.measureobjectintensity import get_intensity as reference
 
-    masks, pix = _batch([3])
+    masks, pix = _batch([4])
     mask, image = masks[0], pix[0].copy()
     if depth:
         mask = np.repeat(mask[None], depth, 0)
@@ -75,14 +74,77 @@ def test_non_finite_pixels_match_numpy(depth):
     flat = image.reshape(-1, image.shape[-1])
     flat[rows[0], cols[0]] = np.nan  # NaN on the boundary
     flat[rows[len(rows) // 2], cols[len(cols) // 2]] = np.inf  # +inf inside
+    zero_mass = mask == labels[-1]
+    image[zero_mass] = 0
+    indices = np.flatnonzero(zero_mass)
+    image.flat[indices[[0, -1]]] = [1, -1]
     expected = reference(mask, image)
     single = get_intensity(mask, image)
     batch = get_intensity([mask, mask], [image, image])
     for got in (single, *batch):
+        for axis in "XYZ":
+            assert np.isnan(got[f"Location_CenterMassIntensity_{axis}"][-1])
+        assert np.isnan(got["Intensity_MassDisplacement"][-1])
         for key in expected:
             np.testing.assert_allclose(
                 got[key], expected[key], rtol=1e-12, atol=1e-12, err_msg=key
             )
+
+
+@pytest.mark.parametrize(
+    "shape, dtype, residual",
+    [
+        ((2, 4), np.float64, 0),
+        ((2, 4), np.float64, 1e-12),
+        ((2, 2, 2), np.float64, 0),
+        ((2, 2, 2), np.float64, 1e-12),
+        ((2, 4), np.float32, 0),
+        ((2, 4), np.float16, 0),
+        ((2, 4), np.float16, 2**-24),
+    ],
+)
+def test_decimal_cancellation_matches_numpy(shape, dtype, residual):
+    from cp_measure.core.measureobjectintensity import get_intensity as reference
+
+    pixels = np.array([0.1, 0.2, -0.1, -0.2, 0, 0, 0, residual], dtype=dtype).reshape(
+        shape
+    )
+    masks = np.ones(shape, np.int32)
+    expected = reference(masks, pixels)
+    actual = get_intensity(masks, pixels)
+    assert bool(expected["Intensity_IntegratedIntensity"][0]) == bool(residual)
+    centroids = (
+        "Intensity_MassDisplacement",
+        *(f"Location_CenterMassIntensity_{axis}" for axis in "XYZ"),
+    )
+    mass = actual["Intensity_IntegratedIntensity"]
+    mean = actual["Intensity_MeanIntensity"]
+    if not residual:
+        # Exact zero: no tolerance, NaN centroids as in NumPy.
+        np.testing.assert_array_equal(mass, 0)
+        np.testing.assert_array_equal(mean, 0)
+        for key in centroids:
+            assert np.isnan(actual[key]).all() and np.isnan(expected[key]).all()
+        return
+    assert (mass != 0).all()
+    for key in centroids:
+        assert np.isfinite(actual[key]).all() and np.isfinite(expected[key]).all()
+    if dtype == np.float16:
+        return  # float16 only has to agree on zero versus nonzero
+    # A near-cancelling mass is only known to gamma_n * sum|v| / |sum v|, so both
+    # backends are valid within that; the centroids only need to be finite.
+    tol = _cancellation_tolerance(pixels)
+    for key in ("Intensity_IntegratedIntensity", "Intensity_MeanIntensity"):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=tol)
+
+
+def _cancellation_tolerance(pixels):
+    """``2 gamma_n sum|v| / |sum v|`` of the finite pixels, with Higham's
+    ``gamma_n = n u / (1 - n u)`` for their dtype, as the numba kernel bounds it."""
+    values = pixels[np.isfinite(pixels)].astype(np.float64)
+    nu = values.size * np.finfo(pixels.dtype).eps / 2
+    gamma = nu / (1 - nu)
+    return 2 * gamma * np.abs(values).sum() / abs(values.sum())
 
 
 @pytest.mark.parametrize("label_dtype", [np.int32, np.uint64])

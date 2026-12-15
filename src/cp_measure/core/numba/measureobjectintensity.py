@@ -42,6 +42,8 @@ from cp_measure.core.measureobjectintensity import (
 from cp_measure.core.numba._intensity import (
     N_BASE,
     N_EDGE,
+    SUM_KINDS,
+    cancelling_sums,
     fill_intensity_2d,
     intensity_layout_2d,
 )
@@ -50,6 +52,7 @@ from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key,
 from cp_measure.primitives._segment_numba import (
     flatten_numba,
     inner_boundary,
+    numpy_sum_chunk,
     segment_moments,
     segment_quantiles,
     segment_resid_sumsq,
@@ -101,12 +104,13 @@ def _layout_2d(mask, edge):
 def _intensity_2d(layout, pixels, edge, legacy):
     """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
     pixels = native(pixels)
+    kind = SUM_KINDS.get(pixels.dtype.char, -1)
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
     nobj = layout[0].size - 1
     out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
-    fill_intensity_2d(*layout, pixels, legacy, edge, out)
+    fill_intensity_2d(*layout, pixels, legacy, edge, kind, numpy_sum_chunk(), out)
     # The names and the buffer, one row per feature: no dict or copy per feature.
     return (_BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS), out
 
@@ -212,6 +216,7 @@ def _intensity_volume(
     max_y = numpy.zeros(nobjects)
     max_z = numpy.zeros(nobjects)
 
+    kind = SUM_KINDS.get(pixels.dtype.char, -1)
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
@@ -238,6 +243,15 @@ def _intensity_volume(
             szI,
         ) = segment_moments(values, seg0, xc, yc, zc, nobjects)
         cnt = count.astype(numpy.float64)
+        # Objects whose pixels cancel sum as NumPy does, so a mass that cancels to
+        # exactly zero gives NaN centroids on both backends.
+        numpy_sums, cancelling = cancelling_sums(
+            values, seg0, xc, yc, zc, count, sumI, minI, maxI, kind, numpy_sum_chunk()
+        )
+        sumI, sxI, syI, szI = (
+            numpy.where(cancelling, ours, theirs)
+            for ours, theirs in zip(numpy_sums, (sumI, sxI, syI, szI))
+        )
         with numpy.errstate(invalid="ignore", divide="ignore"):
             integrated_intensity = sumI
             mean_intensity = sumI / cnt
@@ -249,12 +263,17 @@ def _intensity_volume(
             cm_x = sx / cnt
             cm_y = sy / cnt
             cm_z = sz / cnt
-            cmi_x = sxI / sumI
-            cmi_y = syI / sumI
-            cmi_z = szI / sumI
+            mass = numpy.where(sumI != 0, sumI, numpy.nan)
+            cmi_x = sxI / mass
+            cmi_y = syI / mass
+            cmi_z = szI / mass
             mass_displacement = numpy.sqrt(
                 (cm_x - cmi_x) ** 2 + (cm_y - cmi_y) ** 2 + (cm_z - cmi_z) ** 2
             )
+            # NumPy adds the squares in (z, y, x) order.
+            mass_displacement[cancelling] = numpy.sqrt(
+                (cm_z - cmi_z) ** 2 + (cm_y - cmi_y) ** 2 + (cm_x - cmi_x) ** 2
+            )[cancelling]
 
         (
             lower_quartile_intensity,
