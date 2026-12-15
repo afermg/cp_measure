@@ -39,3 +39,12 @@ def mypy(session: nox.Session) -> None:
         f"--python-version={session.python}",
         "--ignore-missing-imports",
     )
+
+
+@nox.session(python="3.14")
+def docs(session: nox.Session) -> None:
+    """Build the docs site into docs/_build/html, failing on any warning."""
+    session.install("-e", ".[docs,numba]")
+    session.run(
+        "sphinx-build", "-M", "html", "docs", "docs/_build", "-W", "--keep-going"
+    )
