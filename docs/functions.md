@@ -1,0 +1,74 @@
+# Measurement functions
+
+Use these when you need one family, or want to run your own loop. For whole images, the [featurizer](featurizer.md) does all of this in one call.
+
+## Bulk registries
+
+Each getter returns a dict of name to function. The functions take one image (2D, or 3D for `get_core_measurements_3d`) and return a dict of feature name to one value per object.
+
+```python
+import numpy as np
+from cp_measure.bulk import get_core_measurements, get_correlation_measurements
+
+rng = np.random.default_rng(0)
+pixels = rng.random((128, 128))
+pixels_2 = rng.random((128, 128))
+masks = np.zeros((128, 128), dtype=np.int32)
+masks[20:60, 20:60] = 1
+masks[70:110, 70:110] = 2
+
+features = {}
+for name, func in get_core_measurements().items():
+    features |= func(masks, pixels)  # core: (masks, pixels)
+for name, func in get_correlation_measurements().items():
+    if name == "costes":
+        features |= func(pixels, pixels_2, masks, scale_max=255)
+    else:
+        features |= func(pixels, pixels_2, masks)  # correlation: (pixels_1, pixels_2, masks)
+
+assert features["Area"].shape == (2,)
+```
+
+By default the registries relabel non-contiguous IDs for you. With `sanitize=False` they call the raw functions, which need contiguous labels `1..N`.
+
+| Getter | Families |
+| --- | --- |
+| `get_core_measurements()` | `intensity`, `sizeshape`, `texture`, `granularity`, `radial_distribution`, `radial_zernikes`, `zernike`, `feret` |
+| `get_core_measurements_3d()` | `intensity`, `sizeshape`, `texture`, `granularity` |
+| `get_correlation_measurements()` | `pearson`, `costes`, `manders_fold`, `rwc` |
+| `get_multimask_measurements()` | `overlap`, `neighbors` (two mask images, no pixels) |
+
+## Families
+
+| Family | Measures | Main options |
+| --- | --- | --- |
+| `intensity` | Sum, mean, spread, quartiles and locations of pixel intensities | `legacy` (CellProfiler percentiles), `edge_measurements` |
+| `sizeshape` | Area, perimeter, axes, eccentricity, solidity and other shape descriptors | `calculate_advanced`, `spacing` (3D) |
+| `texture` | Haralick features of the grey-level co-occurrence matrix | `scale`, `gray_levels` |
+| `granularity` | Size spectrum from repeated morphological openings | `subsample_size`, `element_size`, `granular_spectrum_length` |
+| `radial_distribution` | Intensity in rings from the object centre to its edge | `bin_count`, `maximum_radius` |
+| `radial_zernikes` | Zernike moments of the intensity | `zernike_degree` |
+| `zernike` | Zernike moments of the object shape | `zernike_numbers` |
+| `feret` | Minimum and maximum Feret diameters | |
+| `pearson` | Pearson correlation and slope between two channels | |
+| `costes` | Costes thresholds and Manders coefficients above them | `scale_max` (needed for float images), `fast_costes` |
+| `manders_fold` | Manders coefficients and fold enrichment at a fixed threshold | `thr` |
+| `rwc` | Rank-weighted colocalization | `thr`, `rank_scope` |
+| `overlap` | Overlap between two segmentations of the same image | `wants_emd` |
+| `neighbors` | Neighbour counts and distances between objects | `distance_method`, `distance` |
+
+## Single functions
+
+Every family can also be imported from `cp_measure.core`. These always use the NumPy backend and need contiguous labels.
+
+```python
+import numpy as np
+from cp_measure.core.measureobjectsizeshape import get_sizeshape
+
+mask = np.zeros((50, 50), dtype=np.int32)
+mask[5:-6, 5:-6] = 1
+features = get_sizeshape(mask, None)
+assert features["Area"][0] == 39 * 39
+```
+
+Full signatures are in the [API reference](api.md).

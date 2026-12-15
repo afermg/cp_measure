@@ -92,5 +92,9 @@ Demo data: Cell Painting Gallery `cpg0016-jump`, source_4, plate BR00117035, wel
 :hidden:
 
 featurizer
+functions
+backends
+cellprofiler
+glossary
 api
 ```
