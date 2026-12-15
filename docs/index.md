@@ -91,5 +91,6 @@ Demo data: Cell Painting Gallery `cpg0016-jump`, source_4, plate BR00117035, wel
 ```{toctree}
 :hidden:
 
+featurizer
 api
 ```
