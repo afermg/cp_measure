@@ -82,6 +82,9 @@ jobs:
         run: uv tool install nox
       - name: Build docs
         run: nox -s docs
+      - name: Use the checked-out demo file
+        # The page downloads it from main, which a PR may not have yet.
+        run: mkdir -p ~/.cache/cp_measure && cp docs/_static/cpm_demo_v1.npz ~/.cache/cp_measure/
       - name: Run code examples
         run: nox -s examples
 
