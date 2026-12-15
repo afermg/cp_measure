@@ -14,7 +14,7 @@ from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measuregranularity import get_granularity as numpy_granularity
 from cp_measure.featurizer import featurize, make_featurizer_config
-from make_granularity_reference import CASES, case_inputs, sha256
+from make_granularity_reference import CASES, RESAMPLINGS, case_inputs, sha256
 
 DATA = Path(__file__).parent / "data"
 # (rtol, atol) against NumPy-made values; Numba sums in another order.
@@ -55,8 +55,9 @@ def _volume(depth=9, seed=0):
     return mask, pixels
 
 
+@pytest.mark.parametrize("resampling", RESAMPLINGS)
 @pytest.mark.parametrize("case", CASES, ids=[case[0] for case in CASES])
-def test_matches_frozen_reference(accelerator, case):
+def test_matches_frozen_reference(accelerator, case, resampling):
     name, shape, objects, options = case
     reference = json.loads((DATA / "granularity_reference.json").read_text())
     stored = next(c for c in reference["cases"] if c["name"] == name)
@@ -65,11 +66,9 @@ def test_matches_frozen_reference(accelerator, case):
     assert sha256(pixels) == stored["pixels_sha256"]
     expected = {
         key: numpy.array(values, dtype=float)  # None -> NaN
-        for key, values in stored["expected"].items()
+        for key, values in stored["expected"][resampling].items()
     }
-    # Frozen before the resampling option; these shapes subsample to whole grids,
-    # where the CellProfiler resampling is unchanged.
-    got = granularity(labels, pixels, **options, resampling="cellprofiler")
+    got = granularity(labels, pixels, **options, resampling=resampling)
     _assert_close(got, expected, accelerator)
 
 
