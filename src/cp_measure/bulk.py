@@ -189,9 +189,5 @@ def get_correlation_measurements(sanitize: bool = True) -> dict[str, Callable]:
 
 def get_multimask_measurements() -> dict[str, Callable]:
     from cp_measure.multimask.measureobjectneighbors import measureobjectneighbors
-    from cp_measure.multimask.measureobjectoverlap import measureobjectoverlap
 
-    return {
-        "overlap": measureobjectoverlap,
-        "neighbors": measureobjectneighbors,
-    }
+    return {"neighbors": measureobjectneighbors}
