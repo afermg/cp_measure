@@ -6,16 +6,16 @@ On `11cfe75` all eight 3D core/correlation families already use some compiled wo
 
 24 × 96 × 96 (Z,Y,X), 32 objects. Median of seven warm calls in ms. RSS columns are absolute warm process peaks in MiB (NumPy / Numba). JIT is seconds spent inside Numba compilation on the first call with an empty disk cache. See [raw samples](volume-runs.jsonl) for first-call wall time, cold RSS, warm RSS baseline and every repetition.
 
-| Family | Actual multi-slice path on main | NumPy ms | Numba ms | JIT s | Warm RSS MiB |
-|---|---|---:|---:|---:|---:|
-| Intensity | Foreground segment reductions/quantiles (#57, #159); skimage inner edges. #204's row runs/histograms are 2D only. | 24.26 | 8.39 | 8.64 | 93 / 214 |
-| Size/shape | Numba row extremes/hull inclusion + SciPy QHull for convex volume/solidity (#161); regionprops moments, inertia, bbox, centroids and marching-cubes surface otherwise. #131 tests, #168 moment schema, not speedups. | 415.13 | 99.19 | 1.15 | 98 / 139 |
-| Texture | 13 spatial offsets, not four; quantization then compiled Haralick (#64, #160), 169 returned arrays. | 137.10 | 16.59 | 5.22 | 96 / 182 |
-| Granularity | Trilinear resampling, background subtraction, 3D erosion/reconstruction and readback (#162); not the original NumPy fallback. | 799.36 | 9.82 | 14.43 | 114 / 245 |
-| Pearson | Grouped voxel-pair reductions (#60, #163); no per-slice averaging. | 4.31 | 1.10 | 6.96 | 90 / 195 |
-| Manders fold | Grouped thresholded voxel reductions; float32 input precision here. | 2.57 | 1.10 | 7.12 | 91 / 195 |
-| RWC | Per-object ranks over voxels, not per plane; default object scope. | 7.92 | 1.94 | 7.22 | 90 / 195 |
-| Costes | Compiled default Faster object-scope search (#62, #163); float64 precision, scale 255. Other modes/settings are not measured. | 17.58 | 5.99 | 19.21 | 90 / 261 |
+| Family       | Actual multi-slice path on main                                                                                                                                                                                      | NumPy ms | Numba ms | JIT s | Warm RSS MiB |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------: | -------: | ----: | -----------: |
+| Intensity    | Foreground segment reductions/quantiles (#57, #159); skimage inner edges. #204's row runs/histograms are 2D only.                                                                                                    |    24.26 |     8.39 |  8.64 |     93 / 214 |
+| Size/shape   | Numba row extremes/hull inclusion + SciPy QHull for convex volume/solidity (#161); regionprops moments, inertia, bbox, centroids and marching-cubes surface otherwise. #131 tests, #168 moment schema, not speedups. |   415.13 |    99.19 |  1.15 |     98 / 139 |
+| Texture      | 13 spatial offsets, not four; quantization then compiled Haralick (#64, #160), 169 returned arrays.                                                                                                                  |   137.10 |    16.59 |  5.22 |     96 / 182 |
+| Granularity  | Trilinear resampling, background subtraction, 3D erosion/reconstruction and readback (#162); not the original NumPy fallback.                                                                                        |   799.36 |     9.82 | 14.43 |    114 / 245 |
+| Pearson      | Grouped voxel-pair reductions (#60, #163); no per-slice averaging.                                                                                                                                                   |     4.31 |     1.10 |  6.96 |     90 / 195 |
+| Manders fold | Grouped thresholded voxel reductions; float32 input precision here.                                                                                                                                                  |     2.57 |     1.10 |  7.12 |     91 / 195 |
+| RWC          | Per-object ranks over voxels, not per plane; default object scope.                                                                                                                                                   |     7.92 |     1.94 |  7.22 |     90 / 195 |
+| Costes       | Compiled default Faster object-scope search (#62, #163); float64 precision, scale 255. Other modes/settings are not measured.                                                                                        |    17.58 |     5.99 | 19.21 |     90 / 261 |
 
 Radial distribution, radial Zernikes, shape Zernikes and Feret have **no multi-slice measurement**. Their 2D/singleton-plane kernels and batch throughput are not 3D evidence. Size/shape also switches to planar semantics for Z=1. Multimask measurements use a separate, accelerator-independent registry (neighbors supports volumes; overlap documents 2D); excluded from these backend comparisons.
 
@@ -23,13 +23,13 @@ Radial distribution, radial Zernikes, shape Zernikes and Feret have **no multi-s
 
 One warm cProfile trace attributed 36 of 66 ms on 48 × 192 × 192 to `find_boundaries` (5 of 10 ms on the small volume). The Numba change `eb25151` checks six in-bounds neighbours and emits a boolean mask directly. It leaves finite-value filtering, reduction order and all other measurements alone. All 21 returned arrays matched the previous skimage boundary path exactly on both volumes. Regressions also check thin axes, touching objects, excluded out-of-bounds neighbours, non-finite edge intensity and read-only strided labels.
 
-| Large volume, 256 objects | NumPy | Numba before | Numba after |
-|---|---:|---:|---:|
-| Warm complete call (ms), profiling run | 90.16 | 63.53 | 30.96 |
-| Warm complete call (ms), independent repeat | — | 64.16 | 31.00 |
-| Warm control, **edges disabled** (ms), repeat | 46.41¹ | 29.36 | 27.79 |
-| First call wall / JIT (s), repeat | 0.10 / 0¹ | 9.05 / 8.20 | 12.03 / 9.69 |
-| Cold / warm process peak (MiB), repeat | 202 / 136¹ | 366 / 260 | 360 / 252 |
+| Large volume, 256 objects                     |      NumPy | Numba before |  Numba after |
+| --------------------------------------------- | ---------: | -----------: | -----------: |
+| Warm complete call (ms), profiling run        |      90.16 |        63.53 |        30.96 |
+| Warm complete call (ms), independent repeat   |          — |        64.16 |        31.00 |
+| Warm control, **edges disabled** (ms), repeat |     46.41¹ |        29.36 |        27.79 |
+| First call wall / JIT (s), repeat             |  0.10 / 0¹ |  9.05 / 8.20 | 12.03 / 9.69 |
+| Cold / warm process peak (MiB), repeat        | 202 / 136¹ |    366 / 260 |    360 / 252 |
 
 ¹ NumPy measured once per configuration. Large-volume warm improvement is **2.05–2.07× against main's Numba**, not against a 2D or disabled-edge baseline. The unchanged no-edge path varies by ~5% between builds. On the small volume separate before/after runs gave 8.39/8.32 and 13.59/4.50 ms: too variable to claim a stable small-volume ratio. Compilation and the larger Numba process footprint matter for one-shot use.
 
