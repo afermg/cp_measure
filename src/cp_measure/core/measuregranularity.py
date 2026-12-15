@@ -294,12 +294,16 @@ def get_granularity(
         does (#132).
 
     resampling : {"exact", "cellprofiler"}, keyword-only
-        How the subsampled image maps back to the original pixels. ``"exact"``
-        (default) inverts the subsampling, so pixel ``i`` reads subsampled
-        coordinate ``i * subsample_size`` (clamped at the last sample) and an
-        object's values do not depend on where it sits in the image.
-        ``"cellprofiler"`` reproduces CellProfiler 4.2.8, which stretches the
-        subsampled grid so that the last pixel lands on its last sample.
+        How the subsampled image and its background map back to the original
+        pixels. ``"exact"`` (default) inverts the subsampling: pixel ``i`` reads
+        subsampled coordinate ``i * subsample_size`` (clamped at the last
+        sample), so moving an object and its surroundings by a multiple of
+        ``1 / (subsample_size * image_sample_size)`` pixels keeps its values.
+        ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * subsample_size - 1``,
+        as CellProfiler 4.2.8 does; it reproduces CellProfiler exactly when both
+        sizes are ``1 / m`` for whole ``m`` (as the defaults are) and may differ
+        otherwise, where CellProfiler also masks background samples past the
+        image edge.
 
     Returns
     -------
@@ -368,7 +372,7 @@ def get_granularity(
     back_pixels_mask = numpy.zeros_like(back_pixels)
     back_pixels_mask[back_mask == 1] = back_pixels[back_mask == 1]
     # mode="nearest": the background grid can have only 2 samples along an axis
-    # (e.g. 8-11 Z slices at default sizes), where SciPy's "reflect" padding for a
+    # (e.g. 8-11 Z slices at default sizes with resampling="cellprofiler"), where SciPy's "reflect" padding for a
     # footprint this wide reads outside the array (nondeterministic results).
     # Min/max over a symmetric ball is otherwise the same in either mode.
     back_pixels = skimage.morphology.erosion(

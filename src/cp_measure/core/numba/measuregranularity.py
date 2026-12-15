@@ -83,9 +83,11 @@ def get_granularity(
     ``os.cpu_count()``), e.g. when nesting under an outer parallel map.
     Objects without signal (raw mean intensity <= float64 eps) get NaN;
     ``zero_signal_policy="epsilon_floor"`` restores CellProfiler's eps floor (#132).
-    ``resampling="exact"`` maps each pixel back to the subsampled coordinate
-    ``i * subsample_size``, so values do not depend on an object's position;
-    ``"cellprofiler"`` reproduces CellProfiler 4.2.8's stretched grid (see the
+    ``resampling="exact"`` maps pixel ``i`` back to subsampled coordinate
+    ``i * subsample_size``, so moving an object and its surroundings by a multiple
+    of ``1 / (subsample_size * image_sample_size)`` pixels keeps its values;
+    ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * subsample_size - 1`` as
+    CellProfiler 4.2.8 does, exactly so when both sizes are ``1 / m`` (see the
     NumPy backend).
     ``masks`` is a deprecated alias of ``mask``, as the NumPy backend names it.
     """
