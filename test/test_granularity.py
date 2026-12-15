@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy
 import pytest
+import scipy.ndimage
+import skimage.morphology
 
 from conftest import ALL_OFF, assert_results_equal, requires_numba
 from cp_measure import set_accelerator
@@ -65,7 +67,10 @@ def test_matches_frozen_reference(accelerator, case):
         key: numpy.array(values, dtype=float)  # None -> NaN
         for key, values in stored["expected"].items()
     }
-    _assert_close(granularity(labels, pixels, **options), expected, accelerator)
+    # Frozen before the resampling option; these shapes subsample to whole grids,
+    # where the CellProfiler resampling is unchanged.
+    got = granularity(labels, pixels, **options, resampling="cellprofiler")
+    _assert_close(got, expected, accelerator)
 
 
 @pytest.mark.parametrize(
@@ -96,10 +101,91 @@ def test_float32_matches_cellprofiler(accelerator, case_index):
         image_sample_size=case["image_sample_size"],
         element_size=2,
         granular_spectrum_length=6,
+        resampling="cellprofiler",
     )
     expected = {key: numpy.array(value) for key, value in case["expected"].items()}
     assert_results_equal(got, expected, rtol=1e-7, atol=1e-10)
     numpy.testing.assert_array_equal(pixels, before)
+
+
+def _cellprofiler_428(labels, pixel_data, s=0.25, sb=0.25, element_size=10, ng=16):
+    """CellProfiler 4.2.8 ``MeasureGranularity.run_on_image_setting``, 2D per-object
+    part, transcribed for an all-True image mask (skimage ``selem`` is now
+    ``footprint``). ``new_shape`` stays a float shape, so ``mgrid`` takes
+    ``ceil(n * s)`` samples and the way back maps pixel ``n - 1`` onto ``n * s - 1``.
+    """
+    new_shape = numpy.array(pixel_data.shape) * s
+    i, j = numpy.mgrid[0 : new_shape[0], 0 : new_shape[1]].astype(float) / s
+    pixels = scipy.ndimage.map_coordinates(pixel_data, (i, j), order=1)
+    back_shape = new_shape * sb
+    i, j = numpy.mgrid[0 : back_shape[0], 0 : back_shape[1]].astype(float) / sb
+    back_pixels = scipy.ndimage.map_coordinates(pixels, (i, j), order=1)
+    footprint = skimage.morphology.disk(element_size, dtype=bool)
+    back_pixels = skimage.morphology.erosion(back_pixels, footprint=footprint)
+    back_pixels = skimage.morphology.dilation(back_pixels, footprint=footprint)
+    i, j = numpy.mgrid[0 : pixels.shape[0], 0 : pixels.shape[1]].astype(float)
+    i *= float(back_shape[0] - 1) / float(new_shape[0] - 1)
+    j *= float(back_shape[1] - 1) / float(new_shape[1] - 1)
+    pixels -= scipy.ndimage.map_coordinates(back_pixels, (i, j), order=1)
+    pixels[pixels < 0] = 0
+
+    index = numpy.arange(1, labels.max() + 1)
+    current_mean = numpy.asarray(scipy.ndimage.mean(pixel_data, labels, index))
+    start_mean = numpy.maximum(current_mean, numpy.finfo(float).eps)
+    footprint = skimage.morphology.disk(1, dtype=bool)
+    i, j = numpy.mgrid[0 : labels.shape[0], 0 : labels.shape[1]].astype(float)
+    i *= float(new_shape[0] - 1) / float(labels.shape[0] - 1)
+    j *= float(new_shape[1] - 1) / float(labels.shape[1] - 1)
+    ero = pixels.copy()
+    out = {}
+    for g in range(1, ng + 1):
+        ero = skimage.morphology.erosion(ero, footprint=footprint)
+        rec = skimage.morphology.reconstruction(ero, pixels, footprint=footprint)
+        rec = scipy.ndimage.map_coordinates(rec, (i, j), order=1)
+        new_mean = numpy.asarray(scipy.ndimage.mean(rec, labels, index))
+        out[f"Granularity_{g}"] = (current_mean - new_mean) * 100 / start_mean
+        current_mean = new_mean
+    return out
+
+
+@pytest.mark.parametrize("shape", [(130, 133), (517, 519)])
+def test_cellprofiler_resampling_matches_cellprofiler_428(accelerator, shape):
+    # n * 0.25 is not whole: CellProfiler samples ceil(n * s) rows and columns.
+    rng = numpy.random.default_rng(0)
+    pixels = scipy.ndimage.gaussian_filter(rng.random(shape), 1.5)
+    pixels += 0.3 * rng.random(shape)
+    labels, _ = scipy.ndimage.label(
+        scipy.ndimage.gaussian_filter(rng.random(shape), 4) > 0.52
+    )
+    got = granularity(labels, pixels, resampling="cellprofiler")
+    _assert_close(got, _cellprofiler_428(labels, pixels), accelerator)
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_exact_resampling_is_shift_equivariant(accelerator, ndim):
+    # Moving an object by 1 / subsample_size pixels moves it by one subsampled
+    # pixel, so its values stay the same. CellProfiler maps pixel n - 1 onto the
+    # last sample (a stretch), so the same object reads other fractional positions.
+    shape, step = (32, 128, 124)[-ndim:], 4
+    rng = numpy.random.default_rng(1)
+    blob = tuple(slice(4, 20) if n == 32 else slice(40, 64) for n in shape)
+    moved = tuple(slice(b.start + step, b.stop + step) for b in blob)
+    texture = 0.2 + rng.random([b.stop - b.start for b in blob])
+    values = {}
+    for name, where in [("blob", blob), ("moved", moved)]:
+        pixels, mask = numpy.zeros(shape), numpy.zeros(shape, numpy.int32)
+        pixels[where], mask[where] = texture, 1
+        for resampling in ["exact", "cellprofiler"]:
+            values[name, resampling] = granularity(
+                mask, pixels, granular_spectrum_length=6, resampling=resampling
+            )
+    assert_results_equal(
+        values["moved", "exact"], values["blob", "exact"], rtol=1e-12, atol=1e-12
+    )
+    with pytest.raises(AssertionError):
+        assert_results_equal(
+            values["moved", "cellprofiler"], values["blob", "cellprofiler"], atol=1e-6
+        )
 
 
 @pytest.mark.parametrize("ndim", [2, 3])
@@ -109,10 +195,10 @@ def test_objects_without_signal_are_nan(accelerator, ndim):
     # Both are NaN; "epsilon_floor" restores CellProfiler's ~1e15 and 0.
     rng = numpy.random.default_rng(0)
     pixels = numpy.zeros((128, 128), numpy.float32)
-    pixels[10:40, 10:40] = rng.random((30, 30))
+    pixels[10:42, 10:40] = rng.random((32, 30))
     mask = numpy.zeros((128, 128), numpy.int32)
-    mask[10:40, 10:40] = 1
-    mask[40:60, 10:40] = 2
+    mask[10:42, 10:40] = 1
+    mask[42:60, 10:40] = 2
     mask[70:90, 10:40] = 3
     if ndim == 3:
         mask, pixels = numpy.stack([mask] * 12), numpy.stack([pixels] * 12)
@@ -126,10 +212,10 @@ def test_objects_without_signal_are_nan(accelerator, ndim):
 
 
 def test_nan_when_subsampling_collapses_an_axis(accelerator):
-    # #91: 7 * 0.25 leaves fewer than the 2 samples bilinear interpolation needs.
-    mask = numpy.zeros((7, 17), dtype=int)
+    # #91: 4 * 0.25 leaves fewer than the 2 samples bilinear interpolation needs.
+    mask = numpy.zeros((4, 17), dtype=int)
     mask[:, 1:-1] = 1
-    for values in granularity(mask, numpy.ones((7, 17))).values():
+    for values in granularity(mask, numpy.ones((4, 17))).values():
         assert numpy.isnan(values).all()
 
 
@@ -293,6 +379,29 @@ def test_numba_3d_matches_numpy_bit_for_bit(
         element_size=2,
         granular_spectrum_length=6,
         precision=precision,
+    )
+
+
+@requires_numba
+@pytest.mark.parametrize("resampling", ["exact", "cellprofiler"])
+@pytest.mark.parametrize("subsample_size", [0.25, 0.3])
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_numba_matches_numpy_for_each_resampling(ndim, subsample_size, resampling):
+    # Shapes whose subsampled and background grids are not whole; 0.3 also puts
+    # the last subsampled coordinate past the original grid.
+    if ndim == 2:
+        mask, pixels = (a[:79, :77] for a in _scene())
+    else:
+        mask, pixels = (a[:, :47, :39] for a in _volume(depth=13))
+    _assert_numba_matches_numpy(
+        mask,
+        pixels,
+        exact=ndim == 3,
+        subsample_size=subsample_size,
+        image_sample_size=0.3,
+        element_size=2,
+        granular_spectrum_length=6,
+        resampling=resampling,
     )
 
 

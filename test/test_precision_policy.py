@@ -121,7 +121,10 @@ def test_input_granularity_preserves_pre_policy_results(backend):
     masks = np.ones(pixels.shape, np.int32)
     for case in reference["cases"]:
         for kwargs in [{}, {"precision": "input"}]:
-            result = gran.get_granularity(masks, pixels, **case["params"], **kwargs)
+            # Frozen with CellProfiler's resampling, as the default was then.
+            result = gran.get_granularity(
+                masks, pixels, **case["params"], **kwargs, resampling="cellprofiler"
+            )
             assert list(result) == list(case["expected"][backend])
             for key, values in result.items():
                 np.testing.assert_allclose(
