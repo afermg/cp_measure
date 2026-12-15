@@ -48,3 +48,19 @@ def docs(session: nox.Session) -> None:
     session.run(
         "sphinx-build", "-M", "html", "docs", "docs/_build", "-W", "--keep-going"
     )
+
+
+@nox.session(python="3.14")
+def examples(session: nox.Session) -> None:
+    """Run every code block in README.md and docs/*.md."""
+    session.install("-e", ".[numba,test]")
+    session.run(
+        "pytest",
+        "--markdown-docs",
+        "-p",
+        "no:cacheprovider",
+        "--ignore=docs/_build",
+        "--ignore=docs/conf.py",
+        "README.md",
+        "docs/",
+    )

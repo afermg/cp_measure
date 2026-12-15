@@ -66,6 +66,25 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  docs:
+    name: Docs build and code examples
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.14"
+      - name: Install nox
+        run: uv tool install nox
+      - name: Build docs
+        run: nox -s docs
+      - name: Run code examples
+        run: nox -s examples
+
   upload-coverage:
     needs: test
     runs-on: ubuntu-latest
