@@ -11,7 +11,6 @@ differ (scipy's tie pick is quicksort-dependent and not stable across numpy vers
 """
 
 import numpy
-import scipy.ndimage
 import skimage.segmentation
 from numpy.typing import NDArray
 
@@ -43,6 +42,8 @@ from cp_measure.core.measureobjectintensity import (
 from cp_measure.core.numba._intensity import (
     N_BASE,
     N_EDGE,
+    SUM_KINDS,
+    cancelling_sums,
     fill_intensity_2d,
     intensity_layout_2d,
 )
@@ -51,6 +52,7 @@ from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key,
 from cp_measure.primitives._segment_numba import (
     flatten_numba,
     inner_boundary,
+    numpy_sum_chunk,
     segment_moments,
     segment_quantiles,
     segment_resid_sumsq,
@@ -99,41 +101,16 @@ def _layout_2d(mask, edge):
     return intensity_layout_2d(mask, edge)
 
 
-def _mixed_sign_centroids(masks, pixels, low, high, cx, cy, cz, displacement):
-    """Match NumPy's input-dtype reduction order where signed mass can cancel."""
-    objects = numpy.flatnonzero((low < 0) & (high > 0))
-    if not objects.size:
-        return
-    bounds = scipy.ndimage.find_objects(masks.astype(numpy.intp, copy=False))
-    for obj in objects:
-        crop = bounds[obj]
-        image = pixels[crop]
-        selected = (masks[crop] == obj + 1) & numpy.isfinite(image)
-        values = image[selected]
-        mass = values.sum()
-        if mass == 0:
-            cx[obj] = cy[obj] = cz[obj] = displacement[obj] = numpy.nan
-            continue
-        coords = numpy.argwhere(selected) + [axis.start for axis in crop]
-        center = (coords * values[:, None]).sum(axis=0) / mass
-        cz[obj], cy[obj], cx[obj] = center
-        delta = center - coords.mean(axis=0)
-        displacement[obj] = numpy.sqrt((delta * delta).sum())
-
-
-def _intensity_2d(layout, pixels, edge, legacy, masks):
+def _intensity_2d(layout, pixels, edge, legacy):
     """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
-    source = pixels
     pixels = native(pixels)
+    kind = SUM_KINDS.get(pixels.dtype.char, -1)
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
     nobj = layout[0].size - 1
     out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
-    fill_intensity_2d(*layout, pixels, legacy, edge, out)
-    _mixed_sign_centroids(
-        masks, source[None], out[3], out[4], out[10], out[11], out[12], out[5]
-    )
+    fill_intensity_2d(*layout, pixels, legacy, edge, kind, numpy_sum_chunk(), out)
     # The names and the buffer, one row per feature: no dict or copy per feature.
     return (_BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS), out
 
@@ -189,7 +166,6 @@ def _intensity_blocks(masks, pixels, edge_measurements=True, legacy=False):
                 pixels_zyx[0],
                 edge_measurements,
                 legacy,
-                mask_zyx,
             )
         # Views, not whole-batch copies; native() fixes byte order for the kernels.
         mask_zyx, pixels_zyx = native(mask_zyx), native(pixels_zyx)
@@ -221,7 +197,6 @@ def _intensity_volume(
     particular, a genuine singleton-Z volume retains the NumPy baseline's 1/3
     legacy MAD fraction rather than being treated as 2D.
     """
-    source = pixels
     nobjects = int(masks.max())
 
     integrated_intensity = numpy.zeros(nobjects)
@@ -241,6 +216,7 @@ def _intensity_volume(
     max_y = numpy.zeros(nobjects)
     max_z = numpy.zeros(nobjects)
 
+    kind = SUM_KINDS.get(pixels.dtype.char, -1)
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
@@ -267,6 +243,15 @@ def _intensity_volume(
             szI,
         ) = segment_moments(values, seg0, xc, yc, zc, nobjects)
         cnt = count.astype(numpy.float64)
+        # Objects whose pixels cancel sum as NumPy does, so a mass that cancels to
+        # exactly zero gives NaN centroids on both backends.
+        numpy_sums, cancelling = cancelling_sums(
+            values, seg0, xc, yc, zc, count, sumI, minI, maxI, kind, numpy_sum_chunk()
+        )
+        sumI, sxI, syI, szI = (
+            numpy.where(cancelling, ours, theirs)
+            for ours, theirs in zip(numpy_sums, (sumI, sxI, syI, szI))
+        )
         with numpy.errstate(invalid="ignore", divide="ignore"):
             integrated_intensity = sumI
             mean_intensity = sumI / cnt
@@ -285,6 +270,10 @@ def _intensity_volume(
             mass_displacement = numpy.sqrt(
                 (cm_x - cmi_x) ** 2 + (cm_y - cmi_y) ** 2 + (cm_z - cmi_z) ** 2
             )
+            # NumPy adds the squares in (z, y, x) order.
+            mass_displacement[cancelling] = numpy.sqrt(
+                (cm_z - cmi_z) ** 2 + (cm_y - cmi_y) ** 2 + (cm_x - cmi_x) ** 2
+            )[cancelling]
 
         (
             lower_quartile_intensity,
@@ -345,16 +334,6 @@ def _intensity_volume(
             min_intensity_edge[edge_obj] = emin[edge_obj]
             max_intensity_edge[edge_obj] = emax[edge_obj]
 
-    _mixed_sign_centroids(
-        masks,
-        source,
-        min_intensity,
-        max_intensity,
-        cmi_x,
-        cmi_y,
-        cmi_z,
-        mass_displacement,
-    )
     measurement_names = [
         (INTENSITY, INTEGRATED_INTENSITY, integrated_intensity),
         (INTENSITY, MEAN_INTENSITY, mean_intensity),
