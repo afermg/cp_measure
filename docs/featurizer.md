@@ -7,7 +7,7 @@
 - One call covers all families, all channels, all channel pairs and all mask types.
 - The columns are the same for every image, backend and batch, including images where a mask type is empty.
 - Labels are relabeled internally, empty masks give no rows instead of errors, and your arrays are never modified.
-- Work shared between families is done once. With the numba backend and default settings, the colocalization families share one pass over each channel pair, and on 2D images granularity measures all mask types from one pass per image and channel. Results are identical to calling the families one by one.
+- Work shared between families is done once, and the results are identical to calling the families one by one.
 
 ## Configure
 
@@ -93,6 +93,7 @@ assert rows == [(0, "object", 42)]
 
 - A mask type with no labels gives no rows; the other mask types in that image still do. One warning lists the images with no labels at all. A batch with no labels anywhere raises `ValueError`.
 - If a family can't run on the input (e.g. correlations with one channel), the others still run.
+- Costes needs `scale_max` in `correlation_costes_params` for float images and raises `ValueError` without it. Use the value you divided the images by.
 
 ## Costes channel pairs
 

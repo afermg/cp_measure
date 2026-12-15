@@ -15,12 +15,14 @@ pip install "cp-measure[numba]"   # optional, faster backend (see Backends)
 
 | Input | Rule |
 | --- | --- |
-| Images | Float, scaled to `[0, 1]` as in CellProfiler, e.g. uint16 divided by 65535. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
+| Images | Float, scaled to `[0, 1]` by the image's bit depth as CellProfiler does: divide 16-bit data by 65535, 12-bit data stored as uint16 by 4095. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
 | Masks | Integer label images, `0` for background, one positive ID per object. Shape `(B, M, Y, X)` or `(B, M, Z, Y, X)`, where `M` is the number of mask types (e.g. nuclei and cells). |
 | Batch | `B` images of the same shape. A single image still needs `B=1`. |
 | Dimensions | Declared with `is_3d`, never guessed from the shape. |
 
-The featurizer relabels non-contiguous IDs internally, reports your original IDs, and never modifies your arrays.
+The featurizer relabels non-contiguous IDs internally, reports your original IDs, and never modifies your arrays. Labels in different mask types are not linked: nucleus 3 and cell 3 belong together only if your segmentation made them match.
+
+Integer images are not rejected and are not rescaled, so they give wrong intensity and texture values. Scale them yourself. cp_measure measures the arrays it gets, so do illumination correction and other preprocessing first.
 
 ## Measure one image
 
@@ -51,7 +53,7 @@ masks = np.stack([demo["nuclei"], demo["cells"]], axis=1)  # (1, 2, 512, 512)
 config = make_featurizer_config(
     ["DNA", "ER", "Mito"],
     objects=["nuclei", "cells"],
-    correlation_costes_params={"scale_max": 65535},  # the images' original scale
+    correlation_costes_params={"scale_max": 65535},  # what you divided by, e.g. 65535, 4095 or 255
 )
 data, columns, rows = featurize(image, masks, config)
 
@@ -66,14 +68,34 @@ The result is plain NumPy and lists:
 - `columns`: feature names, e.g. `Intensity_MeanIntensity__DNA`.
 - `rows`: `(image_id, object_name, label)` for each row, e.g. `(0, "nuclei", 1)`.
 
-To get a pandas DataFrame, use `pd.DataFrame(data, columns=columns)`.
+Column names follow `Feature[_settings]__Channel[__Channel2]`, e.g. `Contrast_3_00_256__DNA` (texture at scale 3, angle 0, 256 grey levels) or `Correlation_Pearson__DNA__ER`. Shape columns such as `Area` have no channel. The object type is in `rows`, not in the column name.
+
+Some features are undefined for some objects, e.g. a correlation inside a constant region. They come back as NaN, usually with a `RuntimeWarning`; the demo prints a few.
+
+To keep nuclei and cells apart in pandas, index by `rows`:
+
+```python notest
+import pandas as pd
+
+df = pd.DataFrame(data, columns=columns, index=pd.MultiIndex.from_tuples(rows, names=["image", "object", "label"]))
+nuclei = df.xs("nuclei", level="object")
+```
+
+## Your own images
+
+Stack the channels of one field on a new first axis, add the batch axis, and do the same for each mask type. Overlay a mask on its image once to check the orientation, because a transposed square mask is not caught.
+
+```python notest
+image = np.stack([dna, er, mito])[None] / 65535  # (1, C, Y, X)
+masks = np.stack([nuclei_labels, cell_labels])[None]  # (1, M, Y, X)
+```
 
 ## Next
 
 - [The featurizer](featurizer.md): options, several masks, 3D and batches.
 - [Measurement functions](functions.md): call one measurement family directly.
 - [Backends](backends.md): use numba for speed.
-- [Differences from CellProfiler 4.2.8](cellprofiler.md): every place results differ, and how to match CellProfiler.
+- [Differences from CellProfiler 4.2.8](cellprofiler.md): the options that restore CellProfiler's behavior.
 
 ## Citation
 

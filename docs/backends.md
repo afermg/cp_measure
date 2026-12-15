@@ -8,7 +8,7 @@ cp_measure runs on NumPy/SciPy by default. The optional numba backend compiles t
 pip install "cp-measure[numba]"
 ```
 
-Select the backend before you build a featurizer config or fetch bulk functions:
+Select the backend before you call `featurize` or a bulk getter:
 
 ```python
 from cp_measure import set_accelerator
@@ -27,11 +27,12 @@ The numba backend uses one thread per CPU the process may use. That is the proce
 
 ## Where numba results differ from NumPy
 
-The two backends compute the same features with the same names. A few values differ only by floating-point rounding:
+The two backends compute the same features with the same names. These values can differ:
 
 | Case | Difference |
 | --- | --- |
 | Colocalization on float32 images | numba sums in float64, NumPy in float32, so values differ by about `1e-7` relative. The float64 sums are the more accurate. |
 | Intensity quartiles of objects that contain both `-0.0` and `0.0` | A quartile, median or MAD of zero can differ in its sign. |
 | Undefined Pearson, Manders or RWC values | Both return NaN, but numba does not emit NumPy's runtime warnings. |
+| Costes thresholds when the search is within rounding of a decision point or the subset is nearly constant | The numba search decides those steps itself, so a threshold can differ. Pass `scipy_ties=True` in the Costes params for results identical to NumPy. |
 | Granularity on a list of images with mixed dtypes | numba measures the batch at one common dtype; measure such images in separate calls. |

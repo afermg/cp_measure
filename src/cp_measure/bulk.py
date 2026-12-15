@@ -188,6 +188,7 @@ def get_correlation_measurements(sanitize: bool = True) -> dict[str, Callable]:
 
 
 def get_multimask_measurements() -> dict[str, Callable]:
+    """Return the measurements that compare two label images: ``overlap`` and ``neighbors``."""
     from cp_measure.multimask.measureobjectneighbors import measureobjectneighbors
     from cp_measure.multimask.measureobjectoverlap import measureobjectoverlap
 

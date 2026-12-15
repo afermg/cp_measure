@@ -20,7 +20,7 @@ Backend
   The implementation that computes the features: NumPy/SciPy (default) or numba. See [Backends](backends.md).
 
 Legacy
-  Options that reproduce CellProfiler 4.2.8's behaviour where cp_measure's default differs. See [Differences from CellProfiler 4.2.8](cellprofiler.md).
+  Options that restore older behavior: `legacy=True` gives CellProfiler 4.2.8's intensity percentiles, and `legacy_boundary=True` the strict Zernike boundary. See [Differences from CellProfiler 4.2.8](cellprofiler.md).
 
 Costes
   A colocalization method that picks per-channel thresholds automatically, then reports Manders coefficients above them.
