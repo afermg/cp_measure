@@ -92,19 +92,28 @@ def test_non_finite_pixels_and_zero_mass_match_numpy(depth):
 
 
 @pytest.mark.parametrize("shape", [(2, 4), (2, 2, 2)])
-@pytest.mark.parametrize("residual", [0.0, 1e-12])
-def test_decimal_cancellation_matches_numpy(shape, residual):
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+@pytest.mark.parametrize("nonzero", [False, True], ids=["zero", "residual"])
+def test_decimal_cancellation_matches_numpy(shape, dtype, nonzero):
     from cp_measure.core.measureobjectintensity import get_intensity as reference
 
-    pixels = np.array([0.1, 0.2, -0.1, -0.2, 0, 0, 0, residual]).reshape(shape)
+    residual = max(1e-12, float(np.finfo(dtype).smallest_subnormal)) if nonzero else 0
+    pixels = np.array([0.1, 0.2, -0.1, -0.2, 0, 0, 0, residual], dtype=dtype).reshape(
+        shape
+    )
     masks = np.ones(shape, np.int32)
     expected = reference(masks, pixels)
     actual = get_intensity(masks, pixels)
+    assert bool(expected["Intensity_IntegratedIntensity"][0]) == nonzero
+    np.testing.assert_array_equal(
+        actual["Intensity_IntegratedIntensity"],
+        expected["Intensity_IntegratedIntensity"],
+    )
     for key in (
         "Intensity_MassDisplacement",
         *(f"Location_CenterMassIntensity_{axis}" for axis in "XYZ"),
     ):
-        assert np.isfinite(expected[key]).all() == bool(residual)
+        assert np.isfinite(expected[key]).all() == nonzero
         np.testing.assert_array_equal(actual[key], expected[key])
 
 
