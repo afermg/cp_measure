@@ -4,7 +4,7 @@ Internal module with no stability promise: names, parameters and outputs may cha
 in any release. It is the one shared generator for the docs examples, the CI
 benchmark and the synthetic scaling runs.
 
-``generate(size, n_cells, channels, seed, **params)`` returns ``(image uint16 [C,H,W], labels int32
+``_generate(size, n_cells, channels, seed, **params)`` returns ``(image uint16 [C,H,W], labels int32
 [2,H,W] (cells, nuclei), meta dict)``. Every input is recorded in ``meta``; the same inputs and seed
 give the same output.
 
@@ -196,7 +196,7 @@ def _per_cell_bernoulli(rng, labels, weight, counts):
     return rng.random(labels.shape) < p
 
 
-def generate(
+def _generate(
     size: int = 1080,
     n_cells: int = 125,
     channels: list[dict] | int = CELL_PAINTING,
