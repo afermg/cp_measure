@@ -1,6 +1,6 @@
 # cp_measure
 
-cp_measure computes CellProfiler's object measurements from NumPy arrays, so you can profile images from Python without building a CellProfiler pipeline. This page takes you from install to a feature table in about 10 minutes.
+cp_measure computes CellProfiler's object measurements from NumPy arrays, so you can profile images from Python without building a CellProfiler pipeline. Read it top to bottom to go from install to a feature table in about 10 minutes.
 
 ## Install
 
@@ -15,7 +15,7 @@ pip install "cp-measure[numba]"   # optional, faster backend (see Backends)
 
 | Input | Rule |
 | --- | --- |
-| Images | Float, scaled to `[0, 1]` by the image's bit depth as CellProfiler does: divide 16-bit data by 65535, 12-bit data stored as uint16 by 4095. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
+| Images | Float, scaled to `[0, 1]` by the image's bit depth as CellProfiler does: use the scale CellProfiler used for your files, i.e. 65535 for 16-bit data, or 4095 if the file metadata declares 12 bits. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
 | Masks | Integer label images, `0` for background, one positive ID per object. Shape `(B, M, Y, X)` or `(B, M, Z, Y, X)`, where `M` is the number of mask types (e.g. nuclei and cells). |
 | Batch | `B` images of the same shape. A single image still needs `B=1`. |
 | Dimensions | Declared with `is_3d`, never guessed from the shape. |

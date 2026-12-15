@@ -1,10 +1,10 @@
 # Measurement functions
 
-Use these when you need one family, or want to run your own loop. For whole images, the [featurizer](featurizer.md) does all of this in one call.
+Use these when you need one family, want to run your own loop, or need `overlap` and `neighbors`, which the [featurizer](featurizer.md) doesn't run.
 
 ## Bulk registries
 
-Each getter returns a dict of name to function. The functions take one image (2D, or 3D for `get_core_measurements_3d`) and return a dict of feature name to one value per object.
+Each getter returns a dict of name to function. The core and correlation functions take one image (2D, or 3D for `get_core_measurements_3d`) and return a dict of feature name to one value per object. `overlap` returns one value per image.
 
 ```python
 import numpy as np
@@ -51,7 +51,7 @@ By default the registries relabel non-contiguous IDs for you. With `sanitize=Fal
 | `zernike` | MeasureObjectSizeShape | Zernike moments of the object shape | `zernike_numbers` |
 | `feret` | MeasureObjectSizeShape | Minimum and maximum Feret diameters | |
 | `pearson` | MeasureColocalization | Pearson correlation and slope between two channels | |
-| `costes` | MeasureColocalization | Costes thresholds and Manders coefficients above them | `scale_max` (needed for float images), `fast_costes` |
+| `costes` | MeasureColocalization | Manders coefficients above automatically fitted Costes thresholds | `scale_max` (needed for float images), `fast_costes` |
 | `manders_fold` | MeasureColocalization | Manders coefficients at a fixed threshold | `thr` |
 | `rwc` | MeasureColocalization | Rank-weighted colocalization | `thr`, `rank_scope` |
 | `overlap` | MeasureObjectOverlap | Overlap between two segmentations of the same image | `wants_emd` |
@@ -69,7 +69,7 @@ For a volume with `Z = 1`, the 2D-only families and `sizeshape` measure the sole
 
 ## Single functions
 
-Every family can also be imported directly: `cp_measure.core` for single-mask families, `cp_measure.multimask` for `overlap` and `neighbors`. These always use the NumPy backend and need contiguous labels. The colocalization overlap coefficient and fold enrichment (K) are only available this way, from `cp_measure.core.measurecolocalization.get_correlation_overlap`.
+Every family can also be imported directly: `cp_measure.core` for single-mask families, `cp_measure.multimask` for `overlap` and `neighbors`. The `cp_measure.core.measure*` and `cp_measure.multimask` modules always use the NumPy backend and need contiguous labels. The colocalization overlap coefficient and fold enrichment (K) are only available this way, from `cp_measure.core.measurecolocalization.get_correlation_overlap`.
 
 ```python
 import numpy as np

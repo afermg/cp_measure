@@ -52,7 +52,7 @@ def docs(session: nox.Session) -> None:
 
 @nox.session(python="3.14")
 def examples(session: nox.Session) -> None:
-    """Run every code block in README.md and docs/*.md."""
+    """Run every runnable Python block in README.md and docs/*.md."""
     session.install("-e", ".[numba,test]")
     session.run(
         "pytest",

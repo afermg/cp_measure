@@ -4,7 +4,7 @@ Some cp_measure defaults intentionally differ from CellProfiler 4.2.8. Each diff
 
 One CellProfiler option is not available at all: `measureobjectoverlap` picks its Earth mover's distance points only by skeleton ("Skeleton" in CellProfiler). CellProfiler's default point selection, "K Means", is not implemented.
 
-To match CellProfiler, pass float32 images scaled to `[0, 1]` by the bit depth, as CellProfiler loads them: `pixels.astype(np.float32) / np.float32(65535)` for 16-bit data, 4095 for 12-bit data stored as uint16. Scaling in float64 and casting afterwards is not equivalent. Beyond that:
+To match CellProfiler, pass float32 images scaled to `[0, 1]` by the bit depth, as CellProfiler loads them: `pixels.astype(np.float32) / np.float32(65535)` for 16-bit data, or 4095 if the file metadata declares 12 bits. Keeping the images in float64 gives slightly different Costes and radial values. Beyond that:
 
 | Measurement                                                 | cp_measure default                                                                | To match CellProfiler                                                                                                                | Why the default differs                                                                                                                                               |
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,4 +39,4 @@ config = make_featurizer_config(
 
 Granularity and Costes have been compared directly with CellProfiler 4.2.8 on real images (in [cpm_benchmark](https://github.com/afermg/cpm_benchmark)) and agree within numerical tolerance, not bit for bit.
 
-This page lists the options that restore CellProfiler's behavior. Other differences, e.g. NaN where CellProfiler returns ±inf, the per-object Pearson slope, and features CellProfiler doesn't have, are described in the [measurement notes](https://github.com/afermg/cp_measure/blob/main/docs/measurement-notes.md) until they move to this page.
+The table above lists the options that restore CellProfiler's behavior. Other differences, e.g. NaN where CellProfiler returns ±inf, the per-object Pearson slope, and features CellProfiler doesn't have, are described in the [measurement notes](https://github.com/afermg/cp_measure/blob/main/docs/measurement-notes.md) until they move to this page.
