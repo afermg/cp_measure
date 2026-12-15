@@ -27,8 +27,8 @@ import inspect
 import itertools
 import warnings
 from collections import Counter
-from collections.abc import Callable
-from typing import Any, cast
+from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -58,6 +58,20 @@ _CORRELATION_FEATURE_NAMES = (
     "correlation_manders_fold",
     "correlation_rwc",
 )
+
+
+def _validate_enabled_features(config: dict) -> None:
+    families = (
+        "sizeshape",
+        "zernike",
+        "feret",
+        *_CHANNEL_FEATURE_NAMES,
+        *_CORRELATION_FEATURE_NAMES,
+    )
+    if not any(config[name] for name in families):
+        raise ValueError(
+            "at least one feature must be enabled (e.g., intensity=True, sizeshape=True)"
+        )
 
 
 def _feature_rows(output) -> tuple[tuple, Any]:
@@ -223,27 +237,7 @@ def make_featurizer_config(
     if len(set(objects)) != len(objects):
         raise ValueError("object names must be unique")
 
-    _feature_flags = [
-        intensity,
-        texture,
-        granularity,
-        radial_distribution,
-        radial_zernikes,
-        sizeshape,
-        zernike,
-        feret,
-        correlation_pearson,
-        correlation_costes,
-        correlation_manders_fold,
-        correlation_rwc,
-    ]
-    if not any(_feature_flags):
-        raise ValueError(
-            "at least one feature must be enabled "
-            "(e.g., intensity=True, sizeshape=True)"
-        )
-
-    return {
+    config = {
         "channels": list(channels) if channels is not None else None,
         "objects": list(objects),
         "legacy": legacy,
@@ -283,13 +277,14 @@ def make_featurizer_config(
             **(correlation_rwc_params or {}),
         },
     }
+    _validate_enabled_features(config)
+    return config
 
 
 def _featurize_batch(
     image: np.ndarray,
     masks: np.ndarray,
-    batch_idx: list[int],
-    image_ids: list,
+    image_ids: Sequence[str | int],
     channels: list[str],
     objects: list[str],
     shape_feats: list[_Feature],
@@ -299,15 +294,15 @@ def _featurize_batch(
     fused_zernike: _Fused | None = None,
     fused_granularity: _Fused | None = None,
     fused_costes: _Fused | None = None,
-) -> tuple[dict[int, tuple[list[np.ndarray], list[tuple]]], list[str]]:
-    """Measure the batch items ``batch_idx`` with pre-resolved names and features.
+) -> tuple[list[tuple[list[np.ndarray], list[tuple]]], list[str]]:
+    """Measure the batch with pre-resolved names and features.
 
     Internal worker: all setup (config/name resolution, feature collection,
     user-facing warnings) is done once by the public batcher :func:`featurize`.
     For each mask type, every channel feature runs ONE call over all images and
     channels, and every correlation feature ONE call over all images and channel
     pairs, so a backend can parallelize across the whole batch and reuse per-mask
-    work. Returns ``({b: (blocks, rows)}, columns)``: one block per non-empty mask
+    work. Returns ``([(blocks, rows), ...], columns)``: one block per non-empty mask
     type of each item, with the same columns and order as measuring each image on
     its own.
 
@@ -324,9 +319,8 @@ def _featurize_batch(
     """
     n_ch = len(channels)
     block_forms = _block_forms()
-    out: dict[int, tuple[list[np.ndarray], list[tuple]]] = {
-        b: ([], []) for b in batch_idx
-    }
+    batch_idx = range(image.shape[0])
+    out: list[tuple[list[np.ndarray], list[tuple]]] = [([], []) for _ in batch_idx]
     columns: list[str] | None = None
 
     def sanitize_set(mask_idx):
@@ -334,9 +328,9 @@ def _featurize_batch(
         # Relabelled on the thread pool: one image after another on the calling
         # thread left the workers idle (sort and relabel release the GIL).
         return map_images(
-            lambda b: sanitize_masks(masks[b, mask_idx]),
+            lambda b: sanitize_masks(masks[b, mask_idx], skip_empty=True),
             batch_idx,
-            pixels=len(batch_idx) * masks[0, mask_idx].size,
+            pixels=masks[:, mask_idx].size,
         )
 
     # ``fused_granularity`` and ``fused_costes`` measure every mask type in one call,
@@ -351,11 +345,10 @@ def _featurize_batch(
             [j for j, sanitized in enumerate(sanitized_sets) if sanitized[k][1].size]
             for k in range(len(batch_idx))
         ]
-    if share_granularity:
+        active = [(k, b) for k, b in enumerate(batch_idx) if present[k]]
+    if share_granularity and active:
         func, params, _ = fused_granularity
-        entries = [
-            (k, b, c, present[k]) for k, b in enumerate(batch_idx) for c in range(n_ch)
-        ]
+        entries = [(k, b, c, present[k]) for k, b in active for c in range(n_ch)]
         outputs = func(
             [[sanitized_sets[j][k][0] for j in js] for k, _, _, js in entries],
             [image[b, c] for _, b, c, _ in entries],
@@ -366,13 +359,11 @@ def _featurize_batch(
             for (_, b, c, js), per_mask in zip(entries, outputs, strict=True)
             for j, features in zip(js, per_mask, strict=True)
         }
-    if share_costes:
+    if share_costes and active:
         func, params, _ = fused_costes
         once = next(flag for name, _, _, flag in corr_feats if name == "costes")
         costes_pairs = _channel_pairs(n_ch, once)
-        entries = [
-            (k, b, p, present[k]) for k, b in enumerate(batch_idx) for p in costes_pairs
-        ]
+        entries = [(k, b, p, present[k]) for k, b in active for p in costes_pairs]
         outputs = func(
             [image[b, ch_i] for _, b, (ch_i, _), _ in entries],
             [image[b, ch_j] for _, b, (_, ch_j), _ in entries],
@@ -536,8 +527,9 @@ def _featurize_batch(
             rows.extend(
                 zip(itertools.repeat(image_ids[b]), itertools.repeat(object_name), ids)
             )
-    # featurize only calls this with at least one labelled image.
-    return out, cast(list[str], columns)
+    if columns is None:
+        raise ValueError("no images had labelled objects (all batch items were empty)")
+    return out, columns
 
 
 def featurize(
@@ -564,8 +556,11 @@ def featurize(
     Size/shape also uses 2D features for Z=1; other families keep their own
     dimensional conventions.
 
-    Images whose mask stack has no labelled objects are skipped before any
-    measurement runs; the number skipped is reported via a warning.
+    Only labelled objects produce rows. If measurements run, one warning reports
+    the count and up to ten original indices of images with no labels in any mask type.
+    An entirely unlabelled or zero-length batch raises ValueError. If features
+    are enabled but none apply to the batch (e.g. one channel, correlation
+    only), labelled objects retain their rows and the matrix has zero columns.
 
     Parameters
     ----------
@@ -610,6 +605,8 @@ def featurize(
     # so user-facing warnings fire a single time and setup is not repeated per item.
     if config is None:
         config = make_featurizer_config()
+    else:
+        _validate_enabled_features(config)
     channels, objects = _resolve_names(config, image.shape[1])
     if (
         not channels
@@ -651,18 +648,10 @@ def featurize(
     shape_feats = _collect_shape_features(config, core_funcs)
     channel_feats = _collect_channel_features(config, core_funcs)
     corr_feats = _collect_correlation_features(config, corr_funcs, len(channels))
-
-    # Empty mask stacks are skipped before the hot path.
-    labelled = [bool(masks[b].any()) for b in range(batch_size)]
-    skipped = [b for b in range(batch_size) if not labelled[b]]
-    batch_idx = [b for b in range(batch_size) if labelled[b]]
-    if not batch_idx:
-        raise ValueError("no images had labelled objects (all batch items were empty)")
-    ids = image_ids if image_ids is not None else list(range(batch_size))
+    ids = image_ids if image_ids is not None else range(batch_size)
     measured, columns = _featurize_batch(
         image,
         masks,
-        batch_idx,
         ids,
         channels,
         objects,
@@ -675,15 +664,22 @@ def featurize(
         _fused_costes(corr_feats),
     )
     # Rows stay image-major, then mask type, as when measuring image by image.
-    all_blocks = [block for b in batch_idx for block in measured[b][0]]
-    all_rows = [row for b in batch_idx for row in measured[b][1]]
-
-    if not all_blocks:
-        raise ValueError("no images had labelled objects (all batch items were empty)")
-    if skipped:
+    all_blocks = []
+    all_rows = []
+    skipped_count = 0
+    skipped_indices = []
+    for index, (blocks, rows) in enumerate(measured):
+        if not blocks:
+            skipped_count += 1
+            if len(skipped_indices) < 10:
+                skipped_indices.append(index)
+        all_blocks.extend(blocks)
+        all_rows.extend(rows)
+    if skipped_count:
+        truncated = " (first 10 shown)" if skipped_count > len(skipped_indices) else ""
         warnings.warn(
-            f"{len(skipped)} of {batch_size} image(s) had no labelled objects and were "
-            f"skipped (batch indices {skipped}).",
+            f"{skipped_count} of {batch_size} image(s) had no labelled objects; "
+            f"skipped object measurements for batch indices {skipped_indices}{truncated}.",
             UserWarning,
             stacklevel=2,
         )
@@ -988,7 +984,7 @@ def _collect_correlation_features(
         if has_corr:
             warnings.warn(
                 "correlation features require at least 2 channels; "
-                "skipping correlation since only 1 channel was provided",
+                f"skipping correlation for {n_channels} input channel(s)",
                 UserWarning,
                 stacklevel=3,
             )

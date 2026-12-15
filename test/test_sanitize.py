@@ -131,7 +131,12 @@ def test_featurizer_uses_original_ids_and_sanitizes_once(monkeypatch):
 
     calls = []
     real = fz.sanitize_masks
-    monkeypatch.setattr(fz, "sanitize_masks", lambda m: (calls.append(1), real(m))[1])
+
+    def record(mask, **kwargs):
+        calls.append(1)
+        return real(mask, **kwargs)
+
+    monkeypatch.setattr(fz, "sanitize_masks", record)
     img = np.random.default_rng(0).random((1, 2, 64, 64))  # (B=1, C=2, H, W)
     config = make_featurizer_config(
         ["DNA", "ER"], correlation_costes_params={"scale_max": 255}

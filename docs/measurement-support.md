@@ -23,7 +23,8 @@ This table covers the object measurements exposed by the bulk registries. The fe
 
 - The featurizer and default bulk wrappers accept non-contiguous positive integer IDs, relabel each mask independently, and leave the input unchanged. Background is `0`.
 - Raw functions (including bulk registries with `sanitize=False`) require contiguous labels `1..N`. Some accept additional inputs, such as a boolean mask for raw Feret; these are not part of the bulk wrapper's integer-label contract.
-- The batched featurizer skips empty images and rejects an all-empty batch. That behavior does not change the underlying raw measurements.
+- All public featurizer measurements are per object. An empty mask type produces no rows; other mask types in that image still contribute. If measurements run, one warning reports how many images had **no labels in any mask type** and lists their first ten batch indices (or all if fewer). Later rows retain their original indices (or caller-supplied `image_ids`). A zero-length or entirely unlabelled batch still raises `ValueError`. This does not change raw measurements.
+- Channel count and spatial rank are shared across a batch. If a feature is enabled but unavailable for that input (for example, correlation with a single channel), other applicable families still run. If none apply, the result has shape `(number_of_labelled_object_rows, 0)`, an empty column list, and the usual row metadata. A configuration with every feature disabled is invalid.
 
 ## Numba Feret batch inputs
 

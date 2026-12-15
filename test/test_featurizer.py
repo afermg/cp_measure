@@ -1,6 +1,7 @@
 """The featurizer: configuration, validation, naming, batching and values."""
 
 import sys
+import warnings
 from itertools import permutations
 
 import numpy as np
@@ -153,6 +154,11 @@ def test_invalid_config_raises(kwargs, match):
         make_featurizer_config(**kwargs)
 
 
+def test_disabled_features_in_supplied_config_raise(image, masks):
+    with pytest.raises(ValueError, match="at least one feature"):
+        featurize(image, masks, {**CONFIG_2CH, **ALL_OFF})
+
+
 @pytest.mark.parametrize(
     "is_3d, feature",
     [(False, "correlation_pearson"), (True, "zernike")],
@@ -163,10 +169,15 @@ def test_no_applicable_feature_keeps_rows(image, masks, is_3d, feature):
     if is_3d:
         image, masks = (np.repeat(a[:, :, None], 3, axis=2) for a in (image, masks))
     config = make_featurizer_config(["DNA"], **{**ALL_OFF, feature: True})
-    with pytest.warns(UserWarning, match="returning 2 rows with 0 feature columns"):
+    image = np.concatenate([image] * 3)
+    masks = np.concatenate([masks, np.zeros_like(masks), masks])
+    with pytest.warns(
+        UserWarning, match="returning 4 rows with 0 feature columns"
+    ) as caught:
         data, columns, rows = featurize(image, masks, config, is_3d=is_3d)
-    assert data.shape == (2, 0) and columns == []
-    assert [r[2] for r in rows] == [1, 2]
+    assert any("batch indices [1]" in str(w.message) for w in caught)
+    assert data.shape == (4, 0) and columns == []
+    assert rows == [(index, "object", label) for index in (0, 2) for label in (1, 2)]
 
 
 def ones(*shape, dtype=np.int32):
@@ -359,12 +370,33 @@ def test_no_channels_measures_shape_features(accelerator):
     assert any(c.startswith("Area") for c in columns)
 
 
-def test_empty_image_skipped_and_reported(image, masks):
-    image = np.concatenate([image, image + 1, image + 2])  # distinct tiles
-    masks = np.concatenate([masks, np.zeros_like(masks), masks])
-    with pytest.warns(UserWarning, match=r"1 of 3 image\(s\) had no labelled objects"):
-        data, columns, rows = featurize(image, masks, CONFIG_2CH)
-    assert [r[0] for r in rows] == [0, 0, 2, 2]  # batch indices kept
+@pytest.mark.parametrize("image_ids", [None, ["A", "B", "C", "D"]])
+def test_empty_image_skipped_and_reported(image, masks, image_ids):
+    image = np.concatenate([image + index for index in range(4)])
+    masks = np.concatenate(
+        [masks, np.zeros_like(masks), masks * 7, np.zeros_like(masks)]
+    )
+    with pytest.warns(UserWarning, match=r"2 of 4.*batch indices \[1, 3\]") as caught:
+        data, columns, rows = featurize(image, masks, CONFIG_2CH, image_ids=image_ids)
+    assert sum("had no labelled objects" in str(w.message) for w in caught) == 1
+    kept = [0, 2] if image_ids is None else [image_ids[0], image_ids[2]]
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*had no labelled objects")
+        reference, names, keys = featurize(
+            image[[0, 2]], masks[[0, 2]], CONFIG_2CH, image_ids=kept
+        )
+    assert (
+        rows
+        == keys
+        == [
+            (kept[0], "object", 1),
+            (kept[0], "object", 2),
+            (kept[1], "object", 7),
+            (kept[1], "object", 14),
+        ]
+    )
+    assert columns == names
+    np.testing.assert_array_equal(data, reference)
     # Each surviving row reads the pixels of its own tile, not a compacted one.
     mean = get_core_measurements()["intensity"]
     expected = [
@@ -375,6 +407,46 @@ def test_empty_image_skipped_and_reported(image, masks):
     )
 
 
+def test_skip_warning_bounds_index_list(image, masks):
+    batch_masks = np.zeros((13, *masks.shape[1:]), dtype=masks.dtype)
+    batch_masks[12] = masks[0]
+    with pytest.warns(
+        UserWarning,
+        match=r"12 of 13.*indices \[0, 1, 2, 3, 4, 5, 6, 7, 8, 9\] \(first 10 shown\)",
+    ):
+        _, _, rows = featurize(np.repeat(image, 13, axis=0), batch_masks, CONFIG_2CH)
+    assert rows == [(12, "object", 1), (12, "object", 2)]
+
+
+@pytest.mark.parametrize("dtype", [np.uint64, np.int32])
+def test_empty_tiles_do_not_retain_label_buffers(dtype, monkeypatch, image, masks):
+    sanitize = featurizer.sanitize_masks
+    empty_sizes = []
+
+    def record(mask, **kwargs):
+        clean, labels = sanitize(mask, **kwargs)
+        if not labels.size:
+            empty_sizes.append(clean.nbytes)
+        return clean, labels
+
+    monkeypatch.setattr(featurizer, "sanitize_masks", record)
+    batch = np.concatenate([np.zeros_like(masks), masks]).astype(dtype)
+    with pytest.warns(UserWarning, match=r"batch indices \[0\]"):
+        _, _, rows = featurize(np.repeat(image, 2, axis=0), batch, CONFIG_2CH)
+    assert {row[0] for row in rows} == {1}
+    assert empty_sizes == [0]
+
+
+def test_negative_labels_after_empty_tile_raise(image, masks):
+    with pytest.raises(ValueError, match="non-negative"):
+        featurize(
+            np.repeat(image, 3, axis=0),
+            np.concatenate([masks, np.zeros_like(masks), -masks]),
+            CONFIG_2CH,
+        )
+
+
+@pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("batch_size", [0, 1])
 def test_no_labelled_objects_raises_without_warning(batch_size):
     """Raises even under -W error: the skip warning must not pre-empt it."""
@@ -519,10 +591,18 @@ def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
             ["a", "b", "c"], "granularity", objects=objects, granularity_params=params
         )
 
-    fused_data, fused_columns, fused_rows = featurize(image, masks, config(objects))
+    batch_masks = masks[[0, 1, 1]]
+    batch_masks[1] = 0
+    batch_masks.setflags(write=False)
+    with pytest.warns(UserWarning, match=r"1 of 3.*batch indices \[1\]"):
+        fused_data, fused_columns, fused_rows = featurize(
+            image[[0, 1, 1]], batch_masks, config(objects)
+        )
     monkeypatch.setattr(featurizer, "_fused_granularity", lambda *_: None)
     for j, name in enumerate(objects):
-        data, columns, rows = featurize(image, masks[:, [j]], config([name]))
+        data, columns, rows = featurize(
+            image, masks[:, [j]], config([name]), image_ids=[0, 2]
+        )
         picked = [i for i, row in enumerate(fused_rows) if row[1] == name]
         assert [fused_rows[i] for i in picked] == rows
         assert fused_columns == columns

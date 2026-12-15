@@ -15,7 +15,9 @@ from skimage.segmentation import relabel_sequential
 _MASK_PARAMS = ("masks", "labels", "mask")
 
 
-def sanitize_masks(masks: NDArray) -> tuple[NDArray, NDArray[numpy.integer]]:
+def sanitize_masks(
+    masks: NDArray, *, skip_empty: bool = False
+) -> tuple[NDArray, NDArray[numpy.integer]]:
     """Relabel positive labels to contiguous ``1..N``.
 
     Returns ``(clean, ids)`` where ``clean`` has labels ``1..N`` (the input is
@@ -23,7 +25,9 @@ def sanitize_masks(masks: NDArray) -> tuple[NDArray, NDArray[numpy.integer]]:
     ``ids[i]`` is the original
     label of rank ``i + 1`` (int64, or uint64 for labels beyond int64). ``clean``
     is never bool or uint64, which NumPy's bincount refuses. Never mutates the
-    input. Raises ``ValueError`` for non-integer (non-boolean) or negative labels.
+    input. With ``skip_empty=True``, an all-background mask returns an empty
+    array instead of a full label image. Raises ``ValueError`` for non-integer
+    (non-boolean) or negative labels.
     """
     if masks.dtype != bool and not numpy.issubdtype(masks.dtype, numpy.integer):
         raise ValueError(f"labels must be an integer array, got dtype {masks.dtype!r}")
@@ -32,6 +36,8 @@ def sanitize_masks(masks: NDArray) -> tuple[NDArray, NDArray[numpy.integer]]:
     mx = int(masks.max(initial=0))
     needs_signed = masks.dtype == bool or masks.dtype.type is numpy.uint64
     if mx == 0:
+        if skip_empty:
+            return numpy.empty(0, dtype=numpy.intp), numpy.empty(0, dtype=numpy.int64)
         clean = masks.astype(numpy.intp) if needs_signed else masks
         return clean, numpy.empty(0, dtype=numpy.int64)
     # bincount is faster than unique but needs a bounded range; fall back for huge labels.
