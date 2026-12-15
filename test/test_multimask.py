@@ -1,6 +1,5 @@
 """Measurements between two label images: neighbors, as CellProfiler computes them."""
 
-
 import centrosome.cpmorphology
 import centrosome.fastemd
 import centrosome.filter
@@ -165,7 +164,6 @@ def test_neighbors_3d_touching_is_reciprocal(axis):
     )
 
 
-
 SEEDS = range(2)
 
 
@@ -184,7 +182,6 @@ def test_color_labels_matches_centrosome(seed):
     numpy.testing.assert_array_equal(
         _color_labels(labels), centrosome.cpmorphology.color_labels(labels)
     )
-
 
 
 def test_neighbor_helpers_match_centrosome():
