@@ -161,37 +161,45 @@ def test_cellprofiler_resampling_matches_cellprofiler_428(accelerator, shape):
     _assert_close(got, _cellprofiler_428(labels, pixels), accelerator)
 
 
-@pytest.mark.parametrize("ndim", [2, 3])
-def test_exact_resampling_is_shift_equivariant(accelerator, ndim):
-    # Moving an object by 1 / subsample_size pixels moves it by one subsampled
-    # pixel, so its values stay the same. CellProfiler maps pixel n - 1 onto the
-    # last sample (a stretch), so the same object reads other fractional positions.
-    shape, step = (32, 128, 124)[-ndim:], 4
-    rng = numpy.random.default_rng(1)
-    blob = tuple(slice(4, 20) if n == 32 else slice(40, 64) for n in shape)
-    moved = tuple(slice(b.start + step, b.stop + step) for b in blob)
-    texture = 0.2 + rng.random([b.stop - b.start for b in blob])
+def test_exact_resampling_is_shift_equivariant(accelerator):
+    # The background grid samples every 1 / (subsample_size * image_sample_size)
+    # = 16 pixels, so moving an object and its surroundings by 16 pixels moves both
+    # grids by whole samples and keeps its values. CellProfiler's stretch maps the
+    # moved object onto other fractional positions.
+    shape, step = (256, 252), 16
+    texture = 0.2 + numpy.random.default_rng(1).random((24, 24))
+    y, x = numpy.indices(shape)
     values = {}
-    for name, where in [("blob", blob), ("moved", moved)]:
-        pixels, mask = numpy.zeros(shape), numpy.zeros(shape, numpy.int32)
-        pixels[where], mask[where] = texture, 1
+    for move in [0, step]:
+        center = 100 + move
+        pixels = 0.5 * numpy.exp(-((y - center) ** 2 + (x - center) ** 2) / 800)
+        mask = numpy.zeros(shape, numpy.int32)
+        where = (slice(center - 12, center + 12),) * 2
+        pixels[where] += texture
+        mask[where] = 1
         for resampling in ["exact", "cellprofiler"]:
-            values[name, resampling] = granularity(
-                mask, pixels, granular_spectrum_length=6, resampling=resampling
+            values[move, resampling] = granularity(
+                mask,
+                pixels,
+                element_size=2,
+                granular_spectrum_length=6,
+                resampling=resampling,
             )
     assert_results_equal(
-        values["moved", "exact"], values["blob", "exact"], rtol=1e-12, atol=1e-12
+        values[step, "exact"], values[0, "exact"], rtol=1e-12, atol=1e-12
     )
     with pytest.raises(AssertionError):
         assert_results_equal(
-            values["moved", "cellprofiler"], values["blob", "cellprofiler"], atol=1e-6
+            values[step, "cellprofiler"], values[0, "cellprofiler"], atol=1e-6
         )
 
 
+@pytest.mark.parametrize("resampling", ["exact", "cellprofiler"])
 @pytest.mark.parametrize("ndim", [2, 3])
-def test_objects_without_signal_are_nan(accelerator, ndim):
+def test_objects_without_signal_are_nan(accelerator, ndim, resampling):
     # #132: object 2 has no signal but touches textured object 1, whose signal
-    # leaks into it through upsampling; object 3 has no signal and is isolated.
+    # leaks into it through bilinear upsampling (object 1 ends between two
+    # subsampled rows); object 3 has no signal and is isolated.
     # Both are NaN; "epsilon_floor" restores CellProfiler's ~1e15 and 0.
     rng = numpy.random.default_rng(0)
     pixels = numpy.zeros((128, 128), numpy.float32)
@@ -202,8 +210,11 @@ def test_objects_without_signal_are_nan(accelerator, ndim):
     mask[70:90, 10:40] = 3
     if ndim == 3:
         mask, pixels = numpy.stack([mask] * 12), numpy.stack([pixels] * 12)
-    new = numpy.stack(list(granularity(mask, pixels).values()))
-    old = granularity(mask, pixels, zero_signal_policy="epsilon_floor")
+    new = granularity(mask, pixels, resampling=resampling)
+    new = numpy.stack(list(new.values()))
+    old = granularity(
+        mask, pixels, zero_signal_policy="epsilon_floor", resampling=resampling
+    )
     old = numpy.stack(list(old.values()))
     assert numpy.isnan(new[:, 1:]).all()
     numpy.testing.assert_array_equal(new[:, 0], old[:, 0])
@@ -217,6 +228,23 @@ def test_nan_when_subsampling_collapses_an_axis(accelerator):
     mask[:, 1:-1] = 1
     for values in granularity(mask, numpy.ones((4, 17))).values():
         assert numpy.isnan(values).all()
+
+
+@requires_numba
+@pytest.mark.parametrize("resampling", ["exact", "cellprofiler"])
+@pytest.mark.parametrize("shape", [(5, 17), (7, 17), (5, 12, 16)])
+def test_five_to_seven_pixel_axes_are_measured(shape, resampling):
+    # ceil(n * 0.25) = 2 samples, as in CellProfiler: finite, and equal in both backends.
+    mask = numpy.zeros(shape, numpy.int32)
+    mask[..., 1:-1] = 1
+    pixels = numpy.random.default_rng(0).random(shape)
+    assert all(
+        numpy.isfinite(v).all()
+        for v in numpy_granularity(mask, pixels, resampling=resampling).values()
+    )
+    _assert_numba_matches_numpy(
+        mask, pixels, exact=len(shape) == 3, resampling=resampling
+    )
 
 
 def test_absent_label_is_nan(accelerator):
@@ -264,14 +292,16 @@ def test_float64_precision_measures_widened_input(accelerator, dtype, sample_siz
 
 
 def test_thin_volume_background_is_deterministic(accelerator):
-    # 8 slices at the default sizes leave a 2-sample background grid along Z; the
-    # opening must not read outside it.
+    # CellProfiler's 3D background reuses the subsample grid, so 8 slices at the
+    # default sizes leave a 2-sample background grid along Z; the opening must not
+    # read outside it.
     pixels = numpy.random.default_rng(0).random((8, 16, 16))
     mask = numpy.ones(pixels.shape, numpy.int32)
     mask[:, :8] = 2
-    expected = numpy_granularity(mask, pixels)
+    expected = numpy_granularity(mask, pixels, resampling="cellprofiler")
     for _ in range(3):
-        assert_results_equal(granularity(mask, pixels), expected)
+        got = granularity(mask, pixels, resampling="cellprofiler")
+        assert_results_equal(got, expected)
 
 
 @pytest.mark.parametrize("policy", ["nan", "epsilon_floor"])
@@ -306,6 +336,29 @@ def test_invalid_zero_signal_policy(accelerator, policy, batched):
         mask, pixels = [mask, mask], [pixels, pixels]
     with pytest.raises(ValueError, match="zero_signal_policy must be"):
         granularity(mask, pixels, zero_signal_policy=policy)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_invalid_resampling(accelerator, batched):
+    mask, pixels = numpy.ones((16, 16), dtype=numpy.int32), numpy.zeros((16, 16))
+    if batched:
+        mask, pixels = [mask, mask], [pixels, pixels]
+    with pytest.raises(ValueError, match="resampling must be"):
+        granularity(mask, pixels, resampling="nearest")
+
+
+@pytest.mark.parametrize("resampling", ["exact", "cellprofiler"])
+def test_numpy_float_sizes_match_python_floats(accelerator, resampling):
+    # 110 * float32(0.3) rounds to 33.0 in float32 but is 33.0000013 in float64,
+    # which takes 34 samples, as CellProfiler does.
+    mask = numpy.zeros((100, 110), numpy.int32)
+    mask[20:80, 10:100] = 1
+    pixels = numpy.random.default_rng(2).random((100, 110))
+    params = dict(element_size=2, granular_spectrum_length=4, resampling=resampling)
+    assert_results_equal(
+        granularity(mask, pixels, numpy.float32(0.3), numpy.float32(0.75), **params),
+        granularity(mask, pixels, float(numpy.float32(0.3)), 0.75, **params),
+    )
 
 
 def _assert_numba_matches_numpy(mask, pixels, exact, **params):

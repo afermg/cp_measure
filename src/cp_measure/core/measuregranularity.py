@@ -85,20 +85,28 @@ def _resampling_geometry(shape, subsample_size, image_sample_size, resampling):
     ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * s - 1``, a stretch, and in
     3D samples the background on the subsample grid, as CellProfiler 4.2.8 does.
     """
+    # Python floats: a NumPy float32 size would keep ``n * size`` in float32
+    # (NEP 50) and could round the sample count down.
+    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
     shape = tuple(int(n) for n in shape)
+    ndim = len(shape)
     sub = [n * subsample_size if subsample_size < 1 else n for n in shape]
     grid = tuple(math.ceil(n) for n in sub)
     if min(grid) < 2:
         return None
+    if resampling == "exact":
+        up_scales = (subsample_size if subsample_size < 1 else 1.0,) * ndim
+    else:
+        up_scales = tuple(float(g - 1) / float(n - 1) for g, n in zip(sub, shape))
+    if image_sample_size >= 1:  # no background resampling
+        return grid, up_scales, grid, 1.0, (1.0,) * ndim, resampling == "exact"
     back = [n * image_sample_size for n in sub]
     back_grid = tuple(math.ceil(n) for n in back)
     if resampling == "exact":
-        up_scales = (min(subsample_size, 1.0),) * len(shape)
-        back_scales = (image_sample_size,) * len(shape)
+        back_scales = (image_sample_size,) * ndim
         return grid, up_scales, back_grid, image_sample_size, back_scales, True
-    up_scales = tuple(float(g - 1) / float(n - 1) for g, n in zip(sub, shape))
     back_scales = tuple(float(b - 1) / float(g - 1) for b, g in zip(back, sub))
-    if len(shape) == 3:
+    if ndim == 3:
         return grid, up_scales, grid, subsample_size, back_scales, False
     return grid, up_scales, back_grid, image_sample_size, back_scales, False
 
