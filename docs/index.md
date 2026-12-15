@@ -13,12 +13,12 @@ pip install "cp-measure[numba]"   # optional, faster backend (see Backends)
 
 ## Inputs
 
-| Input | Rule |
-| --- | --- |
-| Images | Float, scaled to `[0, 1]` by the image's bit depth as CellProfiler does: use the scale CellProfiler used for your files, i.e. 65535 for 16-bit data, or 4095 if the file metadata declares 12 bits. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
-| Masks | Integer label images, `0` for background, one positive ID per object. Shape `(B, M, Y, X)` or `(B, M, Z, Y, X)`, where `M` is the number of mask types (e.g. nuclei and cells). |
-| Batch | `B` images of the same shape. A single image still needs `B=1`. |
-| Dimensions | Declared with `is_3d`, never guessed from the shape. |
+| Input      | Rule                                                                                                                                                                                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Images     | Float, scaled to `[0, 1]` by the image's bit depth as CellProfiler does: use the scale CellProfiler used for your files, i.e. 65535 for 16-bit data, or 4095 if the file metadata declares 12 bits. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
+| Masks      | Integer label images, `0` for background, one positive ID per object. Shape `(B, M, Y, X)` or `(B, M, Z, Y, X)`, where `M` is the number of mask types (e.g. nuclei and cells).                                                                                   |
+| Batch      | `B` images of the same shape. A single image still needs `B=1`.                                                                                                                                                                                                   |
+| Dimensions | Declared with `is_3d`, never guessed from the shape.                                                                                                                                                                                                              |
 
 The featurizer relabels non-contiguous IDs internally, reports your original IDs, and never modifies your arrays. Labels in different mask types are not linked: nucleus 3 and cell 3 belong together only if your segmentation made them match.
 

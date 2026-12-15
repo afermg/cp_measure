@@ -31,39 +31,39 @@ assert features["Area"].shape == (2,)
 
 By default the registries relabel non-contiguous IDs for you. With `sanitize=False` they call the raw functions, which need contiguous labels `1..N`.
 
-| Getter | Families |
-| --- | --- |
-| `get_core_measurements()` | `intensity`, `sizeshape`, `texture`, `granularity`, `radial_distribution`, `radial_zernikes`, `zernike`, `feret` |
-| `get_core_measurements_3d()` | `intensity`, `sizeshape`, `texture`, `granularity` |
-| `get_correlation_measurements()` | `pearson`, `costes`, `manders_fold`, `rwc` |
-| `get_multimask_measurements()` | `overlap`, `neighbors` (two mask images, no pixels) |
+| Getter                           | Families                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `get_core_measurements()`        | `intensity`, `sizeshape`, `texture`, `granularity`, `radial_distribution`, `radial_zernikes`, `zernike`, `feret` |
+| `get_core_measurements_3d()`     | `intensity`, `sizeshape`, `texture`, `granularity`                                                               |
+| `get_correlation_measurements()` | `pearson`, `costes`, `manders_fold`, `rwc`                                                                       |
+| `get_multimask_measurements()`   | `overlap`, `neighbors` (two mask images, no pixels)                                                              |
 
 ## Families
 
-| Family | CellProfiler module | Measures | Main options |
-| --- | --- | --- | --- |
-| `intensity` | MeasureObjectIntensity | Sum, mean, spread, quartiles and locations of pixel intensities | `legacy` (CellProfiler percentiles), `edge_measurements` |
-| `sizeshape` | MeasureObjectSizeShape | Area, perimeter, axes, eccentricity, solidity and other shape descriptors | `calculate_advanced`, `spacing` (3D) |
-| `texture` | MeasureTexture | Haralick features of the grey-level co-occurrence matrix | `scale`, `gray_levels` |
-| `granularity` | MeasureGranularity | Size spectrum from repeated morphological openings | `subsample_size`, `element_size`, `granular_spectrum_length` |
-| `radial_distribution` | MeasureObjectIntensityDistribution | Intensity in rings from the object centre to its edge | `bin_count`, `maximum_radius` |
-| `radial_zernikes` | MeasureObjectIntensityDistribution | Zernike moments of the intensity | `zernike_degree` |
-| `zernike` | MeasureObjectSizeShape | Zernike moments of the object shape | `zernike_numbers` |
-| `feret` | MeasureObjectSizeShape | Minimum and maximum Feret diameters | |
-| `pearson` | MeasureColocalization | Pearson correlation and slope between two channels | |
-| `costes` | MeasureColocalization | Manders coefficients above automatically fitted Costes thresholds | `scale_max` (needed for float images), `fast_costes` |
-| `manders_fold` | MeasureColocalization | Manders coefficients at a fixed threshold | `thr` |
-| `rwc` | MeasureColocalization | Rank-weighted colocalization | `thr`, `rank_scope` |
-| `overlap` | MeasureObjectOverlap | Overlap between two segmentations of the same image | `wants_emd` |
-| `neighbors` | MeasureObjectNeighbors | Neighbor counts and distances between objects | `distance_method`, `distance` |
+| Family                | CellProfiler module                | Measures                                                                  | Main options                                                 |
+| --------------------- | ---------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `intensity`           | MeasureObjectIntensity             | Sum, mean, spread, quartiles and locations of pixel intensities           | `legacy` (CellProfiler percentiles), `edge_measurements`     |
+| `sizeshape`           | MeasureObjectSizeShape             | Area, perimeter, axes, eccentricity, solidity and other shape descriptors | `calculate_advanced`, `spacing` (3D)                         |
+| `texture`             | MeasureTexture                     | Haralick features of the grey-level co-occurrence matrix                  | `scale`, `gray_levels`                                       |
+| `granularity`         | MeasureGranularity                 | Size spectrum from repeated morphological openings                        | `subsample_size`, `element_size`, `granular_spectrum_length` |
+| `radial_distribution` | MeasureObjectIntensityDistribution | Intensity in rings from the object centre to its edge                     | `bin_count`, `maximum_radius`                                |
+| `radial_zernikes`     | MeasureObjectIntensityDistribution | Zernike moments of the intensity                                          | `zernike_degree`                                             |
+| `zernike`             | MeasureObjectSizeShape             | Zernike moments of the object shape                                       | `zernike_numbers`                                            |
+| `feret`               | MeasureObjectSizeShape             | Minimum and maximum Feret diameters                                       |                                                              |
+| `pearson`             | MeasureColocalization              | Pearson correlation and slope between two channels                        |                                                              |
+| `costes`              | MeasureColocalization              | Manders coefficients above automatically fitted Costes thresholds         | `scale_max` (needed for float images), `fast_costes`         |
+| `manders_fold`        | MeasureColocalization              | Manders coefficients at a fixed threshold                                 | `thr`                                                        |
+| `rwc`                 | MeasureColocalization              | Rank-weighted colocalization                                              | `thr`, `rank_scope`                                          |
+| `overlap`             | MeasureObjectOverlap               | Overlap between two segmentations of the same image                       | `wants_emd`                                                  |
+| `neighbors`           | MeasureObjectNeighbors             | Neighbor counts and distances between objects                             | `distance_method`, `distance`                                |
 
 ## 2D and 3D
 
-| Family | 2D | Volumes (`Z > 1`) |
-| --- | --- | --- |
-| `intensity`, `sizeshape`, `texture`, `granularity` | Yes | Yes |
-| `pearson`, `costes`, `manders_fold`, `rwc` | Yes | Yes |
-| `radial_distribution`, `radial_zernikes`, `zernike`, `feret` | Yes | No, returns `{}` |
+| Family                                                       | 2D  | Volumes (`Z > 1`) |
+| ------------------------------------------------------------ | --- | ----------------- |
+| `intensity`, `sizeshape`, `texture`, `granularity`           | Yes | Yes               |
+| `pearson`, `costes`, `manders_fold`, `rwc`                   | Yes | Yes               |
+| `radial_distribution`, `radial_zernikes`, `zernike`, `feret` | Yes | No, returns `{}`  |
 
 For a volume with `Z = 1`, the 2D-only families and `sizeshape` measure the sole slice in 2D; the others keep their 3D calculation. "Yes" means the family runs, not that every feature is defined for every object: constant intensities and tiny objects can give NaN. Raw functions have no common rule for empty masks, e.g. raw Feret raises `ValueError` on an all-background mask.
 
