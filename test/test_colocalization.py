@@ -8,11 +8,18 @@ from inspect import signature
 
 import numpy as np
 import pytest
-from conftest import assert_results_equal, forbid, requires_numba
+from conftest import (
+    JIT_DISABLED,
+    assert_results_equal,
+    featurizer_config,
+    forbid,
+    requires_numba,
+)
 
 from cp_measure import bulk
 from cp_measure._sanitize import sanitize, sanitize_masks
 from cp_measure.core import measurecolocalization as ref
+from cp_measure.featurizer import featurize
 
 NAMES = ("pearson", "manders_fold", "rwc", "overlap")
 REFERENCE = json.loads(
@@ -38,6 +45,36 @@ def numba_function(name):
     from cp_measure.core.numba import measurecolocalization as nb
 
     return getattr(nb, f"get_correlation_{name}")
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_pearson_degeneracy_both_directions(dtype, accelerator):
+    if accelerator and JIT_DISABLED:
+        pytest.skip("uncompiled numba code warns on 0/0, compiled code does not")
+    neighbor = np.nextafter(dtype(0.1), dtype(0))
+    tiny = np.finfo(dtype).tiny
+    first = np.array([[neighbor, 0.1, 0.1, 0, 1, 2, 3, 0, tiny]], dtype=dtype)
+    second = np.array([[0.1, 0.1, 0.1, 0, 8, 6, 4, 0, 0]], dtype=dtype)
+    masks = np.array([[1, 1, 1, 2, 3, 3, 3, 4, 4]], dtype=np.int32)
+    measure = numba_function("pearson") if accelerator else ref.get_correlation_pearson
+    cfg = featurizer_config(["x", "y"], "correlation_pearson")
+    matrix, columns, _ = featurize(
+        np.stack([first, second])[None], masks[None, None], cfg
+    )
+    for predictor, response, pair, slopes in (
+        (first, second, "x__y", [0, np.nan, -2, 0]),
+        (second, first, "y__x", [np.nan, np.nan, -0.5, np.nan]),
+    ):
+        direct = measure(predictor, response, masks)
+        for feature, expected in (
+            ("Correlation_Pearson", [np.nan, np.nan, -1, np.nan]),
+            ("Correlation_Slope", slopes),
+        ):
+            np.testing.assert_allclose(direct[feature], expected, atol=0)
+            np.testing.assert_allclose(
+                matrix[:, columns.index(f"{feature}__{pair}")], expected, atol=0
+            )
 
 
 def parity(name, first, second, masks, **kwargs):

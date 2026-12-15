@@ -418,6 +418,25 @@ def test_skip_warning_bounds_index_list(image, masks):
     assert rows == [(12, "object", 1), (12, "object", 2)]
 
 
+@pytest.mark.parametrize("dtype", [np.uint64, np.int32])
+def test_empty_tiles_do_not_retain_label_buffers(dtype, monkeypatch, image, masks):
+    sanitize = featurizer.sanitize_masks
+    empty_sizes = []
+
+    def record(mask, **kwargs):
+        clean, labels = sanitize(mask, **kwargs)
+        if not labels.size:
+            empty_sizes.append(clean.nbytes)
+        return clean, labels
+
+    monkeypatch.setattr(featurizer, "sanitize_masks", record)
+    batch = np.concatenate([np.zeros_like(masks), masks]).astype(dtype)
+    with pytest.warns(UserWarning, match=r"batch indices \[0\]"):
+        _, _, rows = featurize(np.repeat(image, 2, axis=0), batch, CONFIG_2CH)
+    assert {row[0] for row in rows} == {1}
+    assert empty_sizes == [0]
+
+
 def test_negative_labels_after_empty_tile_raise(image, masks):
     with pytest.raises(ValueError, match="non-negative"):
         featurize(

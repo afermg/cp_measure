@@ -328,7 +328,7 @@ def _featurize_batch(
         # Relabelled on the thread pool: one image after another on the calling
         # thread left the workers idle (sort and relabel release the GIL).
         return map_images(
-            lambda b: sanitize_masks(masks[b, mask_idx]),
+            lambda b: sanitize_masks(masks[b, mask_idx], skip_empty=True),
             batch_idx,
             pixels=masks[:, mask_idx].size,
         )
