@@ -1,6 +1,6 @@
 # Measurement notes
 
-Implementation notes for contributors. For differences from CellProfiler 4.2.8 and how to match it, see [Differences from CellProfiler 4.2.8](cellprofiler.md); where the two disagree, that page is current.
+Implementation notes for contributors. For differences from CellProfiler 4.2.8 and how to match it, see [Differences from CellProfiler 4.2.8](cellprofiler.md).
 
 ## Matching CellProfiler
 
