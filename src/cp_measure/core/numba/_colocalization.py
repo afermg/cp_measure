@@ -79,6 +79,21 @@ def dense_ranks_grouped(g, offsets, ranks):
     return ranks, rmax
 
 
+@njit(cache=True, inline="always", error_model="numpy")
+def _pearson_from_moments(c11, c22, c12, varies1, varies2):
+    if not varies1:
+        return np.nan, np.nan
+    if not varies2:
+        return np.nan, 0.0 if np.isfinite(c12) else np.nan
+    if c11 == 0:
+        return np.nan, np.nan
+    slope = c12 / c11
+    if c22 == 0:
+        return np.nan, slope
+    value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
+    return min(1.0, max(-1.0, value)) if np.isfinite(value) else value, slope
+
+
 @njit(cache=True, nogil=True, error_model="numpy")
 def coloc_per_object(
     g1,
@@ -149,11 +164,15 @@ def coloc_per_object(
         s2 = 0.0
         mx1 = -np.inf
         mx2 = -np.inf
+        varies1 = False
+        varies2 = False
         for i in range(lo, hi):
             v1 = g1[i]
             v2 = g2[i]
             s1 += v1
             s2 += v2
+            varies1 = varies1 or v1 != g1[lo]
+            varies2 = varies2 or v2 != g2[lo]
             if np.isnan(v1) or v1 > mx1:
                 mx1 = v1
             if np.isnan(v2) or v2 > mx2:
@@ -232,10 +251,7 @@ def coloc_per_object(
                     w = (R - diff) / R
                     sum_fiw_c += v1 * w
                     sum_siw_c += v2 * w
-        # corrcoef normalizes sequentially and clips finite rounding excursions.
-        value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
-        corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
-        slope[k] = c12 / c11
+        corr[k], slope[k] = _pearson_from_moments(c11, c22, c12, varies1, varies2)
 
         if n_comb > 0:
             m1[k] = sum_fi_c / tot_fi
@@ -256,13 +272,14 @@ def coloc_per_object(
 def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
     """The featurizer's fused path: the per-object terms of :func:`coloc_per_object`
     that need one channel only, computed once per channel:
-    ``(mean, threshold, centred sum of squares, sum above threshold)``, each
+    ``(mean, threshold, centred sum of squares, sum above threshold, varies)``, each
     length ``n``, with :func:`coloc_per_object`'s arithmetic and add order."""
     n = offsets.size - 1
     mean = np.zeros(n)
     thr = np.zeros(n)
     css = np.zeros(n)
     above = np.zeros(n)
+    variation = np.zeros(n, np.bool_)
     for k in range(n):
         lo = offsets[k]
         hi = offsets[k + 1]
@@ -271,8 +288,10 @@ def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
             continue
         s = 0.0
         mx = -np.inf
+        varies = False
         for i in range(lo, hi):
             v = g[i]
+            varies = varies or v != g[lo]
             s += v
             if np.isnan(v) or v > mx:
                 mx = v
@@ -294,7 +313,8 @@ def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
         thr[k] = t
         css[k] = c
         above[k] = a
-    return mean, thr, css, above
+        variation[k] = varies
+    return mean, thr, css, above, variation
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -304,8 +324,8 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
     ``(corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev)``, the last two Pearson's
     r and slope with the channels swapped (the featurizer needs no overlap or K)."""
     n = offsets.size - 1
-    mean1, thr1, css1, above1 = stats1
-    mean2, thr2, css2, above2 = stats2
+    mean1, thr1, css1, above1, varies1 = stats1
+    mean2, thr2, css2, above2, varies2 = stats2
     r1, rmax1 = ranks1
     r2, rmax2 = ranks2
     corr = np.zeros(n)
@@ -350,15 +370,10 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
                     sum_siw_c += v2 * w
         c11 = css1[k]
         c22 = css2[k]
-        # corrcoef normalizes sequentially and clips finite rounding excursions.
-        value = (c12 / np.sqrt(c11)) / np.sqrt(c22)
-        corr[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
-        slope[k] = c12 / c11
-        # The channels swapped: the same sums, divided in the swapped order, so
-        # bit-identical to measuring (g2, g1).
-        value = (c12 / np.sqrt(c22)) / np.sqrt(c11)
-        corr_rev[k] = min(1.0, max(-1.0, value)) if np.isfinite(value) else value
-        slope_rev[k] = c12 / c22
+        corr[k], slope[k] = _pearson_from_moments(c11, c22, c12, varies1[k], varies2[k])
+        corr_rev[k], slope_rev[k] = _pearson_from_moments(
+            c22, c11, c12, varies2[k], varies1[k]
+        )
         if n_comb > 0:
             m1[k] = sum_fi_c / above1[k]
             m2[k] = sum_si_c / above2[k]
