@@ -112,16 +112,36 @@ def test_decimal_cancellation_matches_numpy(shape, dtype, residual):
     expected = reference(masks, pixels)
     actual = get_intensity(masks, pixels)
     assert bool(expected["Intensity_IntegratedIntensity"][0]) == bool(residual)
-    np.testing.assert_array_equal(
-        actual["Intensity_IntegratedIntensity"],
-        expected["Intensity_IntegratedIntensity"],
-    )
-    for key in (
+    centroids = (
         "Intensity_MassDisplacement",
         *(f"Location_CenterMassIntensity_{axis}" for axis in "XYZ"),
-    ):
-        assert np.isfinite(expected[key]).all() == bool(residual)
-        np.testing.assert_array_equal(actual[key], expected[key])
+    )
+    mass = actual["Intensity_IntegratedIntensity"]
+    if not residual:
+        # Exact zero: no tolerance, NaN centroids as in NumPy.
+        np.testing.assert_array_equal(mass, 0)
+        for key in centroids:
+            assert np.isnan(actual[key]).all() and np.isnan(expected[key]).all()
+        return
+    # A near-cancelling mass is only known to gamma_n * sum|v| / |sum v|, so both
+    # backends are valid within that; the centroids only need to be finite.
+    np.testing.assert_allclose(
+        mass,
+        expected["Intensity_IntegratedIntensity"],
+        rtol=_cancellation_tolerance(pixels),
+    )
+    assert (mass != 0).all()
+    for key in centroids:
+        assert np.isfinite(actual[key]).all() and np.isfinite(expected[key]).all()
+
+
+def _cancellation_tolerance(pixels):
+    """``2 gamma_n sum|v| / |sum v|`` of the finite pixels, with Higham's
+    ``gamma_n = n u / (1 - n u)`` for their dtype, as the numba kernel bounds it."""
+    values = pixels[np.isfinite(pixels)].astype(np.float64)
+    nu = values.size * np.finfo(pixels.dtype).eps / 2
+    gamma = nu / (1 - nu)
+    return 2 * gamma * np.abs(values).sum() / abs(values.sum())
 
 
 @pytest.mark.parametrize("label_dtype", [np.int32, np.uint64])

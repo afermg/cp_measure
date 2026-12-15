@@ -28,21 +28,34 @@ N_EDGE = 5
 
 # ``input_dtype_sum``'s ``kind``: the pixels' dtype before widening to float64.
 SUM_KINDS = {"d": 0, "f": 1, "e": 2}  # float64, float32, float16; other dtypes: -1
-# An object whose positive and negative pixels cancel to within this fraction of
-# ``count * max(|min|, |max|)`` is summed in NumPy's order (:func:`_cancels`). Above
-# it, NumPy's float64 or float32 rounding is far too small to reach zero, and the sums
-# keep their usual order and speed.
-CANCELLATION = 2.0**-10
+# Unit roundoff of float64, float32 and float16, by ``SUM_KINDS`` value.
+_UNIT_ROUNDOFF = (2.0**-53, 2.0**-24, 2.0**-11)
 
 
 @njit(cache=True, nogil=True, inline="always")
-def _cancels(total, count, low, high, kind):
-    """Whether an object with ``count`` finite pixels in ``[low, high]`` whose
-    float64 sum is ``total`` has both signs and may sum differently in NumPy enough
-    to matter: always for float16, whose sums round to 11 bits."""
+def _gamma(n, u):
+    """Higham's ``gamma_n = n u / (1 - n u)``, or ``inf`` once ``n u >= 1``."""
+    nu = n * u
+    return nu / (1.0 - nu) if nu < 1.0 else np.inf
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _cancels(total, abs_total, count, low, high, kind):
+    """Whether NumPy's sum of an object's ``count`` finite pixels in their dtype
+    ``kind`` could be exactly zero, given their float64 sum ``total`` and sum of
+    magnitudes ``abs_total``.
+
+    Any summation order of n values is within ``gamma_n * sum|v|`` of the exact sum
+    (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., eq. 4.4), so
+    NumPy's sum can only be zero if ``|total|`` is within the float64 and the
+    input-dtype bounds together. Only objects with both signs can cancel.
+    """
     if kind < 0 or not (low < 0 < high):
         return False
-    return kind == 2 or abs(total) <= count * max(-low, high) * CANCELLATION
+    gamma = _gamma(count, _UNIT_ROUNDOFF[0]) + _gamma(count, _UNIT_ROUNDOFF[kind])
+    # Factor 2: covers the rounding of abs_total itself and float16's extra
+    # float32 step per addition.
+    return abs(total) <= 2.0 * gamma * abs_total
 
 
 @njit(cache=True, nogil=True)
@@ -82,8 +95,8 @@ def input_dtype_sum(values, kind, chunk, scratch):
 
 @njit(cache=True, nogil=True)
 def cancelling_sums(values, seg0, xc, yc, zc, count, total, low, high, kind, chunk):
-    """For each object whose pixels cancel (:func:`_cancels`, from its ``count``,
-    float64 ``total``, ``low`` and ``high``), its mass (:func:`input_dtype_sum`) and
+    """For each object whose pixels may cancel (:func:`_cancels`, from its
+    ``count``, float64 ``total``, ``low`` and ``high``), its mass (:func:`input_dtype_sum`) and
     its ``x * v``, ``y * v`` and ``z * v`` sums as NumPy reduces them (pairwise, in
     float64), and which objects those are. The other inputs are as from
     ``flatten_numba``.
@@ -91,8 +104,17 @@ def cancelling_sums(values, seg0, xc, yc, zc, count, total, low, high, kind, chu
     n = low.size
     sums = np.empty((4, n))
     cancels = np.zeros(n, np.bool_)
+    if kind < 0:
+        return sums, cancels
+    mixed = (low < 0) & (high > 0)
+    if not mixed.any():
+        return sums, cancels
+    abs_total = np.zeros(n)
+    for i in range(values.size):
+        if mixed[seg0[i]]:
+            abs_total[seg0[i]] += abs(values[i])
     for k in range(n):
-        cancels[k] = _cancels(total[k], count[k], low[k], high[k], kind)
+        cancels[k] = _cancels(total[k], abs_total[k], count[k], low[k], high[k], kind)
     if not cancels.any():
         return sums, cancels
     offsets = np.zeros(n + 1, np.int64)
@@ -408,6 +430,7 @@ def fill_intensity_2d(
     one = np.uint64(1)
     for k in range(n):
         total = 0.0
+        abs_total = 0.0
         low = np.inf
         high = -np.inf
         high_x = 0.0
@@ -434,6 +457,7 @@ def fill_intensity_2d(
                     pos += one
                     continue
                 total += v
+                abs_total += abs(v)
                 if v < low:
                     low = v
                 if v >= high:  # the last maximum in raster order, as the reference
@@ -470,7 +494,7 @@ def fill_intensity_2d(
         if count == 0:
             continue
         nv = np.int64(count)
-        if _cancels(total, nv, low, high, kind):
+        if _cancels(total, abs_total, nv, low, high, kind):
             # NumPy's reduction order, so a mass that cancels to zero matches.
             total = input_dtype_sum(values[:nv], kind, chunk, scratch)
             i = 0
