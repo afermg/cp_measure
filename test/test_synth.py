@@ -16,9 +16,20 @@ def test_generate():
     assert image.shape == (5, 256, 256)
     cells, nuclei = labels
     assert ((nuclei == 0) | (nuclei == cells)).all(), "every nucleus inside its cell"
+    assert np.array_equal(np.unique(nuclei), np.unique(cells)), (
+        "every cell has a nucleus"
+    )
     assert cells.max() <= 12
 
 
 def test_needs_two_cells():
     with pytest.raises(ValueError, match="n_cells must be >= 2"):
         generate(64, 1)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_every_cell_has_a_nucleus(seed):
+    (cells, nuclei), meta = generate(512, 28, seed=seed)[1:]
+
+    assert np.array_equal(np.unique(nuclei), np.unique(cells))
+    assert meta["cells_made"] == len(np.unique(cells)) - 1

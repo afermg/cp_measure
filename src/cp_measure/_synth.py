@@ -28,13 +28,16 @@ Ideas follow SimuCell, SIMCEP, CellOrganizer, SynOrg and microsim; no code is ta
 
 from __future__ import annotations
 
+import copy
+import warnings
+
 import numpy as np
 from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 from skimage.measure import regionprops_table
 from skimage.segmentation import find_boundaries
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 # Five Cell Painting-like channels as weights over profiles (AGP, DNA, ER, Mito, RNA).
 CELL_PAINTING = [
@@ -254,7 +257,22 @@ def generate(
     offset=700,
     bits=16,
 ):
-    params = {k: v for k, v in locals().items() if k not in ("channels",)}
+    params = copy.deepcopy(
+        dict(locals())
+    )  # first statement: only the arguments are locals here
+    params.pop("channels")
+    if not 1 <= bits <= 16:
+        raise ValueError("bits must be in 1..16 (uint16 output)")
+    for name in (
+        "cluster_prob",
+        "unstained",
+        "bleached",
+        "bright",
+        "defocus",
+        "shared_texture",
+    ):
+        if not 0 <= params[name] <= 1:
+            raise ValueError(f"{name} must be in [0, 1]")
     if isinstance(channels, int):  # many channels (CODEX-like): random profile mixtures
         r = np.random.default_rng(seed + 1)
         channels = [
@@ -305,7 +323,7 @@ def generate(
             pts, weight, theta, elong, fill_i, wy, wx, reach * cell_scale
         )
         cells = _largest_component(np.where(inside, owner + 1, 0).astype(np.int32))
-        if not targets or it == reject_iters:
+        if not targets:
             break
         t = regionprops_table(
             cells, properties=("label", "area", "eccentricity", "solidity")
@@ -318,6 +336,12 @@ def generate(
             bad[t["label"][out] - 1] = True
         if not bad.any():
             break
+        if it == reject_iters:
+            warnings.warn(
+                f"{int(bad.sum())} cells outside targets after {reject_iters} rejection rounds",
+                stacklevel=2,
+            )
+            break
         m = bad.sum()
         theta[bad] = rng.uniform(0, np.pi, m)
         elong[bad] = rng.uniform(*elongation, m)
@@ -325,11 +349,13 @@ def generate(
         fill_i[bad] = rng.uniform(*fill, m)
     cells = _largest_component(cells)
 
-    # 3. nuclei: ellipse with radial Fourier wobble in the cell's own frame
+    # 3. nuclei: ellipse with radial Fourier wobble around the seed, mostly unwarped, clipped to its own cell
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    # nuclei belong to their nearest seed in plain coordinates, so a neighbour never cuts one
-    o = cKDTree(pts).query(np.stack([yy.ravel(), xx.ravel()], 1))[1].reshape(H, W)
-    oy, ox = yy - pts[o, 0], xx - pts[o, 1]
+    o = np.clip(cells - 1, 0, None)
+    oy, ox = (
+        yy + 0.3 * (wy - yy) - pts[o, 0],
+        xx + 0.3 * (wx - xx) - pts[o, 1],
+    )  # 30% of the cells' warp: smooth nuclei
     ct, st = np.cos(theta[o]), np.sin(theta[o])
     a = (oy * ct + ox * st) / np.sqrt(elong[o])
     b = -oy * st + ox * ct
@@ -347,11 +373,16 @@ def generate(
         * cell_size
         * np.sqrt(weight)
     )  # nuclei keep their size when cells are squeezed
-    nuclei = np.where(np.hypot(a, b) <= rn[o] * wob, o + 1, 0).astype(np.int32)
+    nuclei = np.where((cells > 0) & (np.hypot(a, b) <= rn[o] * wob), cells, 0).astype(
+        np.int32
+    )
     nuclei = _largest_component(nuclei)
-    cells[nuclei > 0] = nuclei[nuclei > 0]
-    cells = _largest_component(cells)
-    nuclei[cells != nuclei] = 0
+    has_nuc = np.zeros(n_cells + 1, bool)
+    has_nuc[np.unique(nuclei)] = True
+    cells[~has_nuc[cells]] = (
+        0  # rare: a cell whose seed region was cut off; dropped, counted in meta
+    )
+    has_nuc[0] = False
     o = np.clip(cells - 1, 0, None)
     del oy, ox, a, b, wob, wy, wx, owner, d1, inside
 
@@ -368,7 +399,13 @@ def generate(
         if edge_soft
         else 1
     )
-    d_nuc = ndi.distance_transform_edt(~in_nuc).astype(np.float32)
+    d_nuc = np.full(
+        (H, W), 4 * cell_scale, np.float32
+    )  # distance to the cell's own nucleus
+    for i, sl in enumerate(ndi.find_objects(cells), 1):
+        if sl is not None:
+            own = cells[sl] == i
+            d_nuc[sl][own] = ndi.distance_transform_edt(nuclei[sl] != i)[own]
     r_norm = d_nuc / (d_nuc + d_edge + 1e-6)  # 0 at the nucleus, 1 at the membrane
     ang = np.arctan2(yy - pts[o, 0], xx - pts[o, 1])
     pol_phi = rng.uniform(0, 2 * np.pi, n_cells)
@@ -393,14 +430,15 @@ def generate(
         chrom = spots(in_nuc, chromatin * area, 1.2)
         prof["nucleus"] = in_nuc * (1 + 0.3 * chrom)
     if "nucleoli" in need:
-        prof["nucleoli"] = (
-            spots(
-                in_nuc,
-                rng.integers(nucleoli[0], nucleoli[1] + 1, n_cells),
-                0.12 * rn.mean(),
-            )
-            * 2.5
-        )
+        hit = np.zeros((H, W), np.float32)
+        k = rng.integers(nucleoli[0], nucleoli[1] + 1, n_cells + 1)
+        for i, sl in enumerate(ndi.find_objects(nuclei), 1):
+            if sl is not None:
+                idx = np.flatnonzero(nuclei[sl] == i)
+                pick = rng.choice(idx, min(k[i], idx.size), replace=False)
+                hit[sl].flat[pick] = 1.0
+        sig = 0.12 * float(rn.mean())
+        prof["nucleoli"] = ndi.gaussian_filter(hit, sig) * (2 * np.pi * sig**2) * 2.5
     if "cytoplasm" in need:
         prof["cytoplasm"] = fg * (0.12 + 0.88 * np.exp(-d_nuc / (0.22 * cell_scale)))
     if "perinuclear" in need:
@@ -441,6 +479,7 @@ def generate(
             for _ in range(int(1.5 * cell_scale)):
                 dirn += rng.normal(0, fibre_persistence, len(p))
                 p += np.stack([np.sin(dirn), np.cos(dirn)], 1)
+                alive &= (p[:, 0] >= 0) & (p[:, 0] < H) & (p[:, 1] >= 0) & (p[:, 1] < W)
                 iy, ix = (
                     np.clip(p[:, 0].astype(int), 0, H - 1),
                     np.clip(p[:, 1].astype(int), 0, W - 1),
@@ -465,7 +504,7 @@ def generate(
     # 5. fluorophores -> defocus -> PSF -> bleedthrough
     lvl = np.zeros(n_cells + 1, int)
     blurry = rng.random(n_cells) < defocus
-    lvl[1:][blurry] = rng.integers(1, 3, blurry.sum())
+    lvl[1:][blurry] = rng.integers(1, len(defocus_sigma) + 1, blurry.sum())
     lvl_map = lvl[cells]
     flu = np.empty((C, H, W), np.float32)
     shared = _fractal(
@@ -490,7 +529,9 @@ def generate(
     # illumination and autofluorescence
     cy, cx = (0.5 + illum_offset[0]) * H, (0.5 + illum_offset[1]) * W
     bowl = 1 - illum * ((yy - cy) ** 2 + (xx - cx) ** 2) / (H * H / 2)
-    bg = autofluor * (1 + 0.5 * _fractal(rng, (H, W), (size / 16, size / 6), 0.7))
+    bg = autofluor * np.clip(
+        1 + 0.5 * _fractal(rng, (H, W), (size / 16, size / 6), 0.7), 0, None
+    )
 
     # 6. camera
     img = np.empty((C, H, W), np.uint16)
@@ -506,7 +547,8 @@ def generate(
         "size": size,
         "n_cells": n_cells,
         "seed": seed,
-        "channels": channels,
+        "channels": copy.deepcopy(channels),
+        "cells_made": int(len(np.unique(cells)) - 1),
         **{k: v for k, v in params.items() if k not in ("size", "n_cells", "seed")},
     }
     return img, np.stack([cells, nuclei]), meta
