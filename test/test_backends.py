@@ -279,7 +279,9 @@ def test_empty_batch_raises(accelerator, family):
 @pytest.mark.parametrize("family", sorted(set(FAMILIES) - SHAPE_ONLY))
 def test_rejects_mismatched_single_image(accelerator, family, shape):
     pixels = np.ones(shape)
-    with pytest.raises(ValueError):
+    # Granularity's guard must fire, not a later SciPy broadcasting error.
+    match = "labels and pixels must have matching" if family == "granularity" else None
+    with pytest.raises(ValueError, match=match):
         measurement(family)(labels_2d(), pixels, pixels)
 
 

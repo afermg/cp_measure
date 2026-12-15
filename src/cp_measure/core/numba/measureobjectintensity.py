@@ -11,6 +11,7 @@ differ (scipy's tie pick is quicksort-dependent and not stable across numpy vers
 """
 
 import numpy
+import scipy.ndimage
 import skimage.segmentation
 from numpy.typing import NDArray
 
@@ -46,7 +47,7 @@ from cp_measure.core.numba._intensity import (
     intensity_layout_2d,
 )
 from cp_measure.primitives.parallel import map_images
-from cp_measure.primitives.shapes import each_volume, memory_key, native
+from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key, native
 from cp_measure.primitives._segment_numba import (
     flatten_numba,
     inner_boundary,
@@ -98,8 +99,31 @@ def _layout_2d(mask, edge):
     return intensity_layout_2d(mask, edge)
 
 
-def _intensity_2d(layout, pixels, edge, legacy):
+def _mixed_sign_centroids(masks, pixels, low, high, cx, cy, cz, displacement):
+    """Match NumPy's input-dtype reduction order where signed mass can cancel."""
+    objects = numpy.flatnonzero((low < 0) & (high > 0))
+    if not objects.size:
+        return
+    bounds = scipy.ndimage.find_objects(masks.astype(numpy.intp, copy=False))
+    for obj in objects:
+        crop = bounds[obj]
+        image = pixels[crop]
+        selected = (masks[crop] == obj + 1) & numpy.isfinite(image)
+        values = image[selected]
+        mass = values.sum()
+        if mass == 0:
+            cx[obj] = cy[obj] = cz[obj] = displacement[obj] = numpy.nan
+            continue
+        coords = numpy.argwhere(selected) + [axis.start for axis in crop]
+        center = (coords * values[:, None]).sum(axis=0) / mass
+        cz[obj], cy[obj], cx[obj] = center
+        delta = center - coords.mean(axis=0)
+        displacement[obj] = numpy.sqrt((delta * delta).sum())
+
+
+def _intensity_2d(layout, pixels, edge, legacy, masks):
     """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
+    source = pixels
     pixels = native(pixels)
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
@@ -107,10 +131,11 @@ def _intensity_2d(layout, pixels, edge, legacy):
     nobj = layout[0].size - 1
     out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
     fill_intensity_2d(*layout, pixels, legacy, edge, out)
-    # Each feature is a view of its own row of the buffer (rows do not overlap), so no
-    # copy is made; copying every row held the GIL for about 20 ms of a 160-image batch.
-    keys = _BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS
-    return {k: out[f] for f, k in enumerate(keys)}
+    _mixed_sign_centroids(
+        masks, source[None], out[3], out[4], out[10], out[11], out[12], out[5]
+    )
+    # The names and the buffer, one row per feature: no dict or copy per feature.
+    return (_BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS), out
 
 
 def get_intensity(
@@ -128,6 +153,13 @@ def get_intensity(
     ``legacy=True`` retains the original quartiles and rank-dependent MAD;
     a singleton-Z image uses the 3D convention.
     """
+    return feature_dicts(_intensity_blocks(masks, pixels, edge_measurements, legacy))
+
+
+def _intensity_blocks(masks, pixels, edge_measurements=True, legacy=False):
+    """:func:`get_intensity` before the dict step: each 2D result is
+    ``(names, (features, objects) array)`` (the featurizer's form), each volume's a
+    dict."""
     # each_volume validates the batch once (matching shapes and rank, ragged and
     # empty rejection) and yields per-image (Z, Y, X) views, the same normalizer the
     # other numba families use, instead of a hand-rolled copy of that logic.
@@ -157,6 +189,7 @@ def get_intensity(
                 pixels_zyx[0],
                 edge_measurements,
                 legacy,
+                mask_zyx,
             )
         # Views, not whole-batch copies; native() fixes byte order for the kernels.
         mask_zyx, pixels_zyx = native(mask_zyx), native(pixels_zyx)
@@ -188,6 +221,7 @@ def _intensity_volume(
     particular, a genuine singleton-Z volume retains the NumPy baseline's 1/3
     legacy MAD fraction rather than being treated as 2D.
     """
+    source = pixels
     nobjects = int(masks.max())
 
     integrated_intensity = numpy.zeros(nobjects)
@@ -311,6 +345,16 @@ def _intensity_volume(
             min_intensity_edge[edge_obj] = emin[edge_obj]
             max_intensity_edge[edge_obj] = emax[edge_obj]
 
+    _mixed_sign_centroids(
+        masks,
+        source,
+        min_intensity,
+        max_intensity,
+        cmi_x,
+        cmi_y,
+        cmi_z,
+        mass_displacement,
+    )
     measurement_names = [
         (INTENSITY, INTEGRATED_INTENSITY, integrated_intensity),
         (INTENSITY, MEAN_INTENSITY, mean_intensity),

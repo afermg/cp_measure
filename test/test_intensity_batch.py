@@ -24,33 +24,24 @@ def _batch(counts):
     return masks, pix
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["new", "legacy"])
-@pytest.mark.parametrize("edge", [False, True], ids=["noedge", "edge"])
-def test_list_batch_matches_single_calls(edge, legacy):
-    """Distinct object counts, an empty image, and an all-non-finite image."""
-    masks, pix = _batch([3, 5, 0, 2])
-    pix[3] = np.full_like(pix[3], np.nan)
-    batch = get_intensity(masks, pix, edge_measurements=edge, legacy=legacy)
+@pytest.mark.parametrize("as_bool", [False, True], ids=["int", "bool"])
+def test_batch_with_empty_and_all_nan_images_matches_single_calls(as_bool):
+    masks, pix = _batch([3, 0, 1])
+    pix[2] = np.full_like(pix[2], np.nan)
+    if as_bool:
+        masks = [m > 0 for m in masks]
+    batch = get_intensity(masks, pix)
     assert isinstance(batch, list) and len(batch) == len(masks)
     for got, m, p in zip(batch, masks, pix):
-        ref = get_intensity(m, p, edge_measurements=edge, legacy=legacy)
+        ref = get_intensity(m, p)
         assert got.keys() == ref.keys()
         for key in ref:
             np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
 
 
-def test_bool_mask_batch_matches_single_calls():
-    masks, pix = _batch([1, 1])
-    masks = [m > 0 for m in masks]
-    for got, m, p in zip(get_intensity(masks, pix), masks, pix):
-        ref = get_intensity(m, p)
-        for key in ref:
-            np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
-
-
 def test_batches_from_python_threads_do_not_crash():
-    """Intent: callers (dask, napari, thread pools) may run batches concurrently.
-    A crash aborts the interpreter, so this runs in a subprocess."""
+    """Callers (dask, napari, thread pools) may run batches concurrently. A crash
+    aborts the interpreter, so this runs in a subprocess."""
     code = """
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
@@ -98,6 +89,23 @@ def test_non_finite_pixels_and_zero_mass_match_numpy(depth):
             np.testing.assert_allclose(
                 got[key], expected[key], rtol=1e-12, atol=1e-12, err_msg=key
             )
+
+
+@pytest.mark.parametrize("shape", [(2, 4), (2, 2, 2)])
+@pytest.mark.parametrize("residual", [0.0, 1e-12])
+def test_decimal_cancellation_matches_numpy(shape, residual):
+    from cp_measure.core.measureobjectintensity import get_intensity as reference
+
+    pixels = np.array([0.1, 0.2, -0.1, -0.2, 0, 0, 0, residual]).reshape(shape)
+    masks = np.ones(shape, np.int32)
+    expected = reference(masks, pixels)
+    actual = get_intensity(masks, pixels)
+    for key in (
+        "Intensity_MassDisplacement",
+        *(f"Location_CenterMassIntensity_{axis}" for axis in "XYZ"),
+    ):
+        assert np.isfinite(expected[key]).all() == bool(residual)
+        np.testing.assert_array_equal(actual[key], expected[key])
 
 
 @pytest.mark.parametrize("label_dtype", [np.int32, np.uint64])

@@ -133,7 +133,7 @@ Object-set mode requires finite foreground intensities (nonfinite background is 
 
 Shape `get_zernike` and intensity-weighted `get_radial_zernikes` include pixels on the enclosing circle by default, allowing a squared normalized radius up to `1 + 1e-9`. This avoids dropping boundary pixels solely because of floating-point rounding when an unchanged object moves in the image. It changes some historical measurements, not the feature names or normalization.
 
-Pass `legacy_boundary=True` to either function to restore the previous strict `r² > 1` exclusion. In the Numba backend this also restores the historical centrosome coordinate calculation: changing only the cutoff while using a different circle algorithm would not reproduce the same boundary membership. Legacy mode retains compiled moment evaluation and batch support, but its coordinate preparation is not the new GIL-free kernel. The flag applies to single images, singleton-Z volumes, and every item in a batch. It is independent of intensity's `legacy` percentile option.
+Pass `legacy_boundary=True` to either function to restore the previous strict `r² > 1` exclusion. In the Numba backend this also restores CellProfiler's enclosing-circle calculation, which the NumPy backend always uses: changing only the cutoff while using a different circle algorithm would not reproduce the same boundary membership. Legacy mode retains compiled moment evaluation and batch support, but its coordinate preparation is not the new GIL-free kernel. The flag applies to single images, singleton-Z volumes, and every item in a batch. It is independent of intensity's `legacy` percentile option.
 
 For the featurizer, use `zernike_params={"legacy_boundary": True}` and/or `radial_zernikes_params={"legacy_boundary": True}`. Omitting the flag, or setting it to `False`, keeps the boundary-rounding fix. Legacy compatibility is to the previous numerical convention, not a promise of bit-identical floating-point results across backends, library versions, or ill-defined near-zero Zernike phases.
 
@@ -402,8 +402,17 @@ not change these ranks.
 
 The accelerated path groups paired pixels once per measurement and uses a fused
 float64 kernel. Pearson retains NumPy's mean reductions, including their behavior
-for constant signals. With `precision="float64"`, percentage-threshold metrics
+for nonconstant signals. Pearson returns NaN for singleton objects or a constant
+first channel, including for the slope. With a varying first channel and a
+constant second channel, the slope is zero even though the correlation is
+undefined. With `precision="float64"`, percentage-threshold metrics
 promote float16/float32 inputs per image and use the same float64 kernel.
+
+The per-object Slope is a cp_measure extension: CellProfiler 4.2.8 reports a
+slope only per image, from a least-squares fit. For objects whose channel is
+constant up to floating-point rounding, both backends return NaN for the
+correlation, where CellProfiler's formula returns a finite value produced by
+that rounding.
 
 Float32 inputs, including one float32 channel paired with a float64 one, are also
 accelerated with `precision="input"`. A float32 channel's percentage threshold is
