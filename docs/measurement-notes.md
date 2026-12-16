@@ -393,8 +393,10 @@ Float32 inputs, including one float32 channel paired with a float64 one, are als
 accelerated with `precision="input"`. A float32 channel's percentage threshold is
 computed with the reference's own expression on float32 maxima, so
 the same pixels pass each threshold as in NumPy. Both backends sum in float64, as
-CellProfiler's `scipy.ndimage.sum` does, so they agree to float64 rounding. On the
-#129 boundary fixture both reproduce CellProfiler's stored Manders value exactly.
+CellProfiler's `scipy.ndimage.sum` does, so Manders and RWC agree to float64 rounding. On the
+#129 boundary fixture both reproduce CellProfiler's stored Manders value exactly. Overlap and K
+are the exception: NumPy forms the pixel products in float32 before summing, as CellProfiler does,
+and numba in float64, so they differ by about `1e-7` relative.
 
 Float16, integer and wider-float inputs retain the reference path. For accelerated
 float32/float64 Pearson, Manders and RWC, undefined objects keep the kernel's NaN
