@@ -176,11 +176,8 @@ def test_cellprofiler_float32_threshold_boundary(metric, api, precision):
             stored = key[:-2] + ("_A_B" if key.endswith("_1") else "_B_A")
         else:
             stored = key + "_A_B"
+        # Both backends sum in float64, which reproduces CP's stored double.
         historical = CP_EXPECTED[stored]
-        # NumPy Manders divides in float32 in input precision; numba sums in float64,
-        # which reproduces CP's stored double here.
-        if metric == "manders_fold" and api != "numba":
-            historical = np.float32(historical)
         np.testing.assert_allclose(
             np.asarray(values).reshape(-1),
             [value] if precision == "float64" else historical,

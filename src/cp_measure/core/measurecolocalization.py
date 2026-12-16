@@ -155,7 +155,7 @@ def _pearson_pair(
     with numpy.errstate(invalid="ignore", divide="ignore"):
         corr = numpy.corrcoef(fi, si)[0, 1]
     # OLS slope of si on fi is cov/var — avoids a per-object lstsq + design-matrix build.
-    variance = numpy.var(fi, ddof=1)
+    variance = numpy.var(fi, ddof=1, dtype=numpy.float64)
     slope = numpy.cov(fi, si)[0, 1] / variance if variance else numpy.nan
     return float(corr), float(slope)
 
@@ -183,12 +183,13 @@ def _manders_pair(
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():
         return 0.0, 0.0
-    tot_fi = fi[fi >= tff].sum()
-    tot_si = si[si >= tss].sum()
+    # Thresholds stay in the input dtype; sums are float64, as CellProfiler's are.
+    tot_fi = fi[fi >= tff].sum(dtype=numpy.float64)
+    tot_si = si[si >= tss].sum(dtype=numpy.float64)
     # Match historical behaviour: when tot is 0, propagate NaN.
     with numpy.errstate(invalid="ignore", divide="ignore"):
-        M1 = float(fi[combined].sum() / tot_fi)
-        M2 = float(si[combined].sum() / tot_si)
+        M1 = float(fi[combined].sum(dtype=numpy.float64) / tot_fi)
+        M2 = float(si[combined].sum(dtype=numpy.float64) / tot_si)
     return M1, M2
 
 
@@ -217,9 +218,9 @@ def _overlap_pair(
     # Keep NumPy float64 scalars so that a zero denominator (a channel that is
     # zero throughout the combined region) yields NaN instead of raising
     # ZeroDivisionError, matching the other percentage-threshold metrics.
-    fpsq = numpy.float64(numpy.sum(fi_t * fi_t))
-    spsq = numpy.float64(numpy.sum(si_t * si_t))
-    prod = numpy.float64(numpy.sum(fi_t * si_t))
+    fpsq = numpy.sum(fi_t * fi_t, dtype=numpy.float64)
+    spsq = numpy.sum(si_t * si_t, dtype=numpy.float64)
+    prod = numpy.sum(fi_t * si_t, dtype=numpy.float64)
     with numpy.errstate(invalid="ignore", divide="ignore"):
         # Normalize sequentially: multiplying the squared sums can over/underflow
         # even when both sums and the correct overlap are representable.
@@ -262,8 +263,8 @@ def _rwc_pair(
     fi_t = fi[combined]
     si_t = si[combined]
     w_t = weight[combined]
-    tot_fi = fi[fi >= tff].sum()
-    tot_si = si[si >= tss].sum()
+    tot_fi = fi[fi >= tff].sum(dtype=numpy.float64)
+    tot_si = si[si >= tss].sum(dtype=numpy.float64)
     with numpy.errstate(invalid="ignore", divide="ignore"):
         RWC1 = float((fi_t * w_t).sum() / tot_fi)
         RWC2 = float((si_t * w_t).sum() / tot_si)

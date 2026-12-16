@@ -2,8 +2,8 @@
 
 One grouped flatten and a fused per-object kernel handle float32/float64 images.
 Percentage-threshold metrics opt into float16/32 promotion with precision="float64".
-The default precision="input" preserves float32 threshold rounding but uses
-float64 kernel reductions, which can differ from NumPy's float32 reductions.
+The default precision="input" preserves float32 threshold rounding and sums in
+float64, as the NumPy reference and CellProfiler do.
 Integer inputs of at most 16 bits are read as they are and each pixel is widened
 exactly to float64 as the kernel groups it, with no float64 copy of the image.
 Their float64 thresholds match the reference's. Their unweighted sums (Pearson

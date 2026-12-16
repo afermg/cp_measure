@@ -50,6 +50,8 @@ The direct Numba `get_intensity` function accepts matching 2D or 3D images and r
 
 Both intensity backends require matching label and image shapes. The NumPy function previously broadcast a 2D mask across a 3D image; callers who want that measurement can now pass `np.broadcast_to(mask_2d, pixels_3d.shape)` explicitly. Each repeated label is measured as one object across the volume.
 
+Both backends sum an object's pixels in float64 whatever the pixel dtype, as CellProfiler's `scipy.ndimage.sum` does, so float32 images give the same intensity values on both, to float64 rounding.
+
 When an object's total intensity is zero, including positive and negative pixels that cancel exactly, its intensity-weighted centroid (`Location_CenterMassIntensity_X/Y/Z`) and `Intensity_MassDisplacement` are undefined, and both backends return NaN. CellProfiler 4.2.8 can return ±inf there.
 
 For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. CellProfiler 4.2.8 does the same only for objects of 16 pixels or fewer. NumPy previously selected the first one, so `Location_MaxIntensity_X/Y/Z` can change on tied inputs; the intensity value itself does not change.
@@ -390,14 +392,9 @@ that rounding.
 Float32 inputs, including one float32 channel paired with a float64 one, are also
 accelerated with `precision="input"`. A float32 channel's percentage threshold is
 computed with the reference's own expression on float32 maxima, so
-the same pixels pass each threshold as in NumPy. The sums are float64, whereas the
-NumPy reference sums float32 pixels in float32, so values differ by float32 rounding
-(about `1e-7` relative). The float64 sums are the more accurate of the two. On the
-#129 boundary fixture they reproduce CellProfiler's stored Manders value exactly,
-where NumPy's input mode returns it rounded to float32. NumPy's own float32 sums also
-change with the NumPy version for objects above 8192 pixels (NumPy 2.3 dropped the
-8192-element chunking), so input-mode float32 values are not bit-stable across NumPy
-versions in either backend.
+the same pixels pass each threshold as in NumPy. Both backends sum in float64, as
+CellProfiler's `scipy.ndimage.sum` does, so they agree to float64 rounding. On the
+#129 boundary fixture both reproduce CellProfiler's stored Manders value exactly.
 
 Float16, integer and wider-float inputs retain the reference path. For accelerated
 float32/float64 Pearson, Manders and RWC, undefined objects keep the kernel's NaN

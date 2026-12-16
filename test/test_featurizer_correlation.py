@@ -362,13 +362,17 @@ def test_image_scope_costes_searches_once_for_all_mask_types(
 
 @requires_numba
 @pytest.mark.parametrize("is_3d", [False, True])
-def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d):
-    # Integer images reach the kernel end to end; rows follow the label ids.
+@pytest.mark.parametrize("dtype", [np.uint16, np.float32])
+def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d, dtype):
+    # Images reach the kernel end to end; rows follow the label ids. Both backends
+    # sum float32 pixels in float64, so they agree as for integer pixels.
     from cp_measure.core import measurecolocalization as ref
 
     rng = np.random.default_rng(604)
     images = rng.integers(0, 4096, (2, 2, 24, 30)).astype(np.uint16)
     images[1, 1] %= 5  # many RWC rank ties
+    if dtype == np.float32:
+        images = images / np.float32(4095)
     masks = np.zeros((2, 1, 24, 30), np.int32)
     masks[0, 0, :12], masks[0, 0, 12:] = 42, 7
     masks[1, 0, 2:20, 3:17], masks[1, 0, 2:20, 17:28] = 10, 4

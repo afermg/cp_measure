@@ -91,6 +91,26 @@ def test_non_finite_pixels_and_zero_mass_match_numpy(depth):
             )
 
 
+@pytest.mark.parametrize("depth", [0, 3], ids=["2d", "3d"])
+@pytest.mark.parametrize("edge", [False, True], ids=["noedge", "edge"])
+def test_float32_pixels_are_summed_in_float64(depth, edge):
+    """Both backends sum float32 pixels in float64, as CellProfiler's ndimage sums do,
+    so they agree to float64 rounding on every column."""
+    from cp_measure.core.measureobjectintensity import get_intensity as reference
+
+    masks, pix = _batch([6])
+    mask, image = masks[0], pix[0].astype(np.float32)
+    if depth:
+        mask = np.repeat(mask[None], depth, 0)
+        image = image[None] * np.arange(1, depth + 1, dtype=np.float32)[:, None, None]
+    expected = reference(mask, image, edge_measurements=edge)
+    actual = get_intensity(mask, image, edge_measurements=edge)
+    for key in expected:
+        np.testing.assert_allclose(
+            actual[key], expected[key], rtol=1e-12, atol=0, err_msg=key
+        )
+
+
 @pytest.mark.parametrize(
     "shape, dtype, residual",
     [

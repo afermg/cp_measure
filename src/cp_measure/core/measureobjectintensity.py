@@ -215,7 +215,8 @@ def get_intensity(
         finite = mask_crop & numpy.isfinite(pixels_crop)
         if not finite.any():
             continue
-        vals = pixels_crop[finite]
+        # Sum in float64 whatever the pixel dtype, as CellProfiler's ndimage sums do.
+        vals = pixels_crop[finite].astype(numpy.float64, copy=False)
         n = vals.size
 
         integrated = vals.sum()
@@ -298,7 +299,7 @@ def get_intensity(
             edge = mask_crop & boundaries[sl] & numpy.isfinite(pixels_crop)
             if not edge.any():
                 continue
-            evals = pixels_crop[edge]
+            evals = pixels_crop[edge].astype(numpy.float64, copy=False)
             integrated_intensity_edge[out_i] = evals.sum()
             mean_intensity_edge[out_i] = evals.mean()
             std_intensity_edge[out_i] = evals.std()
