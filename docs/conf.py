@@ -16,7 +16,14 @@ napoleon_google_docstring = False
 napoleon_numpy_docstring = True
 myst_heading_anchors = 3
 # measurement-notes.md holds contributor notes, linked from the site on GitHub.
-exclude_patterns = ["_build", "releases", "measurement-*.md", "Thumbs.db", ".DS_Store"]
+exclude_patterns = [
+    "_build",
+    "releases",
+    "measurement-*.md",
+    "Thumbs.db",
+    ".DS_Store",
+    "**.ipynb_checkpoints",
+]
 
 html_static_path = ["_static"]
 html_logo = "../logos/cpm.svg"
