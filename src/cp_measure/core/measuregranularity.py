@@ -129,6 +129,29 @@ def _resample(image, grid, factors, clamp, divide=False):
     return scipy.ndimage.map_coordinates(image, coords, order=1)
 
 
+def _interpolation_matrix(size, grid_size, scale, clamp):
+    """``map_coordinates(order=1)`` along one axis as a sparse ``(size, grid_size)``
+    matrix: row ``i`` holds the two weights of grid coordinate ``i * scale``
+    (clamped to the last sample with ``clamp``). Coordinates outside the grid, even
+    by one ULP, give an empty row (``mode="constant"``, ``cval=0``); at the last
+    sample the second tap has weight 0."""
+    coords = numpy.arange(size) * scale
+    if clamp:
+        numpy.minimum(coords, grid_size - 1, out=coords)
+    inside = numpy.flatnonzero((coords >= 0) & (coords <= grid_size - 1))
+    coords = coords[inside]
+    lo = numpy.floor(coords).astype(numpy.intp)
+    frac = coords - lo
+    hi = numpy.minimum(lo + 1, grid_size - 1)
+    return scipy.sparse.csr_matrix(
+        (
+            numpy.concatenate([1 - frac, frac]),
+            (numpy.tile(inside, 2), numpy.concatenate([lo, hi])),
+        ),
+        shape=(size, grid_size),
+    )
+
+
 def _make_fused_upsample_mean(
     orig_mask: NDArray[numpy.integer],
     new_shape: tuple[int, ...],
@@ -154,47 +177,39 @@ def _make_fused_upsample_mean(
     direct interpolation. Labels are the contiguous ``1..N`` cp_measure guarantees (see
     :mod:`cp_measure._sanitize`), so operator/count row ``L`` is object ``L``.
     """
-    # Fractional source coordinates of every original pixel (same grid map_coordinates uses).
-    i, j = numpy.mgrid[0 : orig_mask.shape[0], 0 : orig_mask.shape[1]].astype(float)
-    i *= scales[0]
-    j *= scales[1]
-    if clamp:
-        numpy.minimum(i, new_shape[0] - 1, out=i)
-        numpy.minimum(j, new_shape[1] - 1, out=j)
-    # Drop background up front: those pixels carry no object and would be filtered out anyway,
-    # so restrict the four-neighbour expansion to foreground pixels only.
-    labels = orig_mask.ravel()
-    foreground = labels > 0
-    fg_labels = labels[foreground]
-    r, c = i.ravel()[foreground], j.ravel()[foreground]
-    # map_coordinates(mode='constant', cval=0) returns 0 for any source coordinate outside
-    # [0, new-1]; the float-rounded scale can push the last row/col just past new-1
-    # (e.g. 63.0000000000001 for orig 160 -> new 64). Reproduce that by keeping only in-bounds
-    # pixels in the operator; `counts` below still spans ALL foreground, so a dropped pixel
-    # contributes 0 to the numerator but 1 to the denominator, exactly as the direct path does.
-    in_bounds = (r >= 0) & (r <= new_shape[0] - 1) & (c >= 0) & (c <= new_shape[1] - 1)
-    r, c, op_labels = r[in_bounds], c[in_bounds], fg_labels[in_bounds]
-    r0, c0 = numpy.floor(r).astype(int), numpy.floor(c).astype(int)
-    fr, fc = r - r0, c - c0
-    r1 = numpy.minimum(r0 + 1, new_shape[0] - 1)
-    c1 = numpy.minimum(c0 + 1, new_shape[1] - 1)
-    ncols = int(new_shape[1])
-    neighbours = numpy.concatenate(
-        [r0 * ncols + c0, r0 * ncols + c1, r1 * ncols + c0, r1 * ncols + c1]
-    )
-    weights = numpy.concatenate(
-        [(1 - fr) * (1 - fc), (1 - fr) * fc, fr * (1 - fc), fr * fc]
-    )
-    rows = numpy.tile(op_labels, 4)
+    # Bilinear interpolation is separable: object L's operator row, as an
+    # (grid rows x grid columns) block, is rows.T @ M_L @ cols, with M_L the
+    # indicator of L's pixels. Sum the column taps along each image row of each
+    # object first, then the row taps: a few nonzeros per object and image row,
+    # instead of four entries per object pixel to sort and sum.
+    height, width = orig_mask.shape
+    grid_rows, grid_cols = (int(n) for n in new_shape)
     max_label = int(orig_mask.max())
-    objects = slice(1, max_label + 1)  # rows for labels 1..N; row 0 is background
-    # Row L accumulates sum_{pixel in L} weight; dividing the mat-vec by the pixel count gives
-    # the per-object mean.
-    operator = scipy.sparse.coo_matrix(
-        (weights, (rows, neighbours)),
-        shape=(max_label + 1, int(new_shape[0]) * ncols),
-    ).tocsr()
-    counts = numpy.bincount(labels, minlength=max_label + 1)[objects].astype(float)
+    n = max_label + 1  # row 0 is background
+    rows = _interpolation_matrix(height, grid_rows, scales[0], clamp)
+    cols = _interpolation_matrix(width, grid_cols, scales[1], clamp)
+    y, x = numpy.nonzero(orig_mask)
+    labels = orig_mask[y, x].astype(numpy.intp)
+    pixels = scipy.sparse.csr_matrix(
+        (numpy.ones(y.size), (labels * height + y, x)), shape=(n * height, width)
+    )
+    per_row = (pixels @ cols).tocoo()  # row (L, y): L's column taps along image row y
+    label, image_row = numpy.divmod(per_row.row, height)
+    stacked = scipy.sparse.csr_matrix(
+        (per_row.data, (image_row, label * grid_cols + per_row.col)),
+        shape=(height, n * grid_cols),
+    )
+    blocks = (rows.T @ stacked).tocoo()  # column (L, c), row r: L's weight on (r, c)
+    label, col = numpy.divmod(blocks.col, grid_cols)
+    operator = scipy.sparse.csr_matrix(
+        (blocks.data, (label, blocks.row * grid_cols + col)),
+        shape=(n, grid_rows * grid_cols),
+    )
+    objects = slice(1, n)  # rows for labels 1..N
+    # Row L accumulates sum_{pixel in L} weight; dividing the mat-vec by the pixel
+    # count gives the per-object mean. Pixels whose source lies outside the grid
+    # have no weight but still count, as in map_coordinates(mode="constant").
+    counts = numpy.bincount(orig_mask.ravel(), minlength=n)[objects].astype(float)
 
     return partial(_fused_upsample_mean, operator, objects, counts)
 
