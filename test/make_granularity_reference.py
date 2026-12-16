@@ -79,7 +79,22 @@ CASES = [
             granular_spectrum_length=4,
         ),
     ),
+    # Shapes whose subsampled and background grids are not whole.
+    (
+        "2d_uneven",
+        (130, 133),
+        [(1, (40, 45), 20), (2, (slice(100, 130), slice(90, 133)))],
+        dict(element_size=4),
+    ),
+    (
+        "3d_uneven",
+        (13, 47, 39),
+        [(1, (6, 20, 18), 8), (2, (slice(9, 13), slice(35, 47), slice(25, 39)))],
+        dict(element_size=2, granular_spectrum_length=6),
+    ),
 ]
+# Every case is frozen under each resampling.
+RESAMPLINGS = ("exact", "cellprofiler")
 
 
 def _ball(index, center, radius):
@@ -138,14 +153,21 @@ def generate(output):
     cases = []
     for name, shape, objects, options in CASES:
         labels, pixels = case_inputs(shape, objects)
-        result = get_granularity(labels, pixels, **options)
         cases.append(
             {
                 "name": name,
                 "options": options,
                 "labels_sha256": sha256(labels),
                 "pixels_sha256": sha256(pixels),
-                "expected": {key: to_json(values) for key, values in result.items()},
+                "expected": {
+                    resampling: {
+                        key: to_json(values)
+                        for key, values in get_granularity(
+                            labels, pixels, **options, resampling=resampling
+                        ).items()
+                    }
+                    for resampling in RESAMPLINGS
+                },
             }
         )
     reference = {
@@ -154,7 +176,7 @@ def generate(output):
             package: importlib.metadata.version(package)
             for package in ("cp_measure", "numpy", "scipy", "scikit-image")
         },
-        "scope": "NumPy get_granularity outputs at the commit above; null is NaN",
+        "scope": "NumPy get_granularity outputs per resampling at the commit above; null is NaN",
         "cases": cases,
     }
     with output.open("x") as stream:

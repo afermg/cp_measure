@@ -22,7 +22,8 @@ and [pinned-environment instructions](https://github.com/afermg/cpm_benchmark/bl
 `granularity_input_precision_reference.json` records the NumPy and Numba outputs
 separately at main commit `8513bf33a17f78c056ca1891ba485b2d7c80e2f7`, immediately
 before #129. The full uint16 image, float32 normalization and measurement settings
-are embedded. It checks preservation of default/`precision="input"` behavior; it is
+are embedded. It checks preservation of `precision="input"` behavior under
+`resampling="cellprofiler"` (the only resampling before it became an option); it is
 **not** a CellProfiler or cross-backend parity oracle. The Numba entries were set
 to the NumPy values once Numba kept float32 backgrounds in float32 (#125), which
 made the two backends agree bit for bit on it. Float64-mode tests instead use
@@ -34,15 +35,19 @@ repository, as for the other CellProfiler references.
 
 ## Frozen granularity reference
 
-`granularity_reference.json` holds the NumPy `get_granularity` outputs for seven
-small cases: 2D with default and non-default options, objects on the last rows
-and columns at `subsample_size=0.4` (the subsampled grid's last coordinate rounds
-just past its edge), an empty mask, and two 3D volumes. It records the cp_measure
-commit whose `src/` produced it and the NumPy, SciPy and scikit-image versions.
-Before freezing, these outputs were checked against a step-by-step copy of the
-earlier unfused implementation (`map_coordinates` + `ndimage.mean` in the
-spectrum loop) to within 2e-12. It is a regression anchor for the NumPy default
-path, **not** a CellProfiler reference. The inputs are integer patterns rebuilt by
+`granularity_reference.json` holds the NumPy `get_granularity` outputs for nine
+small cases, each under `resampling="exact"` (the default) and
+`resampling="cellprofiler"`: 2D with default and non-default options, objects on
+the last rows and columns at `subsample_size=0.4` (the subsampled grid's last
+coordinate rounds just past its edge), an empty mask, two 3D volumes, and a 2D
+and a 3D case whose subsampled and background grids are not whole. It records
+the cp_measure commit whose `src/` produced it and the NumPy, SciPy and
+scikit-image versions. The first seven cases were first frozen before the
+resampling option, and then checked against a step-by-step copy of the earlier
+unfused implementation (`map_coordinates` + `ndimage.mean` in the spectrum loop)
+to within 2e-12; their `"cellprofiler"` values were unchanged, bit for bit, when
+the file was regenerated with both resamplings. It is a regression anchor for the
+NumPy path, **not** a CellProfiler reference. The inputs are integer patterns rebuilt by
 the tests and checked against stored hashes. Regenerate it, only for an
 intended change of values, from a clean checkout:
 

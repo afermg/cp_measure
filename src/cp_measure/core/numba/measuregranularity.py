@@ -25,7 +25,6 @@ per-object means that follow the baseline's 3D upsample voxel by voxel
 """
 
 import functools
-import math
 import warnings
 from typing import Literal
 
@@ -33,6 +32,11 @@ import numpy
 from numpy.typing import NDArray
 
 from cp_measure._precision import Precision, promote_float_pixels, validate_precision
+from cp_measure.core.measuregranularity import (
+    Resampling,
+    _check_resampling,
+    _resampling_geometry,
+)
 from cp_measure.core.numba._granularity import (
     bilinear_resample_2d,
     granularity_spectrum_2d,
@@ -60,6 +64,7 @@ def get_granularity(
     precision: Precision = "input",
     max_workers: int | None = None,
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
+    resampling: Resampling = "exact",
     masks=None,
 ):
     """Granularity spectrum per object; accepts a single image/volume or a batch.
@@ -78,6 +83,12 @@ def get_granularity(
     ``os.cpu_count()``), e.g. when nesting under an outer parallel map.
     Objects without signal (raw mean intensity <= float64 eps) get NaN;
     ``zero_signal_policy="epsilon_floor"`` restores CellProfiler's eps floor (#132).
+    ``resampling="exact"`` maps pixel ``i`` back to subsampled coordinate
+    ``i * subsample_size``, so moving an object and its surroundings by a multiple
+    of ``1 / (subsample_size * image_sample_size)`` pixels keeps its values;
+    ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * subsample_size - 1`` as
+    CellProfiler 4.2.8 does, exactly so when both sizes are ``1 / m`` (see the
+    NumPy backend).
     ``masks`` is a deprecated alias of ``mask``, as the NumPy backend names it.
     """
     if masks is not None:
@@ -95,6 +106,10 @@ def get_granularity(
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
     epsilon_floor = zero_signal_policy == "epsilon_floor"
     validate_precision(precision)
+    _check_resampling(resampling)
+    # Python floats: a NumPy float32 size would keep ``n * size`` and the
+    # resampling coordinates in float32 (NEP 50).
+    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
     is_sequence = isinstance(mask, (list, tuple))
     # The kernels index the pixels with the mask's geometry: reject mismatches.
     pairs = zip(mask, pixels) if is_sequence else [(mask, pixels)]
@@ -113,7 +128,12 @@ def get_granularity(
 
     def readback(i):
         mask, _, ndim = volumes[i]
-        return _readback(mask[0] if ndim == 2 else mask, subsample_size)
+        return _readback(
+            mask[0] if ndim == 2 else mask,
+            subsample_size,
+            image_sample_size,
+            resampling,
+        )
 
     pixel_count = sum(mask.size for mask, _, _ in volumes)
     built = map_images(
@@ -137,6 +157,7 @@ def get_granularity(
             spatial_ndim=ndim,
             readback=readbacks[keys[i]],
             epsilon_floor=epsilon_floor,
+            resampling=resampling,
         )
 
     # Images are independent; map_images runs a batch on a thread pool (the
@@ -160,6 +181,7 @@ def _granularity_one(
     precision: Precision = "input",
     readback=None,
     epsilon_floor: bool = False,
+    resampling: Resampling = "exact",
 ):
     """Preserve original spatial rank, including singleton-Z volumes (NumPy 3D)."""
     pixels_zyx = _measured_pixels(pixels_zyx, precision)
@@ -173,6 +195,7 @@ def _granularity_one(
             ng,
             readback,
             epsilon_floor,
+            resampling,
         )
     return _granularity_3d(
         mask_zyx,
@@ -183,6 +206,7 @@ def _granularity_one(
         ng,
         readback,
         epsilon_floor,
+        resampling,
     )
 
 
@@ -208,10 +232,11 @@ def _granularity_2d(
     ng: int,
     readback=None,
     epsilon_floor: bool = False,
+    resampling: Resampling = "exact",
 ) -> dict[str, NDArray[numpy.floating]]:
     """:func:`_granularity_2d_masks` of one mask."""
     if readback is None:
-        readback = _readback(orig_mask, subsample_size)
+        readback = _readback(orig_mask, subsample_size, image_sample_size, resampling)
     return feature_dict(
         _granularity_2d_masks(
             [orig_mask],
@@ -222,6 +247,7 @@ def _granularity_2d(
             ng,
             [readback],
             epsilon_floor,
+            resampling,
         )[0]
     )
 
@@ -236,10 +262,12 @@ def _check_resample_dtype(pixels, subsample_size, image_sample_size):
 
 
 def _working_image_2d(
-    orig_pixels, new_shape, subsample_size, image_sample_size, element_size
+    orig_pixels, geometry, subsample_size, image_sample_size, element_size
 ):
     """The 2D spectrum's working image: the subsampled image minus its background.
-    It depends only on the image, not on the mask."""
+    It depends only on the image, not on the mask. ``geometry`` is the
+    :func:`~cp_measure.core.measuregranularity._resampling_geometry` of the image."""
+    new_shape, _, back_shape, _, back_scales, clamp = geometry
     # 1. Subsample image (bit-exact with the baseline's order-1 map_coordinates).
     # The baseline also resamples the mask here but never reads it (the spectrum
     # loop uses orig_mask), so we skip that dead order-0 resample.
@@ -251,23 +279,22 @@ def _working_image_2d(
             subsample_size,
             subsample_size,
             True,
+            clamp,
         )
     else:
         pixels = orig_pixels
 
     # 2. Background subtraction via greyscale disk opening, on the baseline's
-    # background grid: ``mgrid`` over the float shape ``new_shape *
-    # image_sample_size`` has ``ceil`` samples per axis, and the way back scales by
-    # that float shape. The whole step stays in the input dtype, as the NumPy
+    # background grid. The whole step stays in the input dtype, as the NumPy
     # opening does: promoting it changes float32 rounding (#123). The baseline's
     # background mask is all ones, so its masked re-zeroing is a no-op.
-    back_shape = [n * image_sample_size for n in new_shape]
     pixels = subtract_background_2d(
         pixels,
         element_size,
         image_sample_size,
-        *(math.ceil(b) for b in back_shape),
-        *(float(b - 1) / float(n - 1) for b, n in zip(back_shape, new_shape)),
+        *back_shape,
+        *back_scales,
+        clamp,
     )
 
     return pixels
@@ -282,6 +309,7 @@ def _granularity_2d_masks(
     ng,
     readbacks,
     epsilon_floor=False,
+    resampling="exact",
 ):
     """Granularity spectra of one 2D image for several masks, one result per mask:
     ``(names, (ng, objects) array)``, or a dict for an image too small to
@@ -292,13 +320,10 @@ def _granularity_2d_masks(
     alone. ``readbacks`` are the masks' :func:`_readback` results."""
     # Shapes as Python numbers: under a batch, every small NumPy call on the
     # calling thread waits for the GIL.
-    orig_shape = orig_pixels.shape
-    new_shape = (
-        tuple(int(n * subsample_size) for n in orig_shape)
-        if subsample_size < 1
-        else orig_shape
+    geometry = _resampling_geometry(
+        orig_pixels.shape, subsample_size, image_sample_size, resampling
     )
-    if min(new_shape) < 2:
+    if geometry is None:
         # Match the baseline's undefined-spectrum contract before resampling or
         # padding an empty/single-sample axis (issue #90).
         return [
@@ -317,7 +342,7 @@ def _granularity_2d_masks(
     spectra = {}
     if present:
         pixels = _working_image_2d(
-            orig_pixels, new_shape, subsample_size, image_sample_size, element_size
+            orig_pixels, geometry, subsample_size, image_sample_size, element_size
         )
     if len(present) == 1:
         # 3. Spectrum: disk(1) erosion + cascaded reconstruction and the per-object
@@ -370,6 +395,7 @@ def _granularity_shared(
     precision: Precision = "input",
     max_workers: int | None = None,
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
+    resampling: Resampling = "exact",
 ):
     """Featurizer-only: :func:`get_granularity` of 2D images, each measured with
     several masks. ``masks[i]`` is the list of masks of ``pixels[i]``; entries
@@ -382,6 +408,10 @@ def _granularity_shared(
     if zero_signal_policy not in ("nan", "epsilon_floor"):
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
     validate_precision(precision)
+    _check_resampling(resampling)
+    # Python floats: a NumPy float32 size would keep ``n * size`` and the
+    # resampling coordinates in float32 (NEP 50).
+    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
     distinct: dict[tuple, numpy.ndarray] = {}
     for entry in masks:
         for mask in entry:
@@ -391,7 +421,9 @@ def _granularity_shared(
         zip(
             keys,
             map_images(
-                lambda k: _readback(distinct[k], subsample_size),
+                lambda k: _readback(
+                    distinct[k], subsample_size, image_sample_size, resampling
+                ),
                 keys,
                 max_workers=max_workers,
                 pixels=sum(m.size for m in distinct.values()),
@@ -409,6 +441,7 @@ def _granularity_shared(
             granular_spectrum_length,
             [readbacks[memory_key(m)] for m in masks[i]],
             zero_signal_policy == "epsilon_floor",
+            resampling,
         )
 
     return map_images(
@@ -428,26 +461,25 @@ def _granularity_3d(
     ng: int,
     readback=None,
     epsilon_floor: bool = False,
+    resampling: Resampling = "exact",
 ) -> dict[str, NDArray[numpy.floating]]:
     """:func:`_granularity_2d` for a ``(Z, Y, X)`` volume, following the baseline's
-    3D path step by step. That includes its background resample, which reuses the
-    subsample grid (``new_shape`` and ``subsample_size``) instead of the background
+    3D path step by step. With ``resampling="cellprofiler"`` that includes its
+    background resample, which reuses the subsample grid instead of the background
     grid, as CellProfiler does; only a corner of it is read back."""
-    orig_shape = orig_pixels.shape
-    new_shape = (
-        tuple(int(n * subsample_size) for n in orig_shape)
-        if subsample_size < 1
-        else orig_shape
+    geometry = _resampling_geometry(
+        orig_pixels.shape, subsample_size, image_sample_size, resampling
     )
-    if min(new_shape) < 2:  # undefined spectrum, as the baseline (issue #90)
+    if geometry is None:  # undefined spectrum, as the baseline (issue #90)
         n_objects = int(orig_mask.max()) if orig_mask.size else 0
         return {
             f"Granularity_{i}": numpy.full(n_objects, numpy.nan)
             for i in range(1, ng + 1)
         }
     _check_resample_dtype(orig_pixels, subsample_size, image_sample_size)
+    new_shape, _, back_shape, back_factor, back_scales, clamp = geometry
     if readback is None:
-        readback = _readback(orig_mask, subsample_size)
+        readback = _readback(orig_mask, subsample_size, image_sample_size, resampling)
     if readback is None:  # no objects -> baseline returns empty arrays
         return {f"Granularity_{g}": numpy.zeros((0,)) for g in range(1, ng + 1)}
 
@@ -462,19 +494,21 @@ def _granularity_3d(
             subsample_size,
             subsample_size,
             True,
+            clamp,
         )
     else:
         pixels = orig_pixels
 
     # 2. Background subtraction via greyscale ball opening, in the input dtype as
-    # the NumPy opening (#123). The way back scales by the float background shape
-    # ``new_shape * image_sample_size``.
+    # the NumPy opening (#123).
     pixels = subtract_background_3d(
         pixels,
         element_size,
         image_sample_size < 1,
-        subsample_size,
-        *((n * image_sample_size - 1) / (n - 1) for n in new_shape),
+        back_factor,
+        back_shape,
+        back_scales,
+        clamp,
     )
 
     # 3. Spectrum (ball(1) erosion + 6-connectivity reconstruction, cascaded) and
@@ -491,11 +525,12 @@ def _granularity_3d(
         scales,
         pixels.dtype == numpy.float32,
         epsilon_floor,
+        clamp,
     )
     return {f"Granularity_{g}": spectrum[g - 1] for g in range(1, ng + 1)}
 
 
-def _readback(orig_mask, subsample_size):
+def _readback(orig_mask, subsample_size, image_sample_size, resampling):
     """Mask-only readback tables for the 2D spectrum: ``(mask, counts, tables)``.
 
     Object pixel ``(y, x)`` samples the working grid at ``(y * scale_y, x *
@@ -503,13 +538,13 @@ def _readback(orig_mask, subsample_size):
     shape (see :func:`._granularity.readback_tables`). ``None`` when there is no
     spectrum to read back (undefined grid or no objects).
     """
-    orig_shape = numpy.array(orig_mask.shape)
-    new_shape = (
-        (orig_shape * subsample_size).astype(int) if subsample_size < 1 else orig_shape
+    geometry = _resampling_geometry(
+        orig_mask.shape, subsample_size, image_sample_size, resampling
     )
     max_label = int(orig_mask.max()) if orig_mask.size else 0
-    if (new_shape < 2).any() or max_label == 0:
+    if geometry is None or max_label == 0:
         return None
+    new_shape, scales, _, _, _, clamp = geometry
     # The caller's labels when they are native contiguous integers that fit intp
     # (no copy: the readbacks of a batch would otherwise hold a copy of every mask).
     # uint64 is cast: 3D ``bincount`` rejects it.
@@ -521,11 +556,8 @@ def _readback(orig_mask, subsample_size):
     # it, and every mask has one numba type (the shared tuple needs that).
     mask = mask.view()
     mask.flags.writeable = False
-    scales = tuple(float(n - 1) / float(o - 1) for n, o in zip(new_shape, orig_shape))
     if mask.ndim == 3:  # 3D reads every voxel per step: counts and grid scales only
         counts = numpy.bincount(mask.ravel(), minlength=max_label + 1).astype(float)
         return mask, counts[1:], scales
-    counts, *tables = readback_tables(
-        mask, max_label, *scales, *(int(n) for n in new_shape)
-    )
+    counts, *tables = readback_tables(mask, max_label, *scales, *new_shape, clamp)
     return mask, counts[1:], tables
