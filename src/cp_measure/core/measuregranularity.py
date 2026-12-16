@@ -84,10 +84,8 @@ def _resampling_geometry(shape, subsample_size, image_sample_size, resampling):
     sampling, clamping (``clamp``) coordinates past the last sample to it.
     ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * s - 1``, a stretch, and in
     3D samples the background on the subsample grid, as CellProfiler 4.2.8 does.
+    The sizes are Python floats; the public functions convert them.
     """
-    # Python floats: a NumPy float32 size would keep ``n * size`` in float32
-    # (NEP 50) and could round the sample count down.
-    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
     shape = tuple(int(n) for n in shape)
     ndim = len(shape)
     sub = [n * subsample_size if subsample_size < 1 else n for n in shape]
@@ -327,6 +325,9 @@ def get_granularity(
     if pixels.dtype.kind in "biu":
         pixels = pixels.astype(numpy.float64)
     _check_resampling(resampling)
+    # Python floats: a NumPy float32 size would keep ``n * size`` and the
+    # resampling coordinates in float32 (NEP 50).
+    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
     orig_shape = pixels.shape
     orig_pixels = pixels  # original, non-background-subtracted, used for start_mean
     orig_mask = mask

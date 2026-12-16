@@ -107,6 +107,9 @@ def get_granularity(
     epsilon_floor = zero_signal_policy == "epsilon_floor"
     validate_precision(precision)
     _check_resampling(resampling)
+    # Python floats: a NumPy float32 size would keep ``n * size`` and the
+    # resampling coordinates in float32 (NEP 50).
+    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
     is_sequence = isinstance(mask, (list, tuple))
     # The kernels index the pixels with the mask's geometry: reject mismatches.
     pairs = zip(mask, pixels) if is_sequence else [(mask, pixels)]
@@ -406,6 +409,9 @@ def _granularity_shared(
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
     validate_precision(precision)
     _check_resampling(resampling)
+    # Python floats: a NumPy float32 size would keep ``n * size`` and the
+    # resampling coordinates in float32 (NEP 50).
+    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
     distinct: dict[tuple, numpy.ndarray] = {}
     for entry in masks:
         for mask in entry:
