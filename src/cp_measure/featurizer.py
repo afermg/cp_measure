@@ -957,7 +957,7 @@ def _fused_costes(corr_feats: list[_CorrelationFeature]) -> _Fused | None:
 def _numba_measures(funcs: dict[str, Callable | None], kind: str) -> bool:
     """Whether the numba backend is selected and each of ``funcs`` (family name to
     function) is that family's numba function, so a fused numba call can stand in
-    for it. Checked before any numba import: the default backend must work when
+    for it. Checked before any numba import: the NumPy backend must work when
     numba is installed but cannot be imported."""
     from cp_measure import _ACCELERATOR
 

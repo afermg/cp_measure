@@ -114,6 +114,29 @@ def test_non_positive_scale_raises(texture, scale):
         texture(masks, pixels, scale=scale)
 
 
+@pytest.mark.parametrize("shape", [(19, 23), (7, 9, 11)])
+@pytest.mark.parametrize("distance", [1, 3])
+@pytest.mark.parametrize("levels", [2, 16, 256])
+def test_numpy_texture_matches_mahotas(shape, distance, levels):
+    from mahotas.features import haralick as reference
+    from cp_measure.core._haralick import haralick
+
+    crop = np.random.default_rng(42).integers(0, levels, shape, dtype=np.uint8)
+    got = haralick(crop, distance)
+    expected = reference(crop, distance=distance, ignore_zeros=True)
+    np.testing.assert_allclose(got, expected, rtol=1e-9, atol=1e-7)
+
+
+def test_sparse_high_levels_match_mahotas():
+    from mahotas.features import haralick as reference
+    from cp_measure.core._haralick import haralick
+
+    crop = np.full((33, 35), 254, np.uint8)
+    crop[0, 0] = 255
+    expected = reference(crop, distance=1, ignore_zeros=True)
+    np.testing.assert_allclose(haralick(crop, 1), expected, rtol=1e-5, atol=1e-7)
+
+
 @requires_numba
 def test_grey_level_255_without_jit():
     """Grey level 255 must not wrap ``fm1`` when the kernel runs as plain Python
