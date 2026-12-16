@@ -620,14 +620,19 @@ def _linear(g1, g2, lo, hi, a, b, scale, accurate, defer):
 @njit(cache=True, nogil=True)
 def _canonicalize(g, scale):
     """The reference's ``_canonical_costes_pixels``, in place on private buffers: snap
-    a value encoded as ``level * (1 / scale)`` to ``level / scale``; leave every
-    other value alone. Idempotent, so replayed objects see the same values."""
+    a value encoded as ``level * (1 / scale)`` or as float32 ``level / scale`` to
+    ``level / scale``; leave every other value alone. Idempotent, so replayed
+    objects see the same values."""
+    float32_levels = scale < 2**24
     for i in range(g.size):
         v = g[i]
         if v >= 1.0 / scale and v <= 1:
             level = np.rint(v * scale)
-            if v == level * (1.0 / scale):
-                g[i] = level / scale
+            exact = level / scale
+            if v == level * (1.0 / scale) or (
+                float32_levels and v == np.float32(exact)
+            ):
+                g[i] = exact
 
 
 @njit(cache=True)
