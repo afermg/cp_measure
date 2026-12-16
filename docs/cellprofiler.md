@@ -14,7 +14,7 @@ The default module settings are the same in both tools: texture scale 3 with 256
 | Granularity                           | Output of CellProfiler 4.2.8 ([test](https://github.com/afermg/cp_measure/blob/main/test/test_granularity.py))                                     | Within the test's tolerance                             |
 | Radial distribution                   | Output of CellProfiler 4.2.8 ([test](https://github.com/afermg/cp_measure/blob/main/test/test_radial_cp428.py))                                    | Identical                                               |
 | Manders, RWC                          | Output of CellProfiler 4.2.8 on threshold and rank edge cases ([test](https://github.com/afermg/cp_measure/blob/main/test/test_colocalization.py)) | RWC identical, Manders to float32 rounding (about 1e-8) |
-| Costes                                | CellProfiler's threshold search only, not the whole module                                                                                         | Not compared end to end                                 |
+| Costes | CellProfiler 4.2.8 `MeasureColocalization` output on two [Shata fields](https://github.com/broadinstitute/cp_measure-reproducibility/blob/a18481ebf2c2ec5e3d3c0fc5717c28fad93d2db0/tracks/cp/SHATA-REFERENCE.md), DNA/ER, Cells | Both directional object coefficients identical (282 values); Faster, image scope, input precision and scale 65535. |
 | Pearson, radial Zernikes, neighbors   | CellProfiler's formulas on edge cases only                                                                                                         | Not compared on real images                             |
 
 ## Inputs
