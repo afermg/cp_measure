@@ -1,5 +1,6 @@
 """Sphinx configuration for the cp_measure docs site, on the shared scverse theme."""
 
+import os
 from datetime import datetime
 from importlib.metadata import metadata
 
@@ -34,3 +35,11 @@ html_theme_options = {
     "show_ecosystem_dropdown": False,
 }
 html_show_sphinx = False
+html_favicon = "_static/favicon.png"
+
+# Link previews (Slack, Mastodon, ...): absolute URLs, so a PR build points at itself.
+ogp_site_url = os.environ.get(
+    "READTHEDOCS_CANONICAL_URL", "https://cp-measure.readthedocs.io/en/latest/"
+)
+ogp_image = "_static/social_card.png"
+ogp_image_alt = "cp_measure logo"

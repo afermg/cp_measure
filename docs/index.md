@@ -1,3 +1,7 @@
+---
+og:description: cp_measure measures cells in microscopy images the way CellProfiler does, from NumPy arrays of images and segmentation masks, and returns one table of features per experiment.
+---
+
 ```{include} ../README.md
 :start-after: "</div>"
 :end-before: "[![cp_measure measures every object"
