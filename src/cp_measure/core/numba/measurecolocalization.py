@@ -10,8 +10,8 @@ Their float64 thresholds match the reference's. Their unweighted sums (Pearson
 means, Manders, overlap/K) are exact, so equal the reference's, for objects of up
 to 2**21 pixels; RWC's rank-weighted sums and larger objects agree to float64
 rounding, as float64 images do. Wider integers,
-float16 in input mode and wider floats use reference reductions, retaining their
-existing semantics. Nonfinite overlap/K kernel results
+float16 in input mode and wider floats use the reference, which sums in float64
+too. Nonfinite overlap/K kernel results
 use per-object reference evaluation to preserve its undefined-result conventions.
 A zero channel yields NaN for overlap and its K coefficient, not a division error.
 
@@ -387,7 +387,8 @@ def get_correlation_manders_fold(
 ) -> dict[str, NDArray[numpy.float64]]:
     """Measure per-object Manders fold coefficients.
 
-    ``precision="input"`` (default) preserves historical arithmetic.
+    ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
+    CellProfiler does, and sums in float64.
     ``"float64"`` widens float16 and float32 pixels before computing and applying
     thresholds. This can change which pixels pass the threshold; see the
     NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_manders_fold` API.
@@ -420,7 +421,8 @@ def get_correlation_rwc(
 ) -> dict[str, NDArray[numpy.float64]]:
     """Rank-weighted colocalization; both rank scopes run in the fused kernel.
 
-    ``precision="input"`` (default) preserves historical arithmetic.
+    ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
+    CellProfiler does, and sums in float64.
     ``"float64"`` widens float16 and float32 pixels before computing and applying
     thresholds. This can change which pixels pass the threshold; see the
     NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_rwc` API.

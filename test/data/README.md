@@ -9,8 +9,8 @@ The regression tests consume only this JSON; CellProfiler is not a test dependen
 The float32 boundary outputs remain historical CellProfiler evidence. The explicit
 opt-in float64 policy checks CPM against independent scalar-double arithmetic on
 the same stored float32 inputs and asserts its intentional departure. Default/input
-mode retains historical boundary membership (Manders' final float32 division
-rounding is tested separately from CP's double-valued coefficient). The fixture
+mode retains historical boundary membership and reproduces CP's double-valued
+Manders coefficient. The fixture
 has not been rewritten to conceal differences.
 
 CellProfiler-dependent regeneration lives in **cpm_benchmark**, not cp_measure:

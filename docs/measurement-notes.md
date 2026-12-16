@@ -322,8 +322,8 @@ Backend parity tests compare finite moments' phases only when their magnitude ex
 
 See the `get_correlation_manders_fold`, `get_correlation_overlap`, and
 `get_correlation_rwc` docstrings for the `precision` contract. The default
-`"input"` path preserves behavior immediately before #129 (main `8513bf3`,
-including #124), not necessarily that of release 0.3.0 or CellProfiler.
+`"input"` path keeps thresholds and comparisons in the pixel dtype, as CellProfiler does,
+and sums in float64 (since #256; before, float32 pixels were summed in float32).
 
 In the documented float32 fixture, `precision="float64"` changes the Manders
 coefficient from approximately 1/3 to 1. It removes NumPy 1.x/2.x promotion

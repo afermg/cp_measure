@@ -57,8 +57,8 @@ def _cancels(total, abs_total, count, low, high, floating):
 def cancelling_sums(values, seg0, xc, yc, zc, count, total, low, high, floating, chunk):
     """For each object whose pixels may cancel (:func:`_cancels`, from its
     ``count``, float64 ``total``, ``low`` and ``high``), its mass and its ``x * v``,
-    ``y * v`` and ``z * v`` sums as NumPy reduces them (pairwise, in float64), and which objects those are. The other inputs are as from
-    ``flatten_numba``.
+    ``y * v`` and ``z * v`` sums as NumPy reduces them (pairwise, in float64), and
+    which objects those are. The other inputs are as from ``flatten_numba``.
     """
     n = low.size
     sums = np.empty((4, n))
@@ -82,9 +82,7 @@ def cancelling_sums(values, seg0, xc, yc, zc, count, total, low, high, floating,
     for i in range(values.size):
         if cancels[seg0[i]]:
             offsets[seg0[i] + 1] += 1
-    largest = 0
     for k in range(n):
-        largest = max(largest, offsets[k + 1])
         offsets[k + 1] += offsets[k]
     grouped = np.empty((4, offsets[n]), np.float64)
     fill = offsets[:-1].copy()

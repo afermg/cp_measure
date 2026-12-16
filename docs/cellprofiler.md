@@ -6,16 +6,16 @@ You need it only when you compare or combine cp_measure output with CellProfiler
 
 The default module settings are the same in both tools: texture scale 3 with 256 grey levels, granularity 0.25, 0.25, 10 and 16, radial distribution 4 bins up to radius 100, Zernike degree 9, Costes "Faster" search, and a 15% threshold for Manders and RWC. Costes fits its own thresholds.
 
-| Family                                | Checked against                                                                                                                                    | Agreement with the options below                        |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Intensity                             | CellProfiler's code, transcribed, on current NumPy                                                                                                 | 1e-12                                                   |
-| Size and shape, Feret, shape Zernikes | CellProfiler's code with scikit-image 0.18.3 and centrosome                                                                                        | rtol 1e-7                                               |
-| Texture                               | CellProfiler's code, transcribed                                                                                                                   | Identical for float input                               |
-| Granularity                           | Output of CellProfiler 4.2.8 ([test](https://github.com/afermg/cp_measure/blob/main/test/test_granularity.py))                                     | Within the test's tolerance                             |
-| Radial distribution                   | Output of CellProfiler 4.2.8 ([test](https://github.com/afermg/cp_measure/blob/main/test/test_radial_cp428.py))                                    | Identical                                               |
-| Manders, RWC                          | Output of CellProfiler 4.2.8 on threshold and rank edge cases ([test](https://github.com/afermg/cp_measure/blob/main/test/test_colocalization.py)) | RWC identical, Manders to float32 rounding (about 1e-8) |
-| Costes                                | CellProfiler's threshold search only, not the whole module                                                                                         | Not compared end to end                                 |
-| Pearson, radial Zernikes, neighbors   | CellProfiler's formulas on edge cases only                                                                                                         | Not compared on real images                             |
+| Family                                | Checked against                                                                                                                                    | Agreement with the options below |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Intensity                             | CellProfiler's code, transcribed, on current NumPy                                                                                                 | 1e-12                            |
+| Size and shape, Feret, shape Zernikes | CellProfiler's code with scikit-image 0.18.3 and centrosome                                                                                        | rtol 1e-7                        |
+| Texture                               | CellProfiler's code, transcribed                                                                                                                   | Identical for float input        |
+| Granularity                           | Output of CellProfiler 4.2.8 ([test](https://github.com/afermg/cp_measure/blob/main/test/test_granularity.py))                                     | Within the test's tolerance      |
+| Radial distribution                   | Output of CellProfiler 4.2.8 ([test](https://github.com/afermg/cp_measure/blob/main/test/test_radial_cp428.py))                                    | Identical                        |
+| Manders, RWC                          | Output of CellProfiler 4.2.8 on threshold and rank edge cases ([test](https://github.com/afermg/cp_measure/blob/main/test/test_colocalization.py)) | Identical                        |
+| Costes                                | CellProfiler's threshold search only, not the whole module                                                                                         | Not compared end to end          |
+| Pearson, radial Zernikes, neighbors   | CellProfiler's formulas on edge cases only                                                                                                         | Not compared on real images      |
 
 ## Inputs
 

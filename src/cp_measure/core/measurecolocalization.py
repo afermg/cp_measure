@@ -208,12 +208,13 @@ def _overlap_pair(
         return 0.0, 0.0, 0.0
     fi_t = fi[combined]
     si_t = si[combined]
-    # Integer products wrap in the input dtype (e.g. uint16 * uint16) before
-    # numpy.sum widens them, so form products and sums in float64. Thresholds
-    # above are still applied to the original values.
-    if fi_t.dtype.kind in "biu":
+    # Integer products wrap in the input dtype (e.g. uint16 * uint16) and float16
+    # products overflow above 256, so form those products in float64. float32
+    # products stay float32, as CellProfiler's are. Thresholds above are still
+    # applied to the original values.
+    if fi_t.dtype.kind in "biu" or fi_t.dtype.itemsize < 4:
         fi_t = fi_t.astype(numpy.float64)
-    if si_t.dtype.kind in "biu":
+    if si_t.dtype.kind in "biu" or si_t.dtype.itemsize < 4:
         si_t = si_t.astype(numpy.float64)
     # Keep NumPy float64 scalars so that a zero denominator (a channel that is
     # zero throughout the combined region) yields NaN instead of raising
@@ -894,8 +895,8 @@ def get_correlation_manders_fold(
     """Per-object Manders fold coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` (default) preserves historical dtype-dependent
-    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    ``precision="input"`` (default) keeps thresholds and comparisons in the
+    pixel dtype, as CellProfiler does, and sums in float64. ``"float64"`` widens float16 and float32 pixels before
     calculating percentage-of-maximum thresholds, comparing pixels, and
     computing products and sums. Comparisons remain ``>=``, but rounding can
     change which pixels meet a threshold. Integer and wider floats are unchanged.
@@ -992,8 +993,8 @@ def get_correlation_rwc(
     Existing empty/absent and zero-signal return conventions are retained.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` (default) preserves historical dtype-dependent
-    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    ``precision="input"`` (default) keeps thresholds and comparisons in the
+    pixel dtype, as CellProfiler does, and sums in float64. ``"float64"`` widens float16 and float32 pixels before
     calculating percentage-of-maximum thresholds, comparing pixels, and
     computing products and sums. Comparisons remain ``>=``, but rounding can
     change which pixels meet a threshold. Integer and wider floats are unchanged.
@@ -1262,8 +1263,9 @@ def get_correlation_overlap(
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    For floating-point inputs, ``precision="input"`` (default) preserves
-    historical dtype-dependent arithmetic. ``"float64"`` widens float16 and
+    For floating-point inputs, ``precision="input"`` (default) keeps thresholds,
+    comparisons and float32 products in the pixel dtype, as CellProfiler does,
+    and sums in float64. ``"float64"`` widens float16 and
     float32 pixels before calculating percentage-of-maximum thresholds,
     comparing pixels, and computing products and sums. Comparisons remain
     ``>=``, but rounding can change which pixels meet a threshold. Wider

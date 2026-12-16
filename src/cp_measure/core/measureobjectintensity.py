@@ -216,7 +216,8 @@ def get_intensity(
         if not finite.any():
             continue
         # Sum in float64 whatever the pixel dtype, as CellProfiler's ndimage sums do.
-        vals = pixels_crop[finite].astype(numpy.float64, copy=False)
+        raw = pixels_crop[finite]
+        vals = raw.astype(numpy.float64, copy=False)
         n = vals.size
 
         integrated = vals.sum()
@@ -224,7 +225,8 @@ def get_intensity(
         mean_intensity[out_i] = vals.mean()
         std_intensity[out_i] = vals.std()
 
-        sorted_vals = numpy.sort(vals)
+        # Sort in the pixel dtype (faster); widening to float64 keeps the order.
+        sorted_vals = numpy.sort(raw).astype(numpy.float64, copy=False)
         min_intensity[out_i] = sorted_vals[0]
         max_intensity[out_i] = sorted_vals[-1]
         median = _interp(sorted_vals, n, 0.5, legacy)
