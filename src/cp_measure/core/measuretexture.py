@@ -152,13 +152,13 @@ References
 
 import functools
 
-import mahotas.features
 import numpy
 import skimage.exposure
 import skimage.measure
 from numpy.typing import NDArray
 import skimage.util
 from cp_measure.primitives.shapes import batch_dispatch, feature_dict
+from cp_measure.core._haralick import haralick
 
 F_HARALICK = """AngularSecondMoment Contrast Correlation Variance
 InverseDifferenceMoment SumAverage SumVariance SumEntropy Entropy
@@ -195,8 +195,6 @@ def _prep_levels(masks, pixels, scale, gray_levels):
             f"and {pixels.shape}"
         )
     n_directions = 13 if pixels.ndim > 2 else 4
-    # mahotas.features.haralick bricks itself when provided a
-    # dtype larger than uint8 (version 1.4.3)
     pixels = skimage.util.img_as_ubyte(pixels, force_copy=True)
     pixels[~masks.astype(bool)] = 0
     if gray_levels != 256:
@@ -312,9 +310,7 @@ def get_texture(
     features = numpy.empty((n_directions, 13, len(props)))
     for index, prop in enumerate(props):
         try:
-            features[:, :, index] = mahotas.features.haralick(
-                prop.image_intensity, distance=scale, ignore_zeros=True
-            )
+            features[:, :, index] = haralick(prop.image_intensity, distance=scale)
         except ValueError:
             features[:, :, index] = numpy.nan
 

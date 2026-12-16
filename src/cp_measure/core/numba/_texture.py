@@ -37,27 +37,7 @@ agreement with mahotas; see ``haralick_object``.
 import numpy as np
 from numba import njit
 
-# Direction deltas as (dz, dy, dx). 2D uses dz=0 (crop is (1, Y, X)); these mirror
-# mahotas ``_2d_deltas`` [(0,1),(1,1),(1,0),(1,-1)] (as (dy,dx)) and ``_3d_deltas``.
-DELTAS_2D = np.array([[0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 1, -1]], np.int64)
-DELTAS_3D = np.array(
-    [
-        [1, 0, 0],
-        [1, 1, 0],
-        [0, 1, 0],
-        [1, -1, 0],
-        [0, 0, 1],
-        [1, 0, 1],
-        [0, 1, 1],
-        [1, 1, 1],
-        [1, -1, 1],
-        [1, 0, -1],
-        [0, 1, -1],
-        [1, 1, -1],
-        [1, -1, -1],
-    ],
-    np.int64,
-)
+from cp_measure.core._haralick import DELTAS_2D as DELTAS_2D, DELTAS_3D as DELTAS_3D
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
