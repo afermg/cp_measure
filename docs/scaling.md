@@ -16,6 +16,7 @@ Each panel's y axis spans the same factor (25), so equal slopes mean equal fold 
 - **Most of the thread gain comes by 16 to 32 threads (d).** With 96 fields per call, the time per field falls from 0.57 s on one thread to 0.054 s on 16, 0.042 s on 32 and 0.037 s on 64; all 90 are no faster than 64. With 8 threads this machine takes 0.09 s per field. The thread pool works on one field per thread, so pass at least as many fields per call as you have threads. The gain from 32 to 64 threads (12%) comes from hyperthreads, since the node has 48 physical cores. See [Backends](backends.md) for setting the thread count.
 
 How it was measured:
+
 - Data: 99 fields of 1,080 x 1,080 pixels (wells r02c02 to r02c12, 9 fields each) from the Cell Painting Gallery ([cpg0016-jump](https://github.com/broadinstitute/cellpainting-gallery), plate BR00117035), channels DNA, ER and Mito, as float32 scaled to `[0, 1]`. Nuclei come from a watershed on the distance transform of an Otsu mask of DNA, cells from a watershed on ER seeded with the nuclei. A cell and its nucleus count as one cell.
 - Settings: default featurizer settings with `correlation_costes_params={"scale_max": 65535}`, numba backend. Unless a panel varies it, a call has 16 whole fields, all cells and all threads.
 - Machine: 2 x Intel Xeon Gold 6248R with 90 CPUs allocated, Python 3.14.5, NumPy 2.5.5, numba 0.68.1, cp_measure commit `11cfe75`.
