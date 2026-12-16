@@ -4,7 +4,7 @@
 
 ## Why use it instead of the single functions
 
-- One call covers all single-mask families, all channels, all channel pairs and all mask types. `overlap` and `neighbors` compare two segmentations and are only in the [bulk getters](functions.md).
+- One call covers all single-mask families, all channels, all channel pairs and all mask types. `neighbors` compares two label images and is only in the [bulk getters](functions.md).
 - The columns are the same for every image, backend and batch, including images where a mask type is empty.
 - Labels are relabeled internally, empty masks give no rows instead of errors, and your arrays are never modified.
 - Work shared between families is done once, and the results are identical to calling the families one by one.

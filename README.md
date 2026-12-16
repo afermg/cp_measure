@@ -39,7 +39,7 @@ pip install "cp-measure[numba]"   # optional, faster backend
 
 ## Quick start
 
-`featurize` measures CellProfiler's per-object features (all families except overlap and neighbors) for a batch of images and masks in one call. The example below runs on a 512 x 512 Cell Painting crop with nuclei and cell masks.
+`featurize` measures CellProfiler's per-object features (all families except neighbors) for a batch of images and masks in one call. The example below runs on a 512 x 512 Cell Painting crop with nuclei and cell masks.
 
 ```python
 import urllib.request
