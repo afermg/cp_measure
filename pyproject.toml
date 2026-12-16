@@ -12,7 +12,7 @@ dependencies = [
     "scikit-image>=0.25",
     "scipy>=1.11.2",  # linprog passes `threads` to HiGHS; scikit-image needs it too
     "numpy >=1.22.1",
-    "mahotas<2.0.0,>=1.4.13",
+    "mahotas>=1.4.13",
 ]
 
 [project.optional-dependencies]
