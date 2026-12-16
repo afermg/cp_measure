@@ -55,13 +55,12 @@ if not path.exists():
     urllib.request.urlretrieve(url, path)
 
 demo = np.load(path)
-image = demo["pixels"] / 65535  # (batch, channel, Y, X), scaled to [0, 1]
+image = demo["pixels"]  # (batch, channel, Y, X), uint16
 masks = np.stack([demo["nuclei"], demo["cells"]], axis=1)  # (batch, mask type, Y, X)
 
 config = make_featurizer_config(
     ["DNA", "ER", "Mito"],
     objects=["nuclei", "cells"],
-    correlation_costes_params={"scale_max": 65535},
 )
 data, columns, rows = featurize(image, masks, config)
 # data: one row per object, one column per feature

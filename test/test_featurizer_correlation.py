@@ -79,6 +79,7 @@ def test_execution_and_direct_values(
         bulk, "get_correlation_measurements", lambda **_: {n: spy(n) for n in KEYS}
     )
     image, masks = inputs(is_3d)
+    image = image / np.float32(255)  # float input reaches the families as views
     before_image, before_masks = image.copy(), masks.copy()
     cfg = config(
         costes_pair_mode=mode,
@@ -363,12 +364,13 @@ def test_image_scope_costes_searches_once_for_all_mask_types(
 @requires_numba
 @pytest.mark.parametrize("is_3d", [False, True])
 def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d):
-    # Integer images reach the kernel end to end; rows follow the label ids.
+    # Float64 images reach the kernel end to end; rows follow the label ids.
     from cp_measure.core import measurecolocalization as ref
 
     rng = np.random.default_rng(604)
-    images = rng.integers(0, 4096, (2, 2, 24, 30)).astype(np.uint16)
+    images = rng.integers(0, 4096, (2, 2, 24, 30))
     images[1, 1] %= 5  # many RWC rank ties
+    images = images / 4095
     masks = np.zeros((2, 1, 24, 30), np.int32)
     masks[0, 0, :12], masks[0, 0, 12:] = 42, 7
     masks[1, 0, 2:20, 3:17], masks[1, 0, 2:20, 17:28] = 10, 4
