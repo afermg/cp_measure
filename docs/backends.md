@@ -1,6 +1,6 @@
 # Backends
 
-cp_measure runs on NumPy/SciPy by default. The optional numba backend compiles the measurements and runs them on several threads, so it's faster on most workloads.
+cp_measure has two backends. The numba backend compiles the measurements and runs them on several threads, so it's faster on most workloads. The NumPy/SciPy backend needs no compiler.
 
 ## Use numba
 
@@ -8,15 +8,16 @@ cp_measure runs on NumPy/SciPy by default. The optional numba backend compiles t
 pip install "cp-measure[numba]"
 ```
 
-Select the backend before you call `featurize` or a bulk getter:
+When numba is installed, `featurize` and the bulk getters use it by default. Without numba, they use NumPy/SciPy. To switch backends, call `set_accelerator` before `featurize` or a bulk getter:
 
 ```python
 from cp_measure import set_accelerator
 
-set_accelerator("numba")
-# ... make_featurizer_config(...), featurize(...)
-set_accelerator(None)  # back to NumPy/SciPy
+set_accelerator(None)  # NumPy/SciPy
+set_accelerator("numba")  # back to numba
 ```
+
+If numba is installed but cannot be imported, the first call that selects its measurement functions raises the import error. To use NumPy/SciPy instead, call `set_accelerator(None)` before that call.
 
 - The first call in a process compiles the kernels. Later calls reuse the compiled code, and numba caches it on disk between processes.
 - Imports from the `cp_measure.core.measure*` modules always use NumPy.

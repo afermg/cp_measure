@@ -367,6 +367,16 @@ def test_numba_registry_replaces_every_family():
         assert not unwrap(fn).__module__.startswith("cp_measure.core.numba.")
 
 
+def test_default_backend_is_numba_when_installed():
+    """A fresh import picks numba if it is installed and NumPy otherwise."""
+    import subprocess
+    import sys
+
+    code = "import cp_measure; print(cp_measure._ACCELERATOR)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.strip() == ("numba" if cp_measure._detect.HAS_NUMBA else "None")
+
+
 def test_numba_selected_but_absent_raises(monkeypatch):
     monkeypatch.setattr(cp_measure._detect, "HAS_NUMBA", False)
     set_accelerator("numba")
