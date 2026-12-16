@@ -549,7 +549,7 @@ def test_wrong_result_count_from_a_measurement_raises(monkeypatch, image, masks,
         featurize(image, masks, CONFIG_2CH)
 
 
-def test_default_backend_works_when_numba_cannot_import(monkeypatch):
+def test_numpy_backend_works_when_numba_cannot_import(monkeypatch):
     # numba installed but unimportable (e.g. a NumPy it does not support yet).
     for name in list(sys.modules):
         if name == "numba" or name.startswith(("numba.", "cp_measure.core.numba")):
