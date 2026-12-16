@@ -93,6 +93,7 @@ def test_batch_matches_singletons_and_direct_calls(accelerator, is_3d, legacy):
     ]
     assert all(single_columns == columns for _, single_columns, _ in singletons)
     assert rows == [row for _, _, single_rows in singletons for row in single_rows]
+    assert all(type(label) is int for _, _, label in rows)  # plain ints, e.g. for JSON
     assert rows == [
         ("A01", "nuclei", 3),
         ("A01", "nuclei", 17),

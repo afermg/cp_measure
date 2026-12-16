@@ -520,7 +520,11 @@ def _featurize_batch(
             blocks, rows = out[b]
             blocks.append(_fill_block(item_groups, len(columns), ids.size, object_name))
             rows.extend(
-                zip(itertools.repeat(image_ids[b]), itertools.repeat(object_name), ids)
+                zip(
+                    itertools.repeat(image_ids[b]),
+                    itertools.repeat(object_name),
+                    ids.tolist(),  # plain ints: one type for any mask dtype, JSON-safe
+                )
             )
     if columns is None:
         raise ValueError("no images had labelled objects (all batch items were empty)")
@@ -585,7 +589,7 @@ def featurize(
     columns : list[str]
         Feature column names (identical across batch items).
     rows : list[tuple]
-        One ``(image_id, object_name, label)`` per row.
+        One ``(image_id, object_name, label)`` per row; ``label`` is a Python int.
 
     Raises
     ------
