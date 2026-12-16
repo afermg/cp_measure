@@ -112,10 +112,17 @@ Demo data: Cell Painting Gallery `cpg0016-jump`, source_4, plate BR00117035, wel
 
 ```{toctree}
 :hidden:
+:caption: Guides
 
 featurizer
 functions
 backends
+```
+
+```{toctree}
+:hidden:
+:caption: Reference
+
 cellprofiler
 glossary
 api

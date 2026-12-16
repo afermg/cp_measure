@@ -26,11 +26,8 @@ test = [
     "pytest-markdown-docs",
 ]
 docs = [
-    "sphinx>=8",
-    "myst-parser>=4",
-    "sphinx-book-theme>=1.1",
-    "sphinx-copybutton",
-    "sphinx-autodoc-typehints",
+    "scverse-doc[full]>=0.6",
+    "sphinx-autodoc-typehints<3.14",  # 3.14 breaks scverse-doc's private-base skipping
 ]
 benchmark = [
     "pyarrow>=14.0",
