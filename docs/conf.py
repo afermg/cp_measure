@@ -43,3 +43,4 @@ ogp_site_url = os.environ.get(
 )
 ogp_image = "_static/social_card.png"
 ogp_image_alt = "cp_measure logo"
+ogp_custom_meta_tags = ["<meta name=\"twitter:card\" content=\"summary\" />"]
