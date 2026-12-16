@@ -2,51 +2,33 @@
 <img src="https://raw.githubusercontent.com/afermg/cp_measure/main/logos/cpm.svg" width="150px">
 </div>
 
-# cp_measure: Morphological features for imaging data
+# cp_measure: featurize your cells in Python
 
 [![Tests](https://github.com/afermg/cp_measure/actions/workflows/tests.yml/badge.svg)](https://github.com/afermg/cp_measure/actions/workflows/tests.yml)
 [![Code coverage on main](https://codecov.io/gh/afermg/cp_measure/branch/main/graph/badge.svg)](https://app.codecov.io/gh/afermg/cp_measure)
 [![PyPI](https://img.shields.io/pypi/v/cp-measure.svg)](https://pypi.org/project/cp-measure/)
+[![Docs](https://app.readthedocs.org/projects/cp-measure/badge/)](https://cp-measure.readthedocs.io)
 
-Do you need to use [CellProfiler](https://github.com/CellProfiler) features, but you want to do it in a programmatic way? Look no more, this package was developed by and for the click-a-phobic scientists.
+cp_measure measures cells in microscopy images the way [CellProfiler](https://cellprofiler.org) does: size and shape, intensity, texture, granularity, radial distribution and colocalization, for every cell and every channel. You give it images and segmentation masks as arrays, and it returns a table with one row per cell, so you don't need to build a CellProfiler pipeline. It is described in our [paper](https://arxiv.org/abs/2507.01163) (ICML 2025 CODEML workshop).
 
-### Preprint
-
-[Here](https://arxiv.org/abs/2507.01163) is the preprint. Published as a workshop paper for ICML 2025's CODEML.
-
-<details>
-<summary>Please cite using the following .bib entry</summary>
-
-```
-@article{munoz2025cpmeasure,
-  title={cp\_measure: API-first feature extraction for image-based profiling workflows},
-  author={Mu{\~n}oz, Al{\'a}n F and Treis, Tim and Kalinin, Alexandr A and Dasgupta, Shatavisha and Theis, Fabian and Carpenter, Anne E and Singh, Shantanu},
-  journal={arXiv preprint arXiv:2507.01163},
-  year={2025}
-}
-```
-
-</details>
+[![cp_measure measures every object in every channel and channel pair, and returns one table for the whole experiment](docs/_static/paper/fig1_overview.png)](https://arxiv.org/abs/2507.01163)
 
 ## Install
 
-Python 3.11 or newer.
-
 ```bash
-pip install cp-measure            # NumPy/SciPy backend
-pip install "cp-measure[numba]"   # optional, faster backend
+pip install "cp-measure[numba]"
 ```
 
-## Quick start
+## Measure an image
 
-`featurize` measures CellProfiler's per-object features (all families except neighbors) for a batch of images and masks in one call. The example below runs on a 512 x 512 Cell Painting crop with nuclei and cell masks.
+<details>
+<summary>Load the demo image: A subset of a cell painting image with DNA, ER and Mito channels and nucleus and cell masks</summary>
 
 ```python
 import urllib.request
 from pathlib import Path
 
 import numpy as np
-from cp_measure.featurizer import featurize, make_featurizer_config
 
 url = "https://raw.githubusercontent.com/afermg/cp_measure/main/docs/_static/cpm_demo_v1.npz"
 path = Path.home() / ".cache" / "cp_measure" / "cpm_demo_v1.npz"
@@ -55,26 +37,43 @@ if not path.exists():
     urllib.request.urlretrieve(url, path)
 
 demo = np.load(path)
-image = demo["pixels"]  # (batch, channel, Y, X), uint16
-masks = np.stack([demo["nuclei"], demo["cells"]], axis=1)  # (batch, mask type, Y, X)
+image = demo["pixels"]  # 1 image, 3 channels, 512 x 512 pixels
+masks = np.stack([demo["nuclei"], demo["cells"]], axis=1)  # 1 image, 2 masks
+```
+
+</details>
+
+```python continuation
+from cp_measure.featurizer import featurize, make_featurizer_config
 
 config = make_featurizer_config(
     ["DNA", "ER", "Mito"],
     objects=["nuclei", "cells"],
 )
-data, columns, rows = featurize(image, masks, config)
-# data: one row per object, one column per feature
-# columns: feature names, e.g. "Intensity_MeanIntensity__DNA"
-# rows: (image_id, object_name, label) per row
+
+data, columns, rows = featurize(
+    image,
+    masks,
+    config,
+)
 ```
+
+`data` has one row per cell or nucleus and one column per feature, and `columns` names the features, e.g. `Intensity_MeanIntensity__DNA`. `rows` says which image, mask and label each row belongs to. The [quickstart](https://cp-measure.readthedocs.io/en/latest/tutorials/quickstart.html) shows the output and turns it into a table.
 
 ## Documentation
 
-- [cp_measure in 10 minutes](https://cp-measure.readthedocs.io): inputs and a first feature table
-- [The featurizer](https://cp-measure.readthedocs.io/en/latest/featurizer.html): options, several masks, batches and volumes
-- [Measurement functions](https://cp-measure.readthedocs.io/en/latest/functions.html): call one family directly
-- [Backends](https://cp-measure.readthedocs.io/en/latest/backends.html): numba and threads
-- [Differences from CellProfiler 4.2.8](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html): how to match CellProfiler
+The [documentation](https://cp-measure.readthedocs.io) has tutorials and a list of every known [difference from CellProfiler 4.2.8](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html).
+
+## Citation
+
+```bibtex
+@article{munoz2025cpmeasure,
+  title={cp\_measure: API-first feature extraction for image-based profiling workflows},
+  author={Mu{\~n}oz, Al{\'a}n F and Treis, Tim and Kalinin, Alexandr A and Dasgupta, Shatavisha and Theis, Fabian and Carpenter, Anne E and Singh, Shantanu},
+  journal={arXiv preprint arXiv:2507.01163},
+  year={2025}
+}
+```
 
 ## Similar projects
 

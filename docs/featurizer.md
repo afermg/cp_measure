@@ -9,6 +9,33 @@
 - Labels are relabeled internally, empty masks give no rows instead of errors, and your arrays are never modified.
 - Work shared between families is done once, and the results are identical to calling the families one by one.
 
+## Inputs
+
+| Input      | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Images     | `uint8` or `uint16` as read from the files; the featurizer divides them by 255 or 65535, as CellProfiler does when the file doesn't declare a lower maximum, and maps other 8- to 32-bit integers to `[0, 1]` like CellProfiler 5. Or float, already scaled to `[0, 1]` (e.g. 12-bit data divided by 4095), with `correlation_costes_params={"scale_max": 4095}` set to what you divided by. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
+| Masks      | Integer label images, `0` for background, one positive ID per object. Shape `(B, M, Y, X)` or `(B, M, Z, Y, X)`, where `M` is the number of mask types (e.g. nuclei and cells).                                                                                                                                                                                                                                                                            |
+| Batch      | `B` images of the same shape. A single image still needs `B=1`.                                                                                                                                                                                                                                                                                                                                                                                            |
+| Dimensions | Declared with `is_3d`, never guessed from the shape.                                                                                                                                                                                                                                                                                                                                                                                                       |
+
+The featurizer relabels non-contiguous IDs internally, reports your original IDs, and never modifies your arrays. Labels in different mask types are not linked, so nucleus 3 and cell 3 belong together only if your segmentation made them match.
+
+cp_measure measures the arrays it gets, so do illumination correction and other preprocessing first.
+
+## Output
+
+`featurize` returns plain NumPy and lists:
+
+- `data`: an array with one row per object and one column per feature.
+- `columns`: feature names, e.g. `Intensity_MeanIntensity__DNA`.
+- `rows`: `(image_id, object_name, label)` for each row, e.g. `(0, "nuclei", 1)`.
+
+Column names follow `Feature[_settings]__Channel[__Channel2]`, e.g. `Contrast_3_00_256__DNA` (texture at scale 3, angle 0, 256 grey levels) or `Correlation_Pearson__DNA__ER`. Shape columns such as `Area` have no channel. The object type is in `rows`, not in the column name.
+
+Some features are undefined for some objects, e.g. a correlation inside a constant region. They come back as NaN, usually with a `RuntimeWarning`.
+
+The [quickstart](tutorials/quickstart.ipynb) shows how to turn the three outputs into one pandas table.
+
 ## Configure
 
 `make_featurizer_config` returns a plain dict, so you can save it next to your results. Channel names apply to axis 1 of the image in order and appear in the column names, e.g. `Intensity_MeanIntensity__DNA`.
@@ -93,7 +120,6 @@ assert rows == [(0, "object", 42)]
 
 - A mask type with no labels gives no rows; the other mask types in that image still do. One warning lists the images with no labels at all. A batch with no labels anywhere raises `ValueError`.
 - If a family can't run on the input (e.g. correlations with one channel), the others still run.
-- The featurizer divides `uint8` and `uint16` images by 255 or 65535, as CellProfiler does when the file doesn't declare a lower maximum, and uses that number as the Costes scale. For float images Costes needs `scale_max` in `correlation_costes_params` and raises `ValueError` without it: use the value you divided the images by.
 
 ## Costes channel pairs
 
