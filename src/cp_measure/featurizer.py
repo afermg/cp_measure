@@ -735,7 +735,8 @@ def _scale_integer_images(image: np.ndarray, config: dict) -> tuple[np.ndarray, 
     config = {**config, "correlation_costes_params": {**costes, "scale_max": scale}}
     # ponytail: one float32 copy of the whole batch (2x a uint16 input); convert per
     # item in _featurize_batch if that peak matters.
-    shifted = np.subtract(image, info.min, dtype=np.float32) if info.min else image
+    # Shift signed images exactly (in int64) before the one rounding to float32.
+    shifted = np.subtract(image, info.min, dtype=np.int64) if info.min else image
     return np.divide(shifted, scale, dtype=np.float32), config
 
 
