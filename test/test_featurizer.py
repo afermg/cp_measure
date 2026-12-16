@@ -129,31 +129,51 @@ def test_float_default_requires_scale(image, masks):
         featurize(image, masks, make_featurizer_config(["DNA", "ER"]))
 
 
-@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
-def test_unsigned_image_scaled_like_cellprofiler(masks, dtype):
-    # CellProfiler divides by the dtype maximum on load and keeps it as the Costes scale.
-    scale = np.iinfo(dtype).max
-    image = np.random.default_rng(0).integers(0, scale, (1, 2, 64, 64), dtype)
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.int16])
+def test_integer_image_scaled_like_cellprofiler(masks, dtype):
+    # CellProfiler 5 maps an integer range to [0, 1]: (x - min) / (max - min).
+    info = np.iinfo(dtype)
+    scale = int(info.max) - int(info.min)
+    rng = np.random.default_rng(0)
+    image = rng.integers(info.min, info.max, (1, 2, 64, 64), dtype, endpoint=True)
     before = image.copy()
     data, columns, _ = featurize(image, masks, make_featurizer_config(["DNA", "ER"]))
     config = make_featurizer_config(
-        ["DNA", "ER"], correlation_costes_params={"scale_max": int(scale)}
+        ["DNA", "ER"], correlation_costes_params={"scale_max": scale}
     )
-    expected, expected_columns, _ = featurize(
-        np.divide(image, scale, dtype=np.float32), masks, config
-    )
+    float32 = np.subtract(image, info.min, dtype=np.float32) / np.float32(scale)
+    expected, expected_columns, _ = featurize(float32, masks, config)
     assert columns == expected_columns
     np.testing.assert_array_equal(data, expected)
     np.testing.assert_array_equal(image, before)
+    # Costes thresholds sit on the integer grid, as for float64 input.
+    costes = [
+        i for i, name in enumerate(columns) if name.startswith("Correlation_Costes")
+    ]
+    float64, *_ = featurize((image - float(info.min)) / scale, masks, config)
+    np.testing.assert_array_equal(data[:, costes], float64[:, costes])
 
 
-def test_unsigned_image_rejects_other_scale(masks):
+def test_integer_image_rejects_other_scale(masks):
     image = np.zeros((1, 2, 64, 64), np.uint16)
     config = make_featurizer_config(
         ["DNA", "ER"], correlation_costes_params={"scale_max": 4095}
     )
     with pytest.raises(ValueError, match="divided by 65535"):
         featurize(image, masks, config)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"correlation_costes_params": {"scale_max": None}},
+        {"correlation_costes": False, "correlation_costes_params": {"scale_max": 4095}},
+    ],
+    ids=["default-scale", "costes-off"],
+)
+def test_integer_image_accepts_unused_or_default_scale(masks, kwargs):
+    image = np.zeros((1, 2, 64, 64), np.uint16)
+    featurize(image, masks, make_featurizer_config(["DNA", "ER"], **kwargs))
 
 
 @pytest.mark.parametrize(

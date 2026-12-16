@@ -566,7 +566,8 @@ def test_threshold_search_input_and_coefficient_formula(
         first, second = first.astype(dtype), second.astype(dtype)
         pixels = first, second
     if precision == "float64":
-        pixels = tuple(x.astype(np.float64) for x in pixels)
+        # float32 k/255 pixels are snapped to the exact grid level k/255.
+        pixels = tuple(np.rint(x.astype(np.float64) * 255) / 255 for x in pixels)
     originals = [x.copy() for x in (first, second, labels)]
     searched = []
 
