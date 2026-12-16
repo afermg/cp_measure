@@ -153,10 +153,12 @@ def _pearson_pair(
     if numpy.all(si == si[0]) and numpy.isfinite(si[0]):
         return numpy.nan, 0.0 if numpy.isfinite(fi).all() else numpy.nan
     with numpy.errstate(invalid="ignore", divide="ignore"):
-        corr = numpy.corrcoef(fi, si)[0, 1]
-    # OLS slope of si on fi is cov/var — avoids a per-object lstsq + design-matrix build.
-    variance = numpy.var(fi, ddof=1, dtype=numpy.float64)
-    slope = numpy.cov(fi, si)[0, 1] / variance if variance else numpy.nan
+        moments = numpy.cov(fi, si)
+        variance, covariance = moments[0]
+        corr = numpy.clip(
+            covariance / numpy.sqrt(variance) / numpy.sqrt(moments[1, 1]), -1, 1
+        )
+        slope = covariance / variance if variance else numpy.nan
     return float(corr), float(slope)
 
 
@@ -304,8 +306,11 @@ def _validate_costes_scale(scale_max: int) -> int:
 def _canonical_costes_pixels(values, scale):
     """Use division encoding for exact reciprocal-normalized integer grid levels.
 
-    Recognize the encoding used by img_as_float without tolerance-snapping other
-    floats. Apply per object to bound scratch memory and ignore background pixels.
+    Recognize the encodings used by img_as_float and by a float32 division (how
+    CellProfiler and the featurizer scale integer images) without tolerance-snapping
+    other floats. Float32 levels are distinct only below 2**24, so larger scales
+    keep the float64 encodings alone. Apply per object to bound scratch memory and
+    ignore background pixels.
     """
     # Only probe the nonzero grid range, avoiding nonfinite/overflow and subnormal
     # arithmetic on invalid or unrelated values. Zero is already canonical.
@@ -314,6 +319,8 @@ def _canonical_costes_pixels(values, scale):
     levels = numpy.rint(original * scale)
     canonical = levels / scale
     encoded = original == levels * (1.0 / scale)
+    if scale < 2**24:
+        encoded |= original == canonical.astype(numpy.float32)
     if numpy.any(encoded & (original != canonical)):
         values = values.copy()
         values[eligible] = numpy.where(encoded, canonical, original)
