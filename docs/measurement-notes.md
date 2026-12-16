@@ -70,6 +70,14 @@ For 2D float16 images with `subsample_size=1`, the Numba backend retains its his
 
 Kernel bit-parity checks require identical dtype, shape, NaN locations, and all non-NaN bits (including signed zeros and infinities). NaN sign and payload encodings are excluded: CI observed different NaN signs between SciPy and Numba for the same non-finite interpolation inputs, without differences in NaN locations or non-NaN values.
 
+## Granularity resampling
+
+Granularity measures the spectrum on a subsampled image (`subsample_size`, default 0.25) and maps each step back to the original pixels to take per-object means; the background is estimated on a further subsampled grid (`image_sample_size`, default 0.25). Both backends take `ceil(n * size)` samples per axis, as CellProfiler does. With the default `resampling="exact"`, original pixel `i` reads subsampled coordinate `i * subsample_size`, the inverse of the subsampling, and the background maps back the same way. Coordinates past the last sample are clamped to it. Moving an object together with its surroundings by a multiple of `1 / (subsample_size * image_sample_size)` pixels (16 at the defaults) keeps its values.
+
+CellProfiler 4.2.8 instead maps pixel `n - 1` onto `n * subsample_size - 1`, a stretch: on a 1080-pixel axis at the default size, pixel 1076 reads 268.25 instead of 269. On six JUMP fields this moved about 60% of objects by more than one percentage point. In 3D it also samples the background on the subsample grid instead of the background grid. Pass `resampling="cellprofiler"` (or `granularity_params={"resampling": "cellprofiler"}` to the featurizer) to reproduce CellProfiler, for example to compare with existing CellProfiler profiles. It matches CellProfiler exactly when `subsample_size` and `image_sample_size` are both `1 / m` for a whole `m`, as the defaults are. Otherwise the last samples can fall past the image edge, where CellProfiler also masks the background, and values may differ.
+
+Migrating from earlier cp_measure versions: they took `floor(n * subsample_size)` samples, so `resampling="cellprofiler"` restores their values only where `n * subsample_size` is whole. Axes of 5-7 pixels (or Z slices) at the default size now take 2 samples and give finite values instead of NaN.
+
 ## Granularity of objects without signal
 
 Each `Granularity_k` is a percentage of the object's raw mean intensity, so both backends return NaN for an object whose raw mean is at or below float64 eps (#132). CellProfiler's MeasureGranularity floors that mean at eps instead. With the floor, an object without signal gets 0 when nothing leaks into it, and values around 1e15 when the bilinear upsampling of each spectrum step spreads intensity from a bright neighbour into its border pixels. Pass `zero_signal_policy="epsilon_floor"` to either backend, or `granularity_params={"zero_signal_policy": "epsilon_floor"}` to the featurizer, to restore CellProfiler's floor.

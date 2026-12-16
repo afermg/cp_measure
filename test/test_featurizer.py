@@ -613,6 +613,8 @@ def test_fused_numba_zernikes_equal_separate_calls(options):
         {},
         {"subsample_size": 1.0, "image_sample_size": 0.5},
         {"precision": "float64", "zero_signal_policy": "epsilon_floor"},
+        {"subsample_size": 0.3},
+        {"subsample_size": 0.3, "resampling": "cellprofiler"},
     ],
 )
 def test_fused_numba_granularity_equals_separate_calls(monkeypatch, params):
