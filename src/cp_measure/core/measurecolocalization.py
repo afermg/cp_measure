@@ -153,10 +153,12 @@ def _pearson_pair(
     if numpy.all(si == si[0]) and numpy.isfinite(si[0]):
         return numpy.nan, 0.0 if numpy.isfinite(fi).all() else numpy.nan
     with numpy.errstate(invalid="ignore", divide="ignore"):
-        corr = numpy.corrcoef(fi, si)[0, 1]
-    # OLS slope of si on fi is cov/var — avoids a per-object lstsq + design-matrix build.
-    variance = numpy.var(fi, ddof=1)
-    slope = numpy.cov(fi, si)[0, 1] / variance if variance else numpy.nan
+        moments = numpy.cov(fi, si)
+        variance, covariance = moments[0]
+        corr = numpy.clip(
+            covariance / numpy.sqrt(variance) / numpy.sqrt(moments[1, 1]), -1, 1
+        )
+        slope = covariance / variance if variance else numpy.nan
     return float(corr), float(slope)
 
 

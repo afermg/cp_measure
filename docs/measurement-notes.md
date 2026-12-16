@@ -382,7 +382,13 @@ undefined. With `precision="float64"`, percentage-threshold metrics
 promote float16/float32 inputs per image and use the same float64 kernel.
 
 The per-object Slope is a cp_measure extension: CellProfiler 4.2.8 reports a
-slope only per image, from a least-squares fit. For objects whose channel is
+slope only per image, from a least-squares fit. NumPy derives both Pearson and
+slope from one covariance matrix (at least float64). Earlier NumPy-backend
+versions divided by a separate variance computed in the predictor's input dtype;
+pin the earlier cp_measure version if you need those slopes. On a float32
+predictor with a large offset and little variation, the difference can be large.
+Numba's float32/float64 kernel already uses double-precision moments.
+For objects whose channel is
 constant up to floating-point rounding, both backends return NaN for the
 correlation, where CellProfiler's formula returns a finite value produced by
 that rounding.
