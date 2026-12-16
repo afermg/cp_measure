@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree
 from skimage.measure import regionprops_table
 from skimage.segmentation import find_boundaries
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 
 # Five Cell Painting-like channels as weights over profiles (AGP, DNA, ER, Mito, RNA).
 CELL_PAINTING = [
@@ -542,6 +542,11 @@ def _generate(
             np.float32
         )
         img[c] = np.clip(np.round(e / e_per_adu + offset), 0, 2**bits - 1)
+    # consecutive labels 1..n (CellProfiler needs them; dropped cells leave gaps otherwise), nuclei keep their cell's label
+    lut = np.zeros(n_cells + 1, np.int32)
+    keep = np.unique(cells[cells > 0])
+    lut[keep] = np.arange(1, len(keep) + 1, dtype=np.int32)
+    cells, nuclei = lut[cells], lut[nuclei]
     meta = {
         "version": __version__,
         "size": size,

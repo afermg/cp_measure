@@ -32,4 +32,6 @@ def test_every_cell_has_a_nucleus(seed):
     (cells, nuclei), meta = _generate(512, 28, seed=seed)[1:]
 
     assert np.array_equal(np.unique(nuclei), np.unique(cells))
+    n = meta["cells_made"]
+    assert np.array_equal(np.unique(cells[cells > 0]), np.arange(1, n + 1))
     assert meta["cells_made"] == len(np.unique(cells)) - 1
