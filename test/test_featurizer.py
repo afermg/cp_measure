@@ -154,6 +154,16 @@ def test_integer_image_scaled_like_cellprofiler(masks, dtype):
     np.testing.assert_array_equal(data[:, costes], float64[:, costes])
 
 
+def test_int32_image_shift_is_exact(masks):
+    # INT32_MIN + 1 is one step above the minimum: (x - min) / (max - min) is
+    # float32(1 / 4294967295), not the 0 a float32 subtraction would give.
+    image = np.full((1, 1, 64, 64), np.iinfo(np.int32).min + 1, np.int32)
+    config = make_featurizer_config(["DNA"], **{**ALL_OFF, "intensity": True})
+    data, columns, _ = featurize(image, masks, config)
+    mean = data[:, columns.index("Intensity_MeanIntensity__DNA")]
+    np.testing.assert_array_equal(mean, np.float32(1) / np.float32(2**32 - 1))
+
+
 def test_integer_image_rejects_other_scale(masks):
     image = np.zeros((1, 2, 64, 64), np.uint16)
     config = make_featurizer_config(
