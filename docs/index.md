@@ -11,7 +11,6 @@ og:description: cp_measure measures cells in microscopy images the way CellProfi
 :width: 420px
 :align: center
 :alt: cp_measure measures every object in every channel and channel pair, and returns one table for the whole experiment
-:target: https://arxiv.org/abs/2507.01163
 ```
 
 ```{include} ../README.md

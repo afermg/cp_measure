@@ -2,7 +2,7 @@
 <img src="https://raw.githubusercontent.com/afermg/cp_measure/main/logos/cpm.svg" width="150px">
 </div>
 
-# cp_measure: CellProfiler measurements in Python
+# cp_measure: featurize your cells in Python
 
 [![Tests](https://github.com/afermg/cp_measure/actions/workflows/tests.yml/badge.svg)](https://github.com/afermg/cp_measure/actions/workflows/tests.yml)
 [![Code coverage on main](https://codecov.io/gh/afermg/cp_measure/branch/main/graph/badge.svg)](https://app.codecov.io/gh/afermg/cp_measure)
