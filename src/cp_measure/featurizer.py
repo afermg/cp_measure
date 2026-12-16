@@ -562,7 +562,8 @@ def featurize(
     image : numpy.ndarray
         ``(B, C, Y, X)`` or ``(B, C, Z, Y, X)`` (see ``is_3d``). Unsigned integer
         images are divided by their dtype maximum (255 for uint8, 65535 for uint16)
-        as CellProfiler does on load, and that maximum is the Costes ``scale_max``.
+        as CellProfiler does when the file declares no lower maximum, and that maximum
+        is the Costes ``scale_max``.
         Float images are measured as given; for Costes, pass the value you divided
         them by as ``scale_max``. The caller's array is never modified.
     masks : numpy.ndarray
@@ -701,7 +702,7 @@ def featurize(
 
 
 def _scale_unsigned(image: np.ndarray, config: dict) -> tuple[np.ndarray, dict]:
-    """Divide unsigned images by their dtype maximum, as CellProfiler does on load.
+    """Divide unsigned images by their dtype maximum, like CellProfiler's image loader.
 
     The maximum also becomes the Costes scale, so the caller passes no ``scale_max``.
     """

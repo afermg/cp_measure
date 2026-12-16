@@ -93,7 +93,7 @@ assert rows == [(0, "object", 42)]
 
 - A mask type with no labels gives no rows; the other mask types in that image still do. One warning lists the images with no labels at all. A batch with no labels anywhere raises `ValueError`.
 - If a family can't run on the input (e.g. correlations with one channel), the others still run.
-- The featurizer divides `uint8` and `uint16` images by 255 or 65535, as CellProfiler does on load, and uses that number as the Costes scale. For float images Costes needs `scale_max` in `correlation_costes_params` and raises `ValueError` without it: use the value you divided the images by.
+- The featurizer divides `uint8` and `uint16` images by 255 or 65535, as CellProfiler does when the file doesn't declare a lower maximum, and uses that number as the Costes scale. For float images Costes needs `scale_max` in `correlation_costes_params` and raises `ValueError` without it: use the value you divided the images by.
 
 ## Costes channel pairs
 
