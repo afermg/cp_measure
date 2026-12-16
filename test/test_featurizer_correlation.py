@@ -364,16 +364,16 @@ def test_image_scope_costes_searches_once_for_all_mask_types(
 
 @requires_numba
 @pytest.mark.parametrize("is_3d", [False, True])
-@pytest.mark.parametrize("dtype, rtol", [(np.float64, 1e-12), (np.uint16, 1e-6)])
-def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d, dtype, rtol):
-    # Images reach the kernel end to end; rows follow the label ids. uint16 images
-    # are measured as float32, which NumPy sums in float32 and numba in float64.
+@pytest.mark.parametrize("dtype", [np.uint16, np.float32, np.float64])
+def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d, dtype):
     from cp_measure.core import measurecolocalization as ref
 
     rng = np.random.default_rng(604)
     images = rng.integers(0, 4096, (2, 2, 24, 30))
     images[1, 1] %= 5  # many RWC rank ties
-    images = images / 4095 if dtype == np.float64 else images.astype(dtype)
+    images = images.astype(dtype)
+    if dtype != np.uint16:
+        images /= dtype(4095)
     masks = np.zeros((2, 1, 24, 30), np.int32)
     masks[0, 0, :12], masks[0, 0, 12:] = 42, 7
     masks[1, 0, 2:20, 3:17], masks[1, 0, 2:20, 17:28] = 10, 4
@@ -399,4 +399,4 @@ def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d, dtype, r
     actual, nb_columns, nb_rows = featurize(images, masks, cfg, is_3d=is_3d)
     assert (nb_columns, nb_rows) == (columns, rows)
     assert actual.dtype == expected.dtype
-    np.testing.assert_allclose(actual, expected, rtol=rtol, atol=rtol)
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)

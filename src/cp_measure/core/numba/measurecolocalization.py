@@ -2,16 +2,16 @@
 
 One grouped flatten and a fused per-object kernel handle float32/float64 images.
 Percentage-threshold metrics opt into float16/32 promotion with precision="float64".
-The default precision="input" preserves float32 threshold rounding but uses
-float64 kernel reductions, which can differ from NumPy's float32 reductions.
+The default precision="input" preserves float32 threshold rounding and sums in
+float64, as the NumPy reference and CellProfiler do.
 Integer inputs of at most 16 bits are read as they are and each pixel is widened
 exactly to float64 as the kernel groups it, with no float64 copy of the image.
 Their float64 thresholds match the reference's. Their unweighted sums (Pearson
 means, Manders, overlap/K) are exact, so equal the reference's, for objects of up
 to 2**21 pixels; RWC's rank-weighted sums and larger objects agree to float64
 rounding, as float64 images do. Wider integers,
-float16 in input mode and wider floats use reference reductions, retaining their
-existing semantics. Nonfinite overlap/K kernel results
+float16 in input mode and wider floats use the reference, which sums in float64
+too. Nonfinite overlap/K kernel results
 use per-object reference evaluation to preserve its undefined-result conventions.
 A zero channel yields NaN for overlap and its K coefficient, not a division error.
 
@@ -387,7 +387,8 @@ def get_correlation_manders_fold(
 ) -> dict[str, NDArray[numpy.float64]]:
     """Measure per-object Manders fold coefficients.
 
-    ``precision="input"`` (default) preserves historical arithmetic.
+    ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
+    CellProfiler does, and sums in float64.
     ``"float64"`` widens float16 and float32 pixels before computing and applying
     thresholds. This can change which pixels pass the threshold; see the
     NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_manders_fold` API.
@@ -420,7 +421,8 @@ def get_correlation_rwc(
 ) -> dict[str, NDArray[numpy.float64]]:
     """Rank-weighted colocalization; both rank scopes run in the fused kernel.
 
-    ``precision="input"`` (default) preserves historical arithmetic.
+    ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
+    CellProfiler does, and sums in float64.
     ``"float64"`` widens float16 and float32 pixels before computing and applying
     thresholds. This can change which pixels pass the threshold; see the
     NumPy :func:`cp_measure.core.measurecolocalization.get_correlation_rwc` API.

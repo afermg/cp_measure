@@ -185,12 +185,13 @@ def _manders_pair(
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():
         return 0.0, 0.0
-    tot_fi = fi[fi >= tff].sum()
-    tot_si = si[si >= tss].sum()
+    # Thresholds stay in the input dtype; sums are float64, as CellProfiler's are.
+    tot_fi = fi[fi >= tff].sum(dtype=numpy.float64)
+    tot_si = si[si >= tss].sum(dtype=numpy.float64)
     # Match historical behaviour: when tot is 0, propagate NaN.
     with numpy.errstate(invalid="ignore", divide="ignore"):
-        M1 = float(fi[combined].sum() / tot_fi)
-        M2 = float(si[combined].sum() / tot_si)
+        M1 = float(fi[combined].sum(dtype=numpy.float64) / tot_fi)
+        M2 = float(si[combined].sum(dtype=numpy.float64) / tot_si)
     return M1, M2
 
 
@@ -209,19 +210,20 @@ def _overlap_pair(
         return 0.0, 0.0, 0.0
     fi_t = fi[combined]
     si_t = si[combined]
-    # Integer products wrap in the input dtype (e.g. uint16 * uint16) before
-    # numpy.sum widens them, so form products and sums in float64. Thresholds
-    # above are still applied to the original values.
-    if fi_t.dtype.kind in "biu":
+    # Integer products wrap in the input dtype (e.g. uint16 * uint16) and float16
+    # products overflow above 256, so form those products in float64. float32
+    # products stay float32, as CellProfiler's are. Thresholds above are still
+    # applied to the original values.
+    if fi_t.dtype.kind in "biu" or fi_t.dtype.itemsize < 4:
         fi_t = fi_t.astype(numpy.float64)
-    if si_t.dtype.kind in "biu":
+    if si_t.dtype.kind in "biu" or si_t.dtype.itemsize < 4:
         si_t = si_t.astype(numpy.float64)
     # Keep NumPy float64 scalars so that a zero denominator (a channel that is
     # zero throughout the combined region) yields NaN instead of raising
     # ZeroDivisionError, matching the other percentage-threshold metrics.
-    fpsq = numpy.float64(numpy.sum(fi_t * fi_t))
-    spsq = numpy.float64(numpy.sum(si_t * si_t))
-    prod = numpy.float64(numpy.sum(fi_t * si_t))
+    fpsq = numpy.sum(fi_t * fi_t, dtype=numpy.float64)
+    spsq = numpy.sum(si_t * si_t, dtype=numpy.float64)
+    prod = numpy.sum(fi_t * si_t, dtype=numpy.float64)
     with numpy.errstate(invalid="ignore", divide="ignore"):
         # Normalize sequentially: multiplying the squared sums can over/underflow
         # even when both sums and the correct overlap are representable.
@@ -264,8 +266,8 @@ def _rwc_pair(
     fi_t = fi[combined]
     si_t = si[combined]
     w_t = weight[combined]
-    tot_fi = fi[fi >= tff].sum()
-    tot_si = si[si >= tss].sum()
+    tot_fi = fi[fi >= tff].sum(dtype=numpy.float64)
+    tot_si = si[si >= tss].sum(dtype=numpy.float64)
     with numpy.errstate(invalid="ignore", divide="ignore"):
         RWC1 = float((fi_t * w_t).sum() / tot_fi)
         RWC2 = float((si_t * w_t).sum() / tot_si)
@@ -900,8 +902,8 @@ def get_correlation_manders_fold(
     """Per-object Manders fold coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` (default) preserves historical dtype-dependent
-    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    ``precision="input"`` (default) keeps thresholds and comparisons in the
+    pixel dtype, as CellProfiler does, and sums in float64. ``"float64"`` widens float16 and float32 pixels before
     calculating percentage-of-maximum thresholds, comparing pixels, and
     computing products and sums. Comparisons remain ``>=``, but rounding can
     change which pixels meet a threshold. Integer and wider floats are unchanged.
@@ -998,8 +1000,8 @@ def get_correlation_rwc(
     Existing empty/absent and zero-signal return conventions are retained.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    ``precision="input"`` (default) preserves historical dtype-dependent
-    arithmetic. ``"float64"`` widens float16 and float32 pixels before
+    ``precision="input"`` (default) keeps thresholds and comparisons in the
+    pixel dtype, as CellProfiler does, and sums in float64. ``"float64"`` widens float16 and float32 pixels before
     calculating percentage-of-maximum thresholds, comparing pixels, and
     computing products and sums. Comparisons remain ``>=``, but rounding can
     change which pixels meet a threshold. Integer and wider floats are unchanged.
@@ -1268,8 +1270,9 @@ def get_correlation_overlap(
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    For floating-point inputs, ``precision="input"`` (default) preserves
-    historical dtype-dependent arithmetic. ``"float64"`` widens float16 and
+    For floating-point inputs, ``precision="input"`` (default) keeps thresholds,
+    comparisons and float32 products in the pixel dtype, as CellProfiler does,
+    and sums in float64. ``"float64"`` widens float16 and
     float32 pixels before calculating percentage-of-maximum thresholds,
     comparing pixels, and computing products and sums. Comparisons remain
     ``>=``, but rounding can change which pixels meet a threshold. Wider

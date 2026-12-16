@@ -187,11 +187,8 @@ def test_cellprofiler_float32_threshold_boundary(metric, api, precision):
             stored = key[:-2] + ("_A_B" if key.endswith("_1") else "_B_A")
         else:
             stored = key + "_A_B"
+        # Both backends sum in float64, which reproduces CP's stored double.
         historical = CP_EXPECTED[stored]
-        # NumPy Manders divides in float32 in input precision; numba sums in float64,
-        # which reproduces CP's stored double here.
-        if metric == "manders_fold" and api != "numba":
-            historical = np.float32(historical)
         np.testing.assert_allclose(
             np.asarray(values).reshape(-1),
             [value] if precision == "float64" else historical,
@@ -830,3 +827,16 @@ def test_numba_signature_matches_numpy(name):
     assert params(numba_function(name)) == params(
         getattr(ref, f"get_correlation_{name}")
     )
+
+
+def test_float16_overlap_products_do_not_overflow():
+    # float16 squares overflow above 256; Overlap/K form them in float64 instead.
+    first = np.array([[300, 280, 260, 100, 50, 10]], np.float16)
+    second = np.array([[200, 150, 120, 90, 40, 20]], np.float16)
+    masks = np.ones(first.shape, np.int32)
+    got = ref.get_correlation_overlap(first, second, masks, thr=0)
+    expected = ref.get_correlation_overlap(
+        first.astype(np.float32), second.astype(np.float32), masks, thr=0
+    )
+    for key in expected:
+        np.testing.assert_allclose(got[key], expected[key], rtol=1e-6, err_msg=key)

@@ -42,7 +42,6 @@ from cp_measure.core.measureobjectintensity import (
 from cp_measure.core.numba._intensity import (
     N_BASE,
     N_EDGE,
-    SUM_KINDS,
     cancelling_sums,
     fill_intensity_2d,
     intensity_layout_2d,
@@ -104,13 +103,13 @@ def _layout_2d(mask, edge):
 def _intensity_2d(layout, pixels, edge, legacy):
     """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
     pixels = native(pixels)
-    kind = SUM_KINDS.get(pixels.dtype.char, -1)
+    floating = pixels.dtype.char in "efd"  # sums can cancel; integer sums are exact
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
     nobj = layout[0].size - 1
     out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
-    fill_intensity_2d(*layout, pixels, legacy, edge, kind, numpy_sum_chunk(), out)
+    fill_intensity_2d(*layout, pixels, legacy, edge, floating, numpy_sum_chunk(), out)
     # The names and the buffer, one row per feature: no dict or copy per feature.
     return (_BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS), out
 
@@ -216,7 +215,7 @@ def _intensity_volume(
     max_y = numpy.zeros(nobjects)
     max_z = numpy.zeros(nobjects)
 
-    kind = SUM_KINDS.get(pixels.dtype.char, -1)
+    floating = pixels.dtype.char in "efd"  # sums can cancel; integer sums are exact
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
@@ -246,7 +245,17 @@ def _intensity_volume(
         # Objects whose pixels cancel sum as NumPy does, so a mass that cancels to
         # exactly zero gives NaN centroids on both backends.
         numpy_sums, cancelling = cancelling_sums(
-            values, seg0, xc, yc, zc, count, sumI, minI, maxI, kind, numpy_sum_chunk()
+            values,
+            seg0,
+            xc,
+            yc,
+            zc,
+            count,
+            sumI,
+            minI,
+            maxI,
+            floating,
+            numpy_sum_chunk(),
         )
         sumI, sxI, syI, szI = (
             numpy.where(cancelling, ours, theirs)
