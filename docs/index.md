@@ -95,6 +95,7 @@ masks = np.stack([nuclei_labels, cell_labels])[None]  # (1, M, Y, X)
 - [The featurizer](featurizer.md): options, several masks, 3D and batches.
 - [Measurement functions](functions.md): call one measurement family directly.
 - [Backends](backends.md): use numba for speed.
+- [Scaling](scaling.md): batch size, field size and threads for large datasets.
 - [Differences from CellProfiler 4.2.8](cellprofiler.md): the options that restore CellProfiler's behavior.
 
 ## Citation
@@ -117,6 +118,7 @@ Demo data: Cell Painting Gallery `cpg0016-jump`, source_4, plate BR00117035, wel
 featurizer
 functions
 backends
+scaling
 ```
 
 ```{toctree}
