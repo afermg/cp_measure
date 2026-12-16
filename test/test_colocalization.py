@@ -48,6 +48,17 @@ def numba_function(name):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_pearson_slope_with_rounded_input_mean(dtype, accelerator):
+    response = np.array([[0, 2, 2]], dtype=dtype)
+    predictor = dtype(2**24) + response
+    masks = np.ones(response.shape, np.int32)
+    measure = numba_function("pearson") if accelerator else ref.get_correlation_pearson
+    result = measure(predictor, response, masks)
+    np.testing.assert_allclose(result["Correlation_Slope"], [1], rtol=1e-14)
+    np.testing.assert_allclose(result["Correlation_Pearson"], [1], rtol=1e-14)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.filterwarnings("error::RuntimeWarning")
 def test_pearson_degeneracy_both_directions(dtype, accelerator):
     if accelerator and JIT_DISABLED:

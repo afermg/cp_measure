@@ -28,6 +28,7 @@ import itertools
 import warnings
 from collections import Counter
 from collections.abc import Callable, Sequence
+from numbers import Integral
 from typing import Any
 
 import numpy as np
@@ -520,7 +521,11 @@ def _featurize_batch(
             blocks, rows = out[b]
             blocks.append(_fill_block(item_groups, len(columns), ids.size, object_name))
             rows.extend(
-                zip(itertools.repeat(image_ids[b]), itertools.repeat(object_name), ids)
+                zip(
+                    itertools.repeat(image_ids[b]),
+                    itertools.repeat(object_name),
+                    ids.tolist(),  # plain ints: one type for any mask dtype, JSON-safe
+                )
             )
     if columns is None:
         raise ValueError("no images had labelled objects (all batch items were empty)")
@@ -560,7 +565,12 @@ def featurize(
     Parameters
     ----------
     image : numpy.ndarray
-        ``(B, C, Y, X)`` or ``(B, C, Z, Y, X)`` (see ``is_3d``).
+        ``(B, C, Y, X)`` or ``(B, C, Z, Y, X)`` (see ``is_3d``). 8- to 32-bit integer
+        images are mapped to ``[0, 1]`` as CellProfiler 5 does, by
+        ``(x - min) / (max - min)`` of their dtype; for uint8 and uint16 that is a
+        division by 255 or 65535, and the divisor is the Costes ``scale_max``.
+        Float images are measured as given; for Costes, pass the value you divided
+        them by as ``scale_max``. The caller's array is never modified.
     masks : numpy.ndarray
         ``(B, M, Y, X)`` or ``(B, M, Z, Y, X)``; integer labels, background 0.
         With ``is_3d=True``, all five axes are required. Batch size and spatial
@@ -580,7 +590,7 @@ def featurize(
     columns : list[str]
         Feature column names (identical across batch items).
     rows : list[tuple]
-        One ``(image_id, object_name, label)`` per row.
+        One ``(image_id, object_name, label)`` per row; ``label`` is a Python int.
 
     Raises
     ------
@@ -616,6 +626,10 @@ def featurize(
             "when the image has channels; provide channel names or use channels=None"
         )
     _validate_names(image, masks, channels, objects)
+    if image.shape[1] and any(
+        config[name] for name in (*_CHANNEL_FEATURE_NAMES, *_CORRELATION_FEATURE_NAMES)
+    ):
+        image, config = _scale_integer_images(image, config)
 
     from cp_measure.bulk import (
         _2D_ONLY,
@@ -693,6 +707,37 @@ def featurize(
         data[start : start + len(block)] = block
         start += len(block)
     return data, columns, all_rows
+
+
+def _scale_integer_images(image: np.ndarray, config: dict) -> tuple[np.ndarray, dict]:
+    """Map integer images to ``[0, 1]`` like CellProfiler 5: ``(x - min) / (max - min)``.
+
+    Unsigned images are divided by their dtype maximum. The divisor is also the
+    Costes ``scale_max``, so the caller passes none.
+    """
+    if image.dtype.kind not in "ui":
+        return image, config
+    if image.dtype.itemsize > 4:
+        raise TypeError(
+            f"{image.dtype} images are not supported; pass 8- to 32-bit integer "
+            "images or float images scaled to [0, 1]"
+        )
+    info = np.iinfo(image.dtype)
+    scale = int(info.max) - int(info.min)
+    costes = config.get("correlation_costes_params") or {}
+    given = costes.get("scale_max")
+    if config.get("correlation_costes") and image.shape[1] > 1 and given is not None:
+        if isinstance(given, bool) or not isinstance(given, Integral) or given != scale:
+            raise ValueError(
+                f"{image.dtype} images are divided by {scale}; to use "
+                f"scale_max={given!r}, pass float images divided by it"
+            )
+    config = {**config, "correlation_costes_params": {**costes, "scale_max": scale}}
+    # ponytail: one float32 copy of the whole batch (2x a uint16 input); convert per
+    # item in _featurize_batch if that peak matters.
+    # Shift signed images exactly (in int64) before the one rounding to float32.
+    shifted = np.subtract(image, info.min, dtype=np.int64) if info.min else image
+    return np.divide(shifted, scale, dtype=np.float32), config
 
 
 def _validate_batch_inputs(image: np.ndarray, masks: np.ndarray, is_3d: bool) -> None:
