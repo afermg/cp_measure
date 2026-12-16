@@ -21,5 +21,9 @@ exclude_patterns = ["_build", "releases", "measurement-*.md", "Thumbs.db", ".DS_
 html_static_path = ["_static"]
 html_logo = "../logos/cpm.svg"
 # The logo's dark blue and orange.
-html_theme_options = {"accent": "#09719d", "secondary_accent": "#fcaf38", "show_ecosystem_dropdown": False}
+html_theme_options = {
+    "accent": "#09719d",
+    "secondary_accent": "#fcaf38",
+    "show_ecosystem_dropdown": False,
+}
 html_show_sphinx = False
