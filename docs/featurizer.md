@@ -18,7 +18,7 @@
 | Batch      | `B` images of the same shape. A single image still needs `B=1`.                                                                                                                                                                                                                                                                                                                      |
 | Dimensions | Declared with `is_3d`, never guessed from the shape.                                                                                                                                                                                                                                                                                                                                 |
 
-The featurizer relabels non-contiguous IDs internally, reports your original IDs, and never modifies your arrays. Labels in different mask types are not linked: nucleus 3 and cell 3 belong together only if your segmentation made them match.
+The featurizer relabels non-contiguous IDs internally, reports your original IDs, and never modifies your arrays. Labels in different mask types are not linked, so nucleus 3 and cell 3 belong together only if your segmentation made them match.
 
 cp_measure measures the arrays it gets, so do illumination correction and other preprocessing first.
 

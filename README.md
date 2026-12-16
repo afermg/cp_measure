@@ -9,7 +9,7 @@
 [![PyPI](https://img.shields.io/pypi/v/cp-measure.svg)](https://pypi.org/project/cp-measure/)
 [![Docs](https://app.readthedocs.org/projects/cp-measure/badge/)](https://cp-measure.readthedocs.io)
 
-cp_measure measures cells in microscopy images the way [CellProfiler](https://cellprofiler.org) does: size and shape, intensity, texture, granularity, radial distribution and colocalization, for every cell and every channel. You give it images and segmentation masks as arrays, and it gives you back a table with one row per cell, without building a CellProfiler pipeline. It is described in our [paper](https://arxiv.org/abs/2507.01163) (ICML 2025 CODEML workshop).
+cp_measure measures cells in microscopy images the way [CellProfiler](https://cellprofiler.org) does: size and shape, intensity, texture, granularity, radial distribution and colocalization, for every cell and every channel. You give it images and segmentation masks as arrays, and it returns a table with one row per cell, so you don't need to build a CellProfiler pipeline. It is described in our [paper](https://arxiv.org/abs/2507.01163) (ICML 2025 CODEML workshop).
 
 [![cp_measure measures every object in every channel and channel pair, and returns one table for the whole experiment](docs/_static/paper/fig1_overview.png)](https://arxiv.org/abs/2507.01163)
 
@@ -22,7 +22,7 @@ pip install "cp-measure[numba]"
 ## Measure an image
 
 <details>
-<summary>Load the demo image: a Cell Painting field with DNA, ER and Mito channels and nucleus and cell masks</summary>
+<summary>Load the demo image, a Cell Painting field with DNA, ER and Mito channels and nucleus and cell masks</summary>
 
 ```python
 import urllib.request
@@ -58,7 +58,7 @@ data, columns, rows = featurize(
 )
 ```
 
-`data` has one row per cell or nucleus and one column per feature, `columns` names the features (e.g. `Intensity_MeanIntensity__DNA`), and `rows` says which image, mask and label each row belongs to. The [quickstart](https://cp-measure.readthedocs.io/en/latest/tutorials/quickstart.html) shows the output and turns it into a table.
+`data` has one row per cell or nucleus and one column per feature, and `columns` names the features, e.g. `Intensity_MeanIntensity__DNA`. `rows` says which image, mask and label each row belongs to. The [quickstart](https://cp-measure.readthedocs.io/en/latest/tutorials/quickstart.html) shows the output and turns it into a table.
 
 ## Documentation
 
