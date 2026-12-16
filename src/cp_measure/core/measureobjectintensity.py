@@ -248,7 +248,7 @@ def get_intensity(
         offset = numpy.array([s.start for s in sl], dtype=coords.dtype)
         coords = coords + offset
 
-        argmax = len(vals) - 1 - int(numpy.argmax(vals[::-1]))
+        argmax = len(raw) - 1 - int(numpy.argmax(raw[::-1]))
         max_z[out_i] = coords[argmax, 0]
         max_y[out_i] = coords[argmax, 1]
         max_x[out_i] = coords[argmax, 2]

@@ -111,6 +111,15 @@ def test_float32_pixels_are_summed_in_float64(depth, edge):
         )
 
 
+def test_brightest_pixel_uses_the_original_dtype():
+    """float64 rounds 2**53 + 1 to 2**53, so argmax runs on the original pixels."""
+    from cp_measure.core.measureobjectintensity import get_intensity as reference
+
+    image = np.array([[2**53 + 1, 2**53]], dtype=np.uint64)
+    out = reference(np.ones((1, 2), dtype=np.int32), image)
+    assert out["Location_MaxIntensity_X"][0] == 0
+
+
 @pytest.mark.parametrize(
     "shape, dtype, residual",
     [
