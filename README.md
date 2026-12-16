@@ -22,7 +22,7 @@ pip install "cp-measure[numba]"
 ## Measure an image
 
 <details>
-<summary>Load the demo image, a Cell Painting field with DNA, ER and Mito channels and nucleus and cell masks</summary>
+<summary>Load the demo image: A subset of a cell painting image with DNA, ER and Mito channels and nucleus and cell masks</summary>
 
 ```python
 import urllib.request
