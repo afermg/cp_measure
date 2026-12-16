@@ -181,18 +181,13 @@ def make_featurizer_config(
         is only valid with shape-only settings.
     objects : list[str], optional
         Names for each object mask.  Defaults to ``["object"]``.
-    intensity, texture, granularity, radial_distribution, radial_zernikes,
-    sizeshape, zernike, feret : bool
+    intensity, texture, granularity, radial_distribution, radial_zernikes, sizeshape, zernike, feret : bool
         Enable / disable individual feature groups.
-    intensity_params, texture_params, granularity_params,
-    radial_distribution_params, radial_zernikes_params, sizeshape_params,
-    zernike_params : dict, optional
+    intensity_params, texture_params, granularity_params, radial_distribution_params, radial_zernikes_params, sizeshape_params, zernike_params : dict, optional
         Extra keyword arguments forwarded to the underlying functions.
-    correlation_pearson, correlation_costes, correlation_manders_fold,
-    correlation_rwc : bool
+    correlation_pearson, correlation_costes, correlation_manders_fold, correlation_rwc : bool
         Enable / disable correlation feature groups.
-    correlation_costes_params, correlation_manders_fold_params,
-    correlation_rwc_params : dict, optional
+    correlation_costes_params, correlation_manders_fold_params, correlation_rwc_params : dict, optional
         Extra keyword arguments forwarded to the underlying functions.
     costes_pair_mode : {"unordered", "ordered"}, default "unordered"
         Fit Costes once per unordered channel pair, oriented by channel-list

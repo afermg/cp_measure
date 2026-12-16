@@ -28,233 +28,54 @@ Do you need to use [CellProfiler](https://github.com/CellProfiler) features, but
 
 </details>
 
-# Quick overview
+## Install
 
-## Installation
-
-Requires **Python 3.11 or newer**.
+Python 3.11 or newer.
 
 ```bash
-pip install cp-measure
+pip install cp-measure            # NumPy/SciPy backend
+pip install "cp-measure[numba]"   # optional, faster backend
 ```
 
-For optional Numba acceleration:
+## Quick start
 
-```bash
-pip install "cp-measure[numba]"
-```
-
-Select the backend before creating a featurizer configuration or fetching bulk
-measurement functions:
+`featurize` measures CellProfiler's per-object features (all families except neighbors) for a batch of images and masks in one call. The example below runs on a 512 x 512 Cell Painting crop with nuclei and cell masks.
 
 ```python
-from cp_measure import set_accelerator
+import urllib.request
+from pathlib import Path
 
-set_accelerator("numba")
-```
-
-The first call compiles kernels; subsequent calls benefit from the compiled code.
-NumPy/SciPy remains the default (`set_accelerator(None)`). Direct imports from
-`cp_measure.core` retain their NumPy implementations.
-
-## Usage
-
-We provide three entry points: (Featurizer) We orchestrate the images x combinations, (Bulk API) we give you all features and you orchestrate, and (Low-level) you directly import the functions.
-
-### Featurizer (Recommended for small datasets)
-
-<details>
-
-The simplest way to extract all features from an image and its masks:
-
-Image axes are **(Batch, Channel, Y, X)**; mask axes are **(Batch, Mask type, Y, X)**. Keep the batch axis even for one image (`Batch=1`).
-
-```python
 import numpy as np
 from cp_measure.featurizer import featurize, make_featurizer_config
 
-# B = batch size, C = channels; a single image has B=1.
-# Dimensionality is declared with is_3d (default False), never inferred from shape.
-image = np.random.default_rng(42).random((1, 2, 240, 240))
-masks = np.zeros((1, 1, 240, 240), dtype=np.int32)
-masks[0, 0, 50:100, 50:100] = 1
-masks[0, 0, 150:200, 150:200] = 2
+url = "https://raw.githubusercontent.com/afermg/cp_measure/main/docs/_static/cpm_demo_v1.npz"
+path = Path.home() / ".cache" / "cp_measure" / "cpm_demo_v1.npz"
+if not path.exists():
+    path.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(url, path)
 
-# Choose a 255-step threshold grid for this synthetic example.
-# For real normalized images, use their acquisition scale instead.
-config = make_featurizer_config(correlation_costes_params={"scale_max": 255})
-data, columns, rows = featurize(image, masks, config)  # is_3d=False
-# data:    np.ndarray of shape (n_objects, n_features)
-# columns: feature names (e.g. "Area", "Intensity_MeanIntensity__ch0", ...)
-# rows:    [(0, "object", 1), (0, "object", 2)]  — (image_id, object_name, label) per row
-#          image_id defaults to the batch index; pass image_ids=[...] for your own ids
-```
-
-The 0.4.1 featurizer produced extra Costes coefficients by also fitting each channel pair in reverse. The default is now `costes_pair_mode="unordered"`: one fit per pair, retaining both coefficients. Pairs follow channel-axis order, not alphabetical order; reversing channels can change the fitted thresholds. Set `costes_pair_mode="ordered"` in `make_featurizer_config` to retain the extra reverse-fit coefficients. This setting does not change Pearson correlations/slopes, Manders, RWC, or numerical parameters such as Costes scope and precision.
-
-To customise which features are extracted, or to name your channels and masks, use `make_featurizer_config`. Channel names are matched positionally to the image's channel axis (axis 1) and control how per-channel features are labeled in the output columns (e.g. "Intensity_MeanIntensity__DNA"). If omitted, channels are auto-named `ch0`, `ch1`, ...
-
-```python
-import numpy as np
-from cp_measure.featurizer import featurize, make_featurizer_config
-
-# Recreate variables from previous examples for this block to run in isolation
-image = np.random.default_rng(42).random((1, 2, 240, 240))
-masks = np.zeros((1, 1, 240, 240), dtype=np.int32)
-masks[0, 0, 50:100, 50:100] = 1
-masks[0, 0, 150:200, 150:200] = 2
-
-# Disable texture features, name channels explicitly
-config = make_featurizer_config(
-    ["DNA", "ER"], texture=False,
-    correlation_costes_params={"scale_max": 255},
-)
-data, columns, rows = featurize(image, masks, config)
-```
-
-Multiple mask types (e.g. nuclei and cells) are supported by stacking them along the mask-type axis (axis 1):
-
-```python
-import numpy as np
-from cp_measure.featurizer import featurize, make_featurizer_config
-
-# Recreate variables from previous examples for this block to run in isolation
-image = np.random.default_rng(42).random((1, 2, 240, 240))
+demo = np.load(path)
+image = demo["pixels"] / 65535  # (batch, channel, Y, X), scaled to [0, 1]
+masks = np.stack([demo["nuclei"], demo["cells"]], axis=1)  # (batch, mask type, Y, X)
 
 config = make_featurizer_config(
-    ["DNA", "ER"], objects=["nuclei", "cells"],
-    correlation_costes_params={"scale_max": 255},
+    ["DNA", "ER", "Mito"],
+    objects=["nuclei", "cells"],
+    correlation_costes_params={"scale_max": 65535},
 )
-
-masks = np.zeros((1, 2, 240, 240), dtype=np.int32)
-masks[0, 0, 50:100, 50:100] = 1    # nucleus 1
-masks[0, 1, 40:110, 40:110] = 1    # cell 1
-masks[0, 1, 150:200, 150:200] = 2  # cell 2
-masks[0, 1, 175:180, 180:210] = 2  # Minor asymmetries on bottom right edge of cells
-
 data, columns, rows = featurize(image, masks, config)
-# rows: [(0, "nuclei", 1), (0, "cells", 1), (0, "cells", 2)]
+# data: one row per object, one column per feature
+# columns: feature names, e.g. "Intensity_MeanIntensity__DNA"
+# rows: (image_id, object_name, label) per row
 ```
 
-Single- and multichannel volumes are supported: pass images shaped `(B, C, Z, Y, X)` and masks shaped `(B, M, Z, Y, X)` with `is_3d=True`. Here `M` is the number of mask types (e.g. nuclei and cells), not the number of labelled objects. Batch size and all spatial dimensions must match exactly. **The featurizer does not repeat or broadcast masks automatically**, including singleton Z axes. Inputs are not modified.
+## Documentation
 
-If you want a 2D label map to span a volume, repeat it yourself before calling `featurize`, as below. Each repeated label then represents one 3D object, not one object per slice. The featurizer skips 2D-only features (`radial_distribution`, `radial_zernikes`, `zernike`, `feret`) with a warning. See the [single-slice size/shape limitation](docs/measurement-notes.md#3d-size-and-shape).
-
-```python
-import numpy as np
-from cp_measure.featurizer import featurize, make_featurizer_config
-
-volume = np.random.default_rng(42).random((1, 1, 4, 32, 32))  # B, C, Z, Y, X
-masks_2d = np.zeros((1, 1, 32, 32), dtype=np.int32)  # B, M, Y, X
-masks_2d[0, 0, 8:24, 12:20] = 42
-# Explicit caller-side conversion; featurize does not add or repeat this axis.
-masks_3d = np.repeat(masks_2d[:, :, None], volume.shape[2], axis=2)
-config = make_featurizer_config(["DNA"])
-data, columns, rows = featurize(volume, masks_3d, config, is_3d=True)
-assert rows == [(0, "object", 42)]  # one object spanning all four slices
-```
-
-**Migrating from the single-image API:** add a batch axis to both arrays: `featurize(image[None], masks[None], config)`. For volumes, also pass `is_3d=True`. Replace `image_id="sample"` with `image_ids=["sample"]`. Previously, omitting `image_id` produced `None` in row metadata; now `image_ids=None` produces zero-based batch indices, so a single-image batch produces `0`.
-
-The output is plain numpy + lists, so converting to a DataFrame is straightforward:
-
-```python notest
-import pandas as pd
-row_names = [f"{img}__{obj}__{label}" for img, obj, label in rows]
-df = pd.DataFrame(data, index=row_names, columns=columns)
-```
-
-Note: DataFrame libraries must be installed independently, to keep the dependency tree low.
-
-</details>
-
-### Bulk API (Access all measurements at once)
-
-<details>
-
-For more control over individual measurements, or to call specific functions directly, use the bulk API. It operates on single images and masks following the scikit-image convention.
-
-cp_measure currently provides two types of measurements based on their inputs:
-
-- Type 1: 1 image + 1 set of masks (e.g., intensity)
-- Type 2: 2 images + 1 set of masks (e.g., colocalization)
-
-```python
-import numpy as np
-from cp_measure.bulk import get_core_measurements
-
-measurements = get_core_measurements()
-# print(measurements.keys())
-# dict_keys(['radial_distribution', 'radial_zernikes', 'intensity', 'sizeshape', 'zernike', 'feret', 'texture', 'granularity'])
-
-# Create synthetic data
-size = 240
-rng = np.random.default_rng(42)
-pixels = rng.integers(low=1, high=255, size=(size, size))
-
-# Create two similar-sized objects
-masks = np.zeros_like(pixels)
-masks[50:100, 50:100] = 1
-masks[150:200, 150:200] = 2
-
-measurements = get_core_measurements()
-results = {}
-for name, func in measurements.items():
-    results = {**results, **func(masks, pixels)}
-
-"""
-{'RadialDistribution_FracAtD_1of4': array([0.03673493, 0.05640786]),
- 'RadialDistribution_MeanFrac_1of4': array([1.02857809, 1.15072037]),
- 'RadialDistribution_RadialCV_1of4': array([0.05539421, 0.04635982]),
- ...
- 'Granularity_16': array([97.65759629, 97.64371833])
-}
-"""
-```
-
-</details>
-
-### Low-level access
-
-<details>
-
-Individual measurement functions can be imported directly. Each returns a dictionary of arrays.
-
-```python
-import numpy as np
-from cp_measure.core.measureobjectsizeshape import get_sizeshape
-
-mask = np.zeros((50, 50), dtype=np.int32)
-mask[5:-6, 5:-6] = 1
-get_sizeshape(mask, None)
-```
-
-```
-measureobjectintensitydistribution.get_radial_zernikes
-measureobjectintensity.get_intensity
-measureobjectsizeshape.get_zernike
-measureobjectsizeshape.get_feret
-measuregranularity.get_granularity
-measuretexture.get_texture
-measurecolocalization.get_correlation_pearson
-measurecolocalization.get_correlation_manders_fold
-measurecolocalization.get_correlation_rwc
-measurecolocalization.get_correlation_costes
-measurecolocalization.get_correlation_overlap
-```
-
-</details>
-
-### Important notes
-
-- **Labels**: Use positive integers for objects and `0` for background. `featurize` and the bulk registries relabel non-contiguous IDs internally without modifying your array; `featurize` reports the original IDs. Raw measurement functions require contiguous `1..N` labels; wrap them with `cp_measure._sanitize.sanitize` when needed.
-- **Image shapes**: `featurize` requires dense `(B, C, [Z,] Y, X)` images and `(B, M, [Z,] Y, X)` masks. A single image still needs `B=1`.
-- **Matching CellProfiler**: Use float intensities in `[0, 1]` (e.g. divide uint16 values by `65535`). Some defaults intentionally differ from CellProfiler; see [Matching CellProfiler](docs/measurement-notes.md#matching-cellprofiler) for the options that restore its behavior.
-- **Costes scale**: Float inputs require `scale_max` (e.g. `65535`); see [Costes scale](docs/measurement-notes.md#costes-scale).
-- **Costes boundary policy**: Small/constant threshold-search backgrounds no longer veto coefficients. See [details](docs/measurement-notes.md#costes-boundary-results-and-downstream-quality-control).
-- **Speed**: 0.4.2 reduces default featurizer Costes work for both NumPy and Numba; see the [release notes](https://github.com/afermg/cp_measure/releases/tag/v0.4.2) and [Costes pair mode](docs/measurement-notes.md#featurizer-costes-pair-mode). Earlier NumPy/SciPy improvements are described in the [v0.2.0 performance report](benchmarks/releases/v0.2.0.md).
-
-See [Measurement notes](docs/measurement-notes.md) for texture quantization, percentile formulas, radial-distribution centers, and floating-point caveats.
+- [cp_measure in 10 minutes](https://cp-measure.readthedocs.io): inputs and a first feature table
+- [The featurizer](https://cp-measure.readthedocs.io/en/latest/featurizer.html): options, several masks, batches and volumes
+- [Measurement functions](https://cp-measure.readthedocs.io/en/latest/functions.html): call one family directly
+- [Backends](https://cp-measure.readthedocs.io/en/latest/backends.html): numba and threads
+- [Differences from CellProfiler 4.2.8](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html): how to match CellProfiler
 
 ## Similar projects
 
@@ -263,15 +84,6 @@ See [Measurement notes](docs/measurement-notes.md) for texture quantization, per
 - [CharmFeatures](https://gitlab.com/iggman/charm-features): Library, Python module, and command-line utility for extracting Wnd-Charm image features from large TIFF collections.
 - [thyme](https://github.com/tomouellette/thyme): Rust library to extract a subset of CellProfiler's features efficiently (independent implementation).
 - [CellProfiler Library](https://github.com/CellProfiler/CellProfiler/tree/main/src/subpackages/library): WIP library that isolates CellProfiler image-processing functions from its frontend.
-
-<details>
-<summary>Current work</summary>
-
-You can follow progress [here](https://docs.google.com/spreadsheets/d/1_7jQ8EjPwOr2MUnO5Tw56iu4Y0udAzCJEny-LQMgRGE/edit?usp=sharing).
-
-Most features are implemented, but Type 3 measurements (e.g., `ObjectNeighbors`) does not have a wrapper. We do not plan to implement `ObjectSkeleton`.
-
-</details>
 
 ## Contributing
 

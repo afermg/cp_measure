@@ -1,45 +1,10 @@
 # Measurement notes
 
-For essential input and performance guidance, see the [README](../README.md#important-notes). For dimensions, label requirements, empty masks, and Feret batch shapes, see the [measurement support table](measurement-support.md).
+Implementation notes for contributors. For differences from CellProfiler 4.2.8 and how to match it, see [Differences from CellProfiler 4.2.8](cellprofiler.md).
 
 ## Matching CellProfiler
 
-Some cp_measure defaults intentionally differ from CellProfiler 4.2.8. Each difference in the table below has an option that restores CellProfiler's behavior. The featurizer's top-level `legacy=True` covers **only** the intensity percentiles; set the others yourself.
-
-Inputs must be float images scaled to `[0, 1]` (e.g. uint16 ÷ 65535), as in CellProfiler. Beyond that:
-
-| Measurement                                                 | cp_measure default                                                                | To match CellProfiler                                                                                                                | Why the default differs                                                                                                                                               |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Intensity percentiles](#legacy-percentile-convention)      | `legacy=False`: standard linear quantiles, `(n - 1) * q`                          | `legacy=True`: CellProfiler's `n * q`                                                                                                | Standard quantiles match NumPy. CellProfiler's 3D MAD also has a bug: it uses the ⅓ quantile instead of the median. `legacy=True` reproduces that bug.                |
-| [Granularity](#granularity-of-objects-without-signal)       | `zero_signal_policy="nan"`: NaN for objects without signal                        | `zero_signal_policy="epsilon_floor"`                                                                                                 | CellProfiler floors the object's mean at machine epsilon, giving 0, or values around 1e15 when a bright neighbor's signal leaks in. NaN marks the value as undefined. |
-| [Costes](#explicit-cellprofiler-costes-compatibility)       | `scope="object"`, `precision="float64"`: thresholds fitted per object, in float64 | `scope="image"`, `precision="input"`, `scale_max` matching the data                                                                  | With per-object thresholds, an object's values stay the same when other objects are added. float64 reduces rounding.                                                  |
-| [RWC](#rwc-ranking-scope)                                   | `rank_scope="object"`: each object ranked on its own                              | `rank_scope="object_set"`: ranks shared across all objects                                                                           | An object's coefficient stays the same when other objects are added.                                                                                                  |
-| [Radial distribution](#radial-distribution-centers)         | `center_tie_break="first"`, `accumulation_dtype="float64"`                        | `center_tie_break="global_quicksort"`, `accumulation_dtype="input"` with the original full-field masks and normalized float32 images | The first tied pixel in row-major order doesn't depend on other objects. Float64 reduces rounding during accumulation.                                                |
-| [Zernike, radial Zernikes](#zernike-boundary-compatibility) | `legacy_boundary=False`: includes pixels on the enclosing circle                  | `legacy_boundary=True`: strict `r² > 1` cutoff                                                                                       | The strict cutoff drops boundary pixels depending on float rounding, so values change when an unchanged object moves in the image.                                    |
-
-Also use your pipeline's own module settings, e.g. texture `scale`. Through the featurizer:
-
-```python
-from cp_measure.featurizer import make_featurizer_config
-
-channels = ["DNA", "ER"]  # your channel names
-config = make_featurizer_config(
-    channels,
-    legacy=True,  # intensity percentiles only
-    granularity_params={"zero_signal_policy": "epsilon_floor"},
-    correlation_costes_params={"scope": "image", "precision": "input", "scale_max": 65535},
-    correlation_rwc_params={"rank_scope": "object_set"},
-    radial_distribution_params={
-        "center_tie_break": "global_quicksort",
-        "accumulation_dtype": "input",
-    },
-    zernike_params={"legacy_boundary": True},
-    radial_zernikes_params={"legacy_boundary": True},
-    texture_params={"scale": 15},  # your pipeline's setting
-)
-```
-
-Granularity and Costes have been compared directly with CellProfiler 4.2.8 on real images (in [cpm_benchmark](https://github.com/afermg/cpm_benchmark)) and agree within numerical tolerance, not bit for bit.
+See [Differences from CellProfiler 4.2.8](cellprofiler.md) for the options that restore CellProfiler's behavior.
 
 ## Feature coverage policy
 
@@ -87,7 +52,7 @@ Both intensity backends require matching label and image shapes. The NumPy funct
 
 When an object's total intensity is zero, including positive and negative pixels that cancel exactly, its intensity-weighted centroid (`Location_CenterMassIntensity_X/Y/Z`) and `Intensity_MassDisplacement` are undefined, and both backends return NaN. CellProfiler 4.2.8 can return ±inf there.
 
-For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. NumPy previously selected the first one, so `Location_MaxIntensity_X/Y/Z` can change on tied inputs; the intensity value itself does not change.
+For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. CellProfiler 4.2.8 does the same only for objects of 16 pixels or fewer. NumPy previously selected the first one, so `Location_MaxIntensity_X/Y/Z` can change on tied inputs; the intensity value itself does not change.
 
 The Numba backend measures 2D images by reading the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.
 
