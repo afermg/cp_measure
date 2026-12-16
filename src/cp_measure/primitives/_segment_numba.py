@@ -159,6 +159,27 @@ def inner_boundary(masks2d):
 
 
 @njit(cache=True, nogil=True)
+def inner_boundary_3d(labels):
+    """Foreground voxels touching a different in-bounds 6-neighbour."""
+    depth, height, width = labels.shape
+    edge = np.zeros(labels.shape, np.bool_)
+    for plane in range(depth):
+        for row in range(height):
+            for col in range(width):
+                label = labels[plane, row, col]
+                if label != 0:
+                    edge[plane, row, col] = (
+                        (plane > 0 and labels[plane - 1, row, col] != label)
+                        or (plane + 1 < depth and labels[plane + 1, row, col] != label)
+                        or (row > 0 and labels[plane, row - 1, col] != label)
+                        or (row + 1 < height and labels[plane, row + 1, col] != label)
+                        or (col > 0 and labels[plane, row, col - 1] != label)
+                        or (col + 1 < width and labels[plane, row, col + 1] != label)
+                    )
+    return edge
+
+
+@njit(cache=True, nogil=True)
 def segment_resid_sumsq(values, seg0, n, mean):
     """Second pass: per-segment sum of squared residuals (for population std)."""
     ss = np.zeros(n, np.float64)
