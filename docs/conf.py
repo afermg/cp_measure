@@ -1,4 +1,4 @@
-"""Sphinx configuration for the cp_measure docs site."""
+"""Sphinx configuration for the cp_measure docs site, on the shared scverse theme."""
 
 from datetime import datetime
 from importlib.metadata import metadata
@@ -8,36 +8,22 @@ project = info["Name"]
 author = info["Author"] or "Alan Munoz"
 copyright = f"{datetime.now():%Y}, {author}"
 release = version = info["Version"]
+source_repository = "https://github.com/afermg/cp_measure"
 
-extensions = [
-    "myst_parser",
-    "sphinx.ext.autodoc",
-    "sphinx.ext.autosummary",
-    "sphinx.ext.napoleon",
-    "sphinx.ext.intersphinx",
-    "sphinx_copybutton",
-    "sphinx_autodoc_typehints",
-]
+extensions = ["scverse_doc", "sphinx_autodoc_typehints"]
 
-autosummary_generate = True
-autodoc_member_order = "bysource"
+napoleon_google_docstring = False
 napoleon_numpy_docstring = True
 myst_heading_anchors = 3
-myst_enable_extensions = ["colon_fence", "deflist"]
-intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "numpy": ("https://numpy.org/doc/stable/", None),
-}
-# measurement-*.md move into the site pages in later commits.
+# measurement-notes.md holds contributor notes, linked from the site on GitHub.
 exclude_patterns = ["_build", "releases", "measurement-*.md", "Thumbs.db", ".DS_Store"]
 
-html_theme = "sphinx_book_theme"
-html_title = project
-html_logo = "../logos/cpm.svg"
 html_static_path = ["_static"]
-html_css_files = ["css/custom.css"]
+html_logo = "../logos/cpm.svg"
+# The logo's dark blue and orange.
 html_theme_options = {
-    "repository_url": "https://github.com/afermg/cp_measure",
-    "use_repository_button": True,
-    "path_to_docs": "docs/",
+    "accent": "#09719d",
+    "secondary_accent": "#fcaf38",
+    "show_ecosystem_dropdown": False,
 }
+html_show_sphinx = False

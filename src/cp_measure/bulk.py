@@ -164,7 +164,7 @@ def get_core_measurements(
     ``legacy`` (default False) selects the original CellProfiler ``n*q`` percentile
     convention for the intensity quartile/MAD features instead of the default
     ``numpy.percentile`` ``(n-1)*q``; see
-    :func:`cp_measure.core.measureobjectintensity.get_intensity`.
+    ``cp_measure.core.measureobjectintensity.get_intensity``.
 
     ``sanitize`` (default True) wraps each function so non-contiguous label IDs
     (gaps or arbitrary values) are relabelled to ``1..N`` before the call. Set
@@ -188,11 +188,7 @@ def get_correlation_measurements(sanitize: bool = True) -> dict[str, Callable]:
 
 
 def get_multimask_measurements() -> dict[str, Callable]:
-    """Return the measurements that compare two label images: ``overlap`` and ``neighbors``."""
+    """Return the measurements that compare two label images: ``neighbors``."""
     from cp_measure.multimask.measureobjectneighbors import measureobjectneighbors
-    from cp_measure.multimask.measureobjectoverlap import measureobjectoverlap
 
-    return {
-        "overlap": measureobjectoverlap,
-        "neighbors": measureobjectneighbors,
-    }
+    return {"neighbors": measureobjectneighbors}

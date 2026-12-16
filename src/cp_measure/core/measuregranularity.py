@@ -51,6 +51,7 @@ References
    Statistics, Moskow, (in Russian)
 """
 
+import math
 from functools import partial
 from typing import Callable, Literal
 
@@ -64,10 +65,98 @@ from numpy.typing import NDArray
 from cp_measure.primitives.shapes import batch_dispatch, each_volume
 
 
+Resampling = Literal["exact", "cellprofiler"]
+
+
+def _resampling_geometry(shape, subsample_size, image_sample_size, resampling):
+    """Sample counts and coordinate scales of granularity's three resamples.
+
+    Returns ``(grid, up_scales, back_grid, back_factor, back_scales, clamp)``, or
+    ``None`` when the subsampled grid has fewer than the 2 samples per axis that
+    bilinear interpolation needs (issue #90). Pixel ``k`` of the subsampled
+    ``grid`` samples the image at ``k / subsample_size`` and pixel ``k`` of
+    ``back_grid`` samples the subsampled image at ``k / back_factor``. On the way
+    back, subsampled pixel ``k`` reads the background at ``k * back_scales`` and
+    original pixel ``i`` reads the subsampled image at ``i * up_scales``.
+
+    Both modes take ``ceil(n * s)`` samples per axis, as CellProfiler's ``mgrid``
+    over a float shape does. ``"exact"`` maps back with the inverse of the
+    sampling, clamping (``clamp``) coordinates past the last sample to it.
+    ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * s - 1``, a stretch, and in
+    3D samples the background on the subsample grid, as CellProfiler 4.2.8 does.
+    The sizes are Python floats; the public functions convert them.
+    """
+    shape = tuple(int(n) for n in shape)
+    ndim = len(shape)
+    sub = [n * subsample_size if subsample_size < 1 else n for n in shape]
+    grid = tuple(math.ceil(n) for n in sub)
+    if min(grid) < 2:
+        return None
+    if resampling == "exact":
+        up_scales = (subsample_size if subsample_size < 1 else 1.0,) * ndim
+    else:
+        up_scales = tuple(float(g - 1) / float(n - 1) for g, n in zip(sub, shape))
+    if image_sample_size >= 1:  # no background resampling
+        return grid, up_scales, grid, 1.0, (1.0,) * ndim, resampling == "exact"
+    back = [n * image_sample_size for n in sub]
+    back_grid = tuple(math.ceil(n) for n in back)
+    if resampling == "exact":
+        back_scales = (image_sample_size,) * ndim
+        return grid, up_scales, back_grid, image_sample_size, back_scales, True
+    back_scales = tuple(float(b - 1) / float(g - 1) for b, g in zip(back, sub))
+    if ndim == 3:
+        return grid, up_scales, grid, subsample_size, back_scales, False
+    return grid, up_scales, back_grid, image_sample_size, back_scales, False
+
+
+def _check_resampling(resampling):
+    if resampling not in ("exact", "cellprofiler"):
+        raise ValueError("resampling must be 'exact' or 'cellprofiler'")
+
+
+def _resample(image, grid, factors, clamp, divide=False):
+    """``scipy.ndimage.map_coordinates(order=1)`` of ``image`` on a ``grid``-shaped
+    grid of coordinates ``k * factor`` per axis (``k / factor`` with ``divide``),
+    clamped to the last sample of ``image`` with ``clamp``."""
+    coords = numpy.mgrid[tuple(slice(0, n) for n in grid)].astype(float)
+    for c, factor, n in zip(coords, factors, image.shape):
+        if divide:
+            c /= factor
+        else:
+            c *= factor
+        if clamp:
+            numpy.minimum(c, n - 1, out=c)
+    return scipy.ndimage.map_coordinates(image, coords, order=1)
+
+
+def _interpolation_matrix(size, grid_size, scale, clamp):
+    """``map_coordinates(order=1)`` along one axis as a sparse ``(size, grid_size)``
+    matrix: row ``i`` holds the two weights of grid coordinate ``i * scale``
+    (clamped to the last sample with ``clamp``). Coordinates outside the grid, even
+    by one ULP, give an empty row (``mode="constant"``, ``cval=0``); at the last
+    sample the second tap has weight 0."""
+    coords = numpy.arange(size) * scale
+    if clamp:
+        numpy.minimum(coords, grid_size - 1, out=coords)
+    inside = numpy.flatnonzero((coords >= 0) & (coords <= grid_size - 1))
+    coords = coords[inside]
+    lo = numpy.floor(coords).astype(numpy.intp)
+    frac = coords - lo
+    hi = numpy.minimum(lo + 1, grid_size - 1)
+    return scipy.sparse.csr_matrix(
+        (
+            numpy.concatenate([1 - frac, frac]),
+            (numpy.tile(inside, 2), numpy.concatenate([lo, hi])),
+        ),
+        shape=(size, grid_size),
+    )
+
+
 def _make_fused_upsample_mean(
-    orig_shape: NDArray[numpy.integer],
-    new_shape: NDArray[numpy.integer],
     orig_mask: NDArray[numpy.integer],
+    new_shape: tuple[int, ...],
+    scales: tuple[float, ...],
+    clamp: bool,
 ) -> Callable[[NDArray[numpy.floating]], NDArray[numpy.floating]]:
     """Build a callable ``rec -> per-object mean of rec restored to the original scale``.
 
@@ -88,44 +177,39 @@ def _make_fused_upsample_mean(
     direct interpolation. Labels are the contiguous ``1..N`` cp_measure guarantees (see
     :mod:`cp_measure._sanitize`), so operator/count row ``L`` is object ``L``.
     """
-    # Fractional source coordinates of every original pixel (same grid map_coordinates uses).
-    i, j = numpy.mgrid[0 : orig_shape[0], 0 : orig_shape[1]].astype(float)
-    i *= float(new_shape[0] - 1) / float(orig_shape[0] - 1)
-    j *= float(new_shape[1] - 1) / float(orig_shape[1] - 1)
-    # Drop background up front: those pixels carry no object and would be filtered out anyway,
-    # so restrict the four-neighbour expansion to foreground pixels only.
-    labels = orig_mask.ravel()
-    foreground = labels > 0
-    fg_labels = labels[foreground]
-    r, c = i.ravel()[foreground], j.ravel()[foreground]
-    # map_coordinates(mode='constant', cval=0) returns 0 for any source coordinate outside
-    # [0, new-1]; the float-rounded scale can push the last row/col just past new-1
-    # (e.g. 63.0000000000001 for orig 160 -> new 64). Reproduce that by keeping only in-bounds
-    # pixels in the operator; `counts` below still spans ALL foreground, so a dropped pixel
-    # contributes 0 to the numerator but 1 to the denominator, exactly as the direct path does.
-    in_bounds = (r >= 0) & (r <= new_shape[0] - 1) & (c >= 0) & (c <= new_shape[1] - 1)
-    r, c, op_labels = r[in_bounds], c[in_bounds], fg_labels[in_bounds]
-    r0, c0 = numpy.floor(r).astype(int), numpy.floor(c).astype(int)
-    fr, fc = r - r0, c - c0
-    r1 = numpy.minimum(r0 + 1, new_shape[0] - 1)
-    c1 = numpy.minimum(c0 + 1, new_shape[1] - 1)
-    ncols = int(new_shape[1])
-    neighbours = numpy.concatenate(
-        [r0 * ncols + c0, r0 * ncols + c1, r1 * ncols + c0, r1 * ncols + c1]
-    )
-    weights = numpy.concatenate(
-        [(1 - fr) * (1 - fc), (1 - fr) * fc, fr * (1 - fc), fr * fc]
-    )
-    rows = numpy.tile(op_labels, 4)
+    # Bilinear interpolation is separable: object L's operator row, as an
+    # (grid rows x grid columns) block, is rows.T @ M_L @ cols, with M_L the
+    # indicator of L's pixels. Sum the column taps along each image row of each
+    # object first, then the row taps: a few nonzeros per object and image row,
+    # instead of four entries per object pixel to sort and sum.
+    height, width = orig_mask.shape
+    grid_rows, grid_cols = (int(n) for n in new_shape)
     max_label = int(orig_mask.max())
-    objects = slice(1, max_label + 1)  # rows for labels 1..N; row 0 is background
-    # Row L accumulates sum_{pixel in L} weight; dividing the mat-vec by the pixel count gives
-    # the per-object mean.
-    operator = scipy.sparse.coo_matrix(
-        (weights, (rows, neighbours)),
-        shape=(max_label + 1, int(new_shape[0]) * ncols),
-    ).tocsr()
-    counts = numpy.bincount(labels, minlength=max_label + 1)[objects].astype(float)
+    n = max_label + 1  # row 0 is background
+    rows = _interpolation_matrix(height, grid_rows, scales[0], clamp)
+    cols = _interpolation_matrix(width, grid_cols, scales[1], clamp)
+    y, x = numpy.nonzero(orig_mask)
+    labels = orig_mask[y, x].astype(numpy.intp)
+    pixels = scipy.sparse.csr_matrix(
+        (numpy.ones(y.size), (labels * height + y, x)), shape=(n * height, width)
+    )
+    per_row = (pixels @ cols).tocoo()  # row (L, y): L's column taps along image row y
+    label, image_row = numpy.divmod(per_row.row, height)
+    stacked = scipy.sparse.csr_matrix(
+        (per_row.data, (image_row, label * grid_cols + per_row.col)),
+        shape=(height, n * grid_cols),
+    )
+    blocks = (rows.T @ stacked).tocoo()  # column (L, c), row r: L's weight on (r, c)
+    label, col = numpy.divmod(blocks.col, grid_cols)
+    operator = scipy.sparse.csr_matrix(
+        (blocks.data, (label, blocks.row * grid_cols + col)),
+        shape=(n, grid_rows * grid_cols),
+    )
+    objects = slice(1, n)  # rows for labels 1..N
+    # Row L accumulates sum_{pixel in L} weight; dividing the mat-vec by the pixel
+    # count gives the per-object mean. Pixels whose source lies outside the grid
+    # have no weight but still count, as in map_coordinates(mode="constant").
+    counts = numpy.bincount(orig_mask.ravel(), minlength=n)[objects].astype(float)
 
     return partial(_fused_upsample_mean, operator, objects, counts)
 
@@ -151,6 +235,7 @@ def get_granularity(
     *,
     precision: Precision = "input",
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
+    resampling: Resampling = "exact",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object granularity spectrum features.
 
@@ -221,6 +306,18 @@ def get_granularity(
         or floor the start mean at eps as CellProfiler's MeasureGranularity
         does (#132).
 
+    resampling : {"exact", "cellprofiler"}, keyword-only
+        How the subsampled image and its background map back to the original
+        pixels. ``"exact"`` (default) inverts the subsampling: pixel ``i`` reads
+        subsampled coordinate ``i * subsample_size`` (clamped at the last
+        sample), so moving an object and its surroundings by a multiple of
+        ``1 / (subsample_size * image_sample_size)`` pixels keeps its values.
+        ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * subsample_size - 1``,
+        as CellProfiler 4.2.8 does; it reproduces CellProfiler exactly when both
+        sizes are ``1 / m`` for whole ``m`` (as the defaults are) and may differ
+        otherwise, where CellProfiler also masks background samples past the
+        image edge.
+
     Returns
     -------
     Dictionary of 1-d arrays where each value contains the specific granularity feature for a given cells.
@@ -242,78 +339,47 @@ def get_granularity(
     # inputs are already float and unchanged.
     if pixels.dtype.kind in "biu":
         pixels = pixels.astype(numpy.float64)
-    #
-    # Downsample the image and mask
-    #
-    orig_shape = numpy.array(pixels.shape)
+    _check_resampling(resampling)
+    # Python floats: a NumPy float32 size would keep ``n * size`` and the
+    # resampling coordinates in float32 (NEP 50).
+    subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
+    orig_shape = pixels.shape
     orig_pixels = pixels  # original, non-background-subtracted, used for start_mean
     orig_mask = mask
-    # If subsampling would collapse any axis below the 2 samples bilinear
-    # interpolation needs, no meaningful spectrum exists; return NaN (issue #90).
-    effective_shape = (
-        (orig_shape * subsample_size).astype(int) if subsample_size < 1 else orig_shape
+    geometry = _resampling_geometry(
+        orig_shape, subsample_size, image_sample_size, resampling
     )
-    if (effective_shape < 2).any():
+    if geometry is None:  # no meaningful spectrum (issue #90): NaN
         n_objects = int(orig_mask.max()) if orig_mask.size else 0
         return {
             f"Granularity_{i}": numpy.full(n_objects, numpy.nan)
             for i in range(1, granular_spectrum_length + 1)
         }
-    new_shape = orig_shape.copy()
+    new_shape, up_scales, back_shape, back_factor, back_scales, clamp = geometry
+    ndim = pixels.ndim
+    #
+    # Downsample the image
+    #
     if subsample_size < 1:
-        new_shape = (orig_shape * subsample_size).astype(int)
-        if pixels.ndim == 2:
-            i, j = (
-                numpy.mgrid[0 : new_shape[0], 0 : new_shape[1]].astype(float)
-                / subsample_size
-            )
-            pixels = scipy.ndimage.map_coordinates(pixels, (i, j), order=1)
-            mask = scipy.ndimage.map_coordinates(mask, (i, j), order=0).astype(
-                orig_mask.dtype
-            )
-        else:
-            k, i, j = (
-                numpy.mgrid[
-                    0 : new_shape[0], 0 : new_shape[1], 0 : new_shape[2]
-                ].astype(float)
-                / subsample_size
-            )
-            pixels = scipy.ndimage.map_coordinates(pixels, (k, i, j), order=1)
-            mask = scipy.ndimage.map_coordinates(mask, (k, i, j), order=0).astype(
-                orig_mask.dtype
-            )
+        pixels = _resample(
+            pixels, new_shape, (subsample_size,) * ndim, clamp, divide=True
+        )
     else:
         pixels = pixels.copy()
-        mask = mask.copy()
     #
     # Remove background pixels using a greyscale tophat filter
     #
     if image_sample_size < 1:
-        back_shape = new_shape * image_sample_size
-        if pixels.ndim == 2:
-            i, j = (
-                numpy.mgrid[0 : back_shape[0], 0 : back_shape[1]].astype(float)
-                / image_sample_size
-            )
-            back_pixels = scipy.ndimage.map_coordinates(pixels, (i, j), order=1)
-            # Use all pixels for background estimation (matches CellProfiler which
-            # uses a binary image-validity mask, True everywhere for full-frame images).
-            # Using object labels here would restrict background to within-object
-            # regions only, causing incomplete background subtraction.
-            back_mask = numpy.ones(back_pixels.shape, dtype=bool)
-        else:
-            k, i, j = (
-                numpy.mgrid[
-                    0 : new_shape[0], 0 : new_shape[1], 0 : new_shape[2]
-                ].astype(float)
-                / subsample_size
-            )
-            back_pixels = scipy.ndimage.map_coordinates(pixels, (k, i, j), order=1)
-            back_mask = numpy.ones(back_pixels.shape, dtype=bool)
+        back_pixels = _resample(
+            pixels, back_shape, (back_factor,) * ndim, clamp, divide=True
+        )
     else:
         back_pixels = pixels
-        back_mask = numpy.ones(back_pixels.shape, dtype=bool)
-        back_shape = new_shape
+    # Use all pixels for background estimation (matches CellProfiler which
+    # uses a binary image-validity mask, True everywhere for full-frame images).
+    # Using object labels here would restrict background to within-object
+    # regions only, causing incomplete background subtraction.
+    back_mask = numpy.ones(back_pixels.shape, dtype=bool)
     radius = element_size
     if pixels.ndim == 2:
         footprint = skimage.morphology.disk(radius, dtype=bool)
@@ -322,7 +388,7 @@ def get_granularity(
     back_pixels_mask = numpy.zeros_like(back_pixels)
     back_pixels_mask[back_mask == 1] = back_pixels[back_mask == 1]
     # mode="nearest": the background grid can have only 2 samples along an axis
-    # (e.g. 8-11 Z slices at default sizes), where SciPy's "reflect" padding for a
+    # (e.g. 8-11 Z slices at default sizes with resampling="cellprofiler"), where SciPy's "reflect" padding for a
     # footprint this wide reads outside the array (nondeterministic results).
     # Min/max over a symmetric ball is otherwise the same in either mode.
     back_pixels = skimage.morphology.erosion(
@@ -334,23 +400,7 @@ def get_granularity(
         back_pixels_mask, footprint=footprint, mode="nearest"
     )
     if image_sample_size < 1:
-        if pixels.ndim == 2:
-            i, j = numpy.mgrid[0 : new_shape[0], 0 : new_shape[1]].astype(float)
-            #
-            # Make sure the mapping only references the index range of
-            # back_pixels.
-            #
-            i *= (back_shape[0] - 1) / (new_shape[0] - 1)
-            j *= (back_shape[1] - 1) / (new_shape[1] - 1)
-            back_pixels = scipy.ndimage.map_coordinates(back_pixels, (i, j), order=1)
-        else:
-            k, i, j = numpy.mgrid[
-                0 : new_shape[0], 0 : new_shape[1], 0 : new_shape[2]
-            ].astype(float)
-            k *= (back_shape[0] - 1) / (new_shape[0] - 1)
-            i *= (back_shape[1] - 1) / (new_shape[1] - 1)
-            j *= (back_shape[2] - 1) / (new_shape[2] - 1)
-            back_pixels = scipy.ndimage.map_coordinates(back_pixels, (k, i, j), order=1)
+        back_pixels = _resample(back_pixels, new_shape, back_scales, clamp)
     pixels -= back_pixels
     pixels[pixels < 0] = 0
 
@@ -394,7 +444,7 @@ def get_granularity(
     # (2D only; the 3D path keeps the direct interpolation below).
     fused_mean = None
     if pixels.ndim == 2 and range_.size:
-        fused_mean = _make_fused_upsample_mean(orig_shape, new_shape, orig_mask)
+        fused_mean = _make_fused_upsample_mean(orig_mask, new_shape, up_scales, clamp)
 
     results: dict[str, NDArray[numpy.floating]] = {}
     for granularity_id in range(1, ng + 1):
@@ -411,13 +461,7 @@ def get_granularity(
                 new_mean = fused_mean(rec)
             else:
                 # 3D: restore reconstructed image to original scale, then per-object means.
-                k, i, j = numpy.mgrid[
-                    0 : orig_shape[0], 0 : orig_shape[1], 0 : orig_shape[2]
-                ].astype(float)
-                k *= float(new_shape[0] - 1) / float(orig_shape[0] - 1)
-                i *= float(new_shape[1] - 1) / float(orig_shape[1] - 1)
-                j *= float(new_shape[2] - 1) / float(orig_shape[2] - 1)
-                rec_orig = scipy.ndimage.map_coordinates(rec, (k, i, j), order=1)
+                rec_orig = _resample(rec, orig_shape, up_scales, clamp)
                 new_mean = fix(scipy.ndimage.mean(rec_orig, orig_mask, range_))
             gss = (current_mean - new_mean) * 100 / start_mean
             current_mean = new_mean  # update running mean for next iteration

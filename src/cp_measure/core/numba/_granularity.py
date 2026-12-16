@@ -31,12 +31,21 @@ _EPS = np.finfo(np.float64).eps
 
 
 @njit(cache=True, nogil=True)
-def readback_tables(mask, n, scale_y, scale_x, H, W):
+def _coordinate(k, scale, n, clamp):
+    """Grid coordinate ``k * scale`` on an axis of ``n`` samples, clamped to the
+    last sample with ``clamp`` (as the NumPy path's ``numpy.minimum``)."""
+    c = k * scale
+    return min(c, n - 1) if clamp else c
+
+
+@njit(cache=True, nogil=True)
+def readback_tables(mask, n, scale_y, scale_x, H, W, clamp=False):
     """One pass over the full-resolution mask for the spectrum's per-object means.
 
     Each object pixel ``(y, x)`` samples the ``(H, W)`` working grid bilinearly at
     ``(y * scale_y, x * scale_x)``, as ``scipy.ndimage.map_coordinates(order=1)``
-    does (samples outside the grid, even by one ULP, contribute 0). Those samples
+    does (samples outside the grid, even by one ULP, contribute 0; with ``clamp``,
+    coordinates past the last sample are clamped to it). Those samples
     are fixed across the spectrum steps, and a label's sum of bilinear samples is
     linear in the grid values, so the corner weights are summed once per label on a
     dense block over its bounding box in the grid. Each step then reads only that
@@ -56,13 +65,13 @@ def readback_tables(mask, n, scale_y, scale_x, H, W):
     row1 = np.full(n + 1, -1, np.int64)
     col1 = np.full(n + 1, -1, np.int64)
     for y in range(Y):
-        iy = int(np.floor(y * scale_y))
+        iy = int(np.floor(_coordinate(y, scale_y, H, clamp)))
         for x in range(X):
             lab = mask[y, x]
             if lab <= 0:
                 continue
             counts[lab] += 1
-            ix = int(np.floor(x * scale_x))
+            ix = int(np.floor(_coordinate(x, scale_x, W, clamp)))
             row0[lab] = min(row0[lab], iy)
             col0[lab] = min(col0[lab], ix)
             row1[lab] = max(row1[lab], iy + 1)
@@ -77,14 +86,14 @@ def readback_tables(mask, n, scale_y, scale_x, H, W):
         offsets[lab + 1] = offsets[lab] + rows[lab] * cols[lab]
     weights = np.zeros(offsets[n + 1])
     for y in range(Y):
-        sy = y * scale_y
+        sy = _coordinate(y, scale_y, H, clamp)
         iy = int(np.floor(sy))
         gy = sy - iy
         for x in range(X):
             lab = mask[y, x]
             if lab <= 0:
                 continue
-            sx = x * scale_x
+            sx = _coordinate(x, scale_x, W, clamp)
             ix = int(np.floor(sx))
             gx = sx - ix
             # Test floor/frac separately so even a one-ULP overshoot is rejected.
@@ -175,10 +184,11 @@ def _order1_taps(c, n):
 
 
 @njit(cache=True, nogil=True)
-def bilinear_resample_2d(image, rows, cols, factor_y, factor_x, divide):
+def bilinear_resample_2d(image, rows, cols, factor_y, factor_x, divide, clamp=False):
     """Bit-exact ``scipy.ndimage.map_coordinates(image, (i, j), order=1)`` on a
     ``(rows, cols)`` grid of coordinates ``k / factor`` (``divide``) or
-    ``k * factor`` per axis, as the 2D path builds them from ``mgrid``.
+    ``k * factor`` per axis, as the 2D path builds them from ``mgrid``; with
+    ``clamp``, coordinates past the last sample of ``image`` are clamped to it.
 
     Like scipy, each sample is summed in float64 over the corners in C order, each
     corner ``value * w_y * w_x``, and stored in ``image``'s dtype.
@@ -191,10 +201,10 @@ def bilinear_resample_2d(image, rows, cols, factor_y, factor_x, divide):
     wx1 = np.empty(cols)
     for x in range(cols):
         cx = x / factor_x if divide else x * factor_x
-        x0[x], x1[x], wx0[x], wx1[x] = _order1_taps(cx, W)
+        x0[x], x1[x], wx0[x], wx1[x] = _order1_taps(min(cx, W - 1) if clamp else cx, W)
     for y in range(rows):
         cy = y / factor_y if divide else y * factor_y
-        y0, y1, wy0, wy1 = _order1_taps(cy, H)
+        y0, y1, wy0, wy1 = _order1_taps(min(cy, H - 1) if clamp else cy, H)
         for x in range(cols):
             if y0 < 0 or x0[x] < 0:
                 out[y, x] = 0.0
@@ -227,23 +237,23 @@ def _disk_opening(image, radius):
 
 @njit(cache=True, nogil=True)
 def subtract_background_2d(
-    pixels, radius, sample_size, back_rows, back_cols, scale_y, scale_x
+    pixels, radius, sample_size, back_rows, back_cols, scale_y, scale_x, clamp=False
 ):
     """The 2D path's background subtraction in one call, in ``pixels``' dtype.
 
     With ``sample_size < 1``, ``pixels`` is resampled to ``(back_rows, back_cols)``
     (coordinates ``k / sample_size``), opened by ``disk(radius)`` and resampled back
     (coordinates ``k * scale``), each step bit-exact with ``map_coordinates`` order
-    1 (:func:`bilinear_resample_2d`); otherwise ``pixels`` is opened in place of
-    that. The background is subtracted and negatives set to 0.
+    1 (:func:`bilinear_resample_2d`, ``clamp`` passed on); otherwise ``pixels`` is
+    opened in place of that. The background is subtracted and negatives set to 0.
     """
     H, W = pixels.shape
     if sample_size < 1:
         small = bilinear_resample_2d(
-            pixels, back_rows, back_cols, sample_size, sample_size, True
+            pixels, back_rows, back_cols, sample_size, sample_size, True, clamp
         )
         back = bilinear_resample_2d(
-            _disk_opening(small, radius), H, W, scale_y, scale_x, False
+            _disk_opening(small, radius), H, W, scale_y, scale_x, False, clamp
         )
     else:
         back = _disk_opening(pixels, radius)
@@ -613,7 +623,7 @@ def _spectrum_values(sums, steps, counts, epsilon_floor):
 
 @njit(cache=True, nogil=True)
 def trilinear_resample_3d(
-    image, depth, rows, cols, factor_z, factor_y, factor_x, divide
+    image, depth, rows, cols, factor_z, factor_y, factor_x, divide, clamp=False
 ):
     """:func:`bilinear_resample_2d` one dimension up: bit-exact
     ``map_coordinates(image, (k, i, j), order=1)`` on a ``(depth, rows, cols)``
@@ -626,16 +636,20 @@ def trilinear_resample_3d(
     wy = np.empty((rows, 2))
     for y in range(rows):
         cy = y / factor_y if divide else y * factor_y
-        y0[y], y1[y], wy[y, 0], wy[y, 1] = _order1_taps(cy, H)
+        y0[y], y1[y], wy[y, 0], wy[y, 1] = _order1_taps(
+            min(cy, H - 1) if clamp else cy, H
+        )
     x0 = np.empty(cols, np.int64)
     x1 = np.empty(cols, np.int64)
     wx = np.empty((cols, 2))
     for x in range(cols):
         cx = x / factor_x if divide else x * factor_x
-        x0[x], x1[x], wx[x, 0], wx[x, 1] = _order1_taps(cx, W)
+        x0[x], x1[x], wx[x, 0], wx[x, 1] = _order1_taps(
+            min(cx, W - 1) if clamp else cx, W
+        )
     for z in range(depth):
         cz = z / factor_z if divide else z * factor_z
-        z0, z1, wz0, wz1 = _order1_taps(cz, D)
+        z0, z1, wz0, wz1 = _order1_taps(min(cz, D - 1) if clamp else cz, D)
         for y in range(rows):
             for x in range(cols):
                 if z0 < 0 or y0[y] < 0 or x0[x] < 0:
@@ -689,20 +703,24 @@ def _ball_opening(image, radius):
 
 
 @njit(cache=True, nogil=True)
-def subtract_background_3d(pixels, radius, resample, factor, scale_z, scale_y, scale_x):
+def subtract_background_3d(
+    pixels, radius, resample, factor, back_shape, scales, clamp=False
+):
     """The 3D path's background subtraction in one call, in ``pixels``' dtype.
 
-    With ``resample``, follows the baseline (and CellProfiler) 3D quirk: the
-    background is sampled on the subsample grid, ``pixels``' own shape at
-    coordinates ``k / factor`` (``factor`` is the subsample size), opened by
-    ``ball(radius)`` and resampled back at ``k * scale``. Otherwise ``pixels`` is
-    opened directly. The background is subtracted and negatives set to 0.
+    With ``resample``, the background is sampled on a ``back_shape`` grid at
+    coordinates ``k / factor``, opened by ``ball(radius)`` and resampled back at
+    ``k * scale`` (``scales`` per axis), with ``clamp`` passed on to
+    :func:`trilinear_resample_3d`. Otherwise ``pixels`` is opened directly. The
+    background is subtracted and negatives set to 0.
     """
     D, H, W = pixels.shape
     if resample:
-        small = trilinear_resample_3d(pixels, D, H, W, factor, factor, factor, True)
+        small = trilinear_resample_3d(
+            pixels, *back_shape, factor, factor, factor, True, clamp
+        )
         back = trilinear_resample_3d(
-            _ball_opening(small, radius), D, H, W, scale_z, scale_y, scale_x, False
+            _ball_opening(small, radius), D, H, W, *scales, False, clamp
         )
     else:
         back = _ball_opening(pixels, radius)
@@ -717,7 +735,15 @@ def subtract_background_3d(pixels, radius, resample, factor, scale_z, scale_y, s
 
 @njit(cache=True, nogil=True, error_model="numpy")
 def granularity_spectrum_3d(
-    pixels, ng, mask, orig_pixels, counts, scales, round_float32, epsilon_floor=False
+    pixels,
+    ng,
+    mask,
+    orig_pixels,
+    counts,
+    scales,
+    round_float32,
+    epsilon_floor=False,
+    clamp=False,
 ):
     """Granularity values ``(ng, n)`` for labels ``1..n`` of a volume, in one
     GIL-free call: ball(1) erosion, 6-connectivity reconstruction cascaded under
@@ -737,16 +763,18 @@ def granularity_spectrum_3d(
         # the first step's mask is ``pixels`` in its own dtype, the later ones float64
         ero = _cross_min_3d(_pad_edge_3d(pixels, 1))
         rec = reconstruction_by_dilation_3d(ero, pixels)
-        steps[0] = upsample_label_sums_3d(rec, mask, n, scales, round_float32)
+        steps[0] = upsample_label_sums_3d(rec, mask, n, scales, round_float32, clamp)
         for g in range(1, ng):
             ero = _cross_min_3d(_pad_edge_3d(ero, 1))
             rec = reconstruction_by_dilation_3d(ero, rec)
-            steps[g] = upsample_label_sums_3d(rec, mask, n, scales, round_float32)
+            steps[g] = upsample_label_sums_3d(
+                rec, mask, n, scales, round_float32, clamp
+            )
     return _spectrum_values(sums, steps, counts, epsilon_floor)
 
 
 @njit(cache=True, nogil=True)
-def upsample_label_sums_3d(grid, mask, n, scales, round_float32):
+def upsample_label_sums_3d(grid, mask, n, scales, round_float32, clamp=False):
     """Per-label sums of ``grid`` upsampled trilinearly to ``mask``'s shape, bit-exact
     with the baseline's ``map_coordinates(grid, (z*scale_z, y*scale_y, x*scale_x),
     order=1)`` (``scales`` is that ``(scale_z, scale_y, scale_x)`` tuple) followed by ``scipy.ndimage.mean``'s raster-order sums.
@@ -755,7 +783,8 @@ def upsample_label_sums_3d(grid, mask, n, scales, round_float32):
     ``1 - (1 - t)``, each corner ``value * w_z * w_y * w_x``, corners summed in C
     order, and the sample rounded to float32 when the baseline's grid is float32
     (its ``map_coordinates`` output keeps that dtype). Samples outside the grid, even
-    by one ULP, are 0 (``mode="constant"``). Unlike the 2D readback tables, this
+    by one ULP, are 0 (``mode="constant"``); with ``clamp``, coordinates past the
+    last sample are clamped to it. Unlike the 2D readback tables, this
     reads every object voxel per step; it is still a few ms per step on a
     30x256x256 volume, and it is exact where 3D's float32 rounding would otherwise
     differ.
@@ -765,18 +794,18 @@ def upsample_label_sums_3d(grid, mask, n, scales, round_float32):
     Z, Y, X = mask.shape
     sums = np.zeros(n + 1)
     for z in range(Z):
-        cz = z * scale_z
+        cz = _coordinate(z, scale_z, D, clamp)
         iz = int(np.floor(cz))
         tz = cz - iz
         for y in range(Y):
-            cy = y * scale_y
+            cy = _coordinate(y, scale_y, H, clamp)
             iy = int(np.floor(cy))
             ty = cy - iy
             for x in range(X):
                 lab = mask[z, y, x]
                 if lab <= 0:
                     continue
-                cx = x * scale_x
+                cx = _coordinate(x, scale_x, W, clamp)
                 ix = int(np.floor(cx))
                 tx = cx - ix
                 if (
