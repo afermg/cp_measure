@@ -17,7 +17,7 @@ B, C, M, Z, Y, X
   Featurizer argument that declares the inputs as volumes. cp_measure never guesses this from the shape.
 
 Backend
-  The implementation that computes the features: NumPy/SciPy (default) or numba. See [Backends](backends.md).
+  The implementation that computes the features: numba (the default when installed) or NumPy/SciPy. See [Backends](backends.md).
 
 Legacy
   Options that restore older behavior: `legacy=True` gives CellProfiler 4.2.8's intensity percentiles, and `legacy_boundary=True` the strict Zernike boundary. See [Differences from CellProfiler 4.2.8](cellprofiler.md).
