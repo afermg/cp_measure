@@ -13,16 +13,16 @@ pip install "cp-measure[numba]"   # optional, faster backend (see Backends)
 
 ## Inputs
 
-| Input      | Rule                                                                                                                                                                                                                                                              |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Images     | Float, scaled to `[0, 1]` by the image's bit depth as CellProfiler does: use the scale CellProfiler used for your files, i.e. 65535 for 16-bit data, or 4095 if the file metadata declares 12 bits. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
-| Masks      | Integer label images, `0` for background, one positive ID per object. Shape `(B, M, Y, X)` or `(B, M, Z, Y, X)`, where `M` is the number of mask types (e.g. nuclei and cells).                                                                                   |
-| Batch      | `B` images of the same shape. A single image still needs `B=1`.                                                                                                                                                                                                   |
-| Dimensions | Declared with `is_3d`, never guessed from the shape.                                                                                                                                                                                                              |
+| Input      | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Images     | `uint8` or `uint16` as read from the files; the featurizer divides them by 255 or 65535, as CellProfiler does when the file doesn't declare a lower maximum, and maps other 8- to 32-bit integers to `[0, 1]` like CellProfiler 5. Or float, already scaled to `[0, 1]` (e.g. 12-bit data divided by 4095), with `correlation_costes_params={"scale_max": 4095}` set to what you divided by. Shape `(B, C, Y, X)`, or `(B, C, Z, Y, X)` with `is_3d=True`. |
+| Masks      | Integer label images, `0` for background, one positive ID per object. Shape `(B, M, Y, X)` or `(B, M, Z, Y, X)`, where `M` is the number of mask types (e.g. nuclei and cells).                                                                                                                                                                                                                                                                            |
+| Batch      | `B` images of the same shape. A single image still needs `B=1`.                                                                                                                                                                                                                                                                                                                                                                                            |
+| Dimensions | Declared with `is_3d`, never guessed from the shape.                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 The featurizer relabels non-contiguous IDs internally, reports your original IDs, and never modifies your arrays. Labels in different mask types are not linked: nucleus 3 and cell 3 belong together only if your segmentation made them match.
 
-Integer images are not rejected and are not rescaled, so they give wrong intensity and texture values. Scale them yourself. cp_measure measures the arrays it gets, so do illumination correction and other preprocessing first.
+The featurizer divides `uint8` and `uint16` images by 255 or 65535, as CellProfiler does when the file doesn't declare a lower maximum. cp_measure measures the arrays it gets, so do illumination correction and other preprocessing first.
 
 ## Measure one image
 
@@ -47,13 +47,12 @@ if digest != SHA256:
     raise RuntimeError(f"demo file checksum mismatch: {path} has {digest}")
 
 demo = np.load(path)
-image = demo["pixels"] / 65535  # (1, 3, 512, 512), uint16 -> [0, 1]
+image = demo["pixels"]  # (1, 3, 512, 512), uint16
 masks = np.stack([demo["nuclei"], demo["cells"]], axis=1)  # (1, 2, 512, 512)
 
 config = make_featurizer_config(
     ["DNA", "ER", "Mito"],
     objects=["nuclei", "cells"],
-    correlation_costes_params={"scale_max": 65535},  # what you divided by, e.g. 65535, 4095 or 255
 )
 data, columns, rows = featurize(image, masks, config)
 
@@ -86,7 +85,7 @@ nuclei = df.xs("nuclei", level="object")
 Stack the channels of one field on a new first axis, add the batch axis, and do the same for each mask type. Overlay a mask on its image once to check the orientation, because a transposed square mask is not caught.
 
 ```python notest
-image = np.stack([dna, er, mito])[None] / 65535  # (1, C, Y, X)
+image = np.stack([dna, er, mito])[None]  # (1, C, Y, X), as read from the files
 masks = np.stack([nuclei_labels, cell_labels])[None]  # (1, M, Y, X)
 ```
 
