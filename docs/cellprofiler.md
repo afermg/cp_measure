@@ -60,7 +60,7 @@ config = make_featurizer_config(
 # data, columns, rows = featurize(images, masks, config)
 ```
 
-Since cp_measure 0.4.3, granularity resamples exactly by default; earlier cp_measure values and CellProfiler's need `resampling="cellprofiler"`.
+Since the next release, granularity resamples exactly by default; earlier cp_measure values and CellProfiler's need `resampling="cellprofiler"`.
 
 If you enabled radial Zernikes in CellProfiler, use `radial_zernikes_params={"legacy_boundary": True}` instead of turning them off.
 
