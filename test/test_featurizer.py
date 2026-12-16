@@ -128,6 +128,33 @@ def test_float_default_requires_scale(image, masks):
         featurize(image, masks, make_featurizer_config(["DNA", "ER"]))
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_unsigned_image_scaled_like_cellprofiler(masks, dtype):
+    # CellProfiler divides by the dtype maximum on load and keeps it as the Costes scale.
+    scale = np.iinfo(dtype).max
+    image = np.random.default_rng(0).integers(0, scale, (1, 2, 64, 64), dtype)
+    before = image.copy()
+    data, columns, _ = featurize(image, masks, make_featurizer_config(["DNA", "ER"]))
+    config = make_featurizer_config(
+        ["DNA", "ER"], correlation_costes_params={"scale_max": int(scale)}
+    )
+    expected, expected_columns, _ = featurize(
+        np.divide(image, scale, dtype=np.float32), masks, config
+    )
+    assert columns == expected_columns
+    np.testing.assert_array_equal(data, expected)
+    np.testing.assert_array_equal(image, before)
+
+
+def test_unsigned_image_rejects_other_scale(masks):
+    image = np.zeros((1, 2, 64, 64), np.uint16)
+    config = make_featurizer_config(
+        ["DNA", "ER"], correlation_costes_params={"scale_max": 4095}
+    )
+    with pytest.raises(ValueError, match="divided by 65535"):
+        featurize(image, masks, config)
+
+
 @pytest.mark.parametrize(
     "n_channels, names", [(2, ["ch0", "ch1"]), (12, ["ch00", "ch11"])]
 )

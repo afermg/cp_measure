@@ -560,7 +560,11 @@ def featurize(
     Parameters
     ----------
     image : numpy.ndarray
-        ``(B, C, Y, X)`` or ``(B, C, Z, Y, X)`` (see ``is_3d``).
+        ``(B, C, Y, X)`` or ``(B, C, Z, Y, X)`` (see ``is_3d``). Unsigned integer
+        images are divided by their dtype maximum (255 for uint8, 65535 for uint16)
+        as CellProfiler does on load, and that maximum is the Costes ``scale_max``.
+        Float images are measured as given; for Costes, pass the value you divided
+        them by as ``scale_max``. The caller's array is never modified.
     masks : numpy.ndarray
         ``(B, M, Y, X)`` or ``(B, M, Z, Y, X)``; integer labels, background 0.
         With ``is_3d=True``, all five axes are required. Batch size and spatial
@@ -602,6 +606,7 @@ def featurize(
         config = make_featurizer_config()
     else:
         _validate_enabled_features(config)
+    image, config = _scale_unsigned(image, config)
     channels, objects = _resolve_names(config, image.shape[1])
     if (
         not channels
@@ -693,6 +698,26 @@ def featurize(
         data[start : start + len(block)] = block
         start += len(block)
     return data, columns, all_rows
+
+
+def _scale_unsigned(image: np.ndarray, config: dict) -> tuple[np.ndarray, dict]:
+    """Divide unsigned images by their dtype maximum, as CellProfiler does on load.
+
+    The maximum also becomes the Costes scale, so the caller passes no ``scale_max``.
+    """
+    if image.dtype.kind != "u":
+        return image, config
+    scale = int(np.iinfo(image.dtype).max)
+    costes = config.get("correlation_costes_params", {})
+    if costes.get("scale_max", scale) != scale:
+        raise ValueError(
+            f"{image.dtype} images are divided by {scale}; to use "
+            f"scale_max={costes['scale_max']}, pass float images divided by it"
+        )
+    config = {**config, "correlation_costes_params": {**costes, "scale_max": scale}}
+    # ponytail: one float32 copy of the whole batch (2x a uint16 input); convert per
+    # item in _featurize_batch if that peak matters.
+    return np.divide(image, scale, dtype=np.float32), config
 
 
 def _validate_batch_inputs(image: np.ndarray, masks: np.ndarray, is_3d: bool) -> None:
