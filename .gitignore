@@ -12,3 +12,7 @@ src/cp_measure/_version.py
 .coverage
 .coverage.*
 coverage.xml
+
+# docs build output
+docs/_build/
+docs/generated/

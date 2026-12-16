@@ -51,7 +51,9 @@ def numba_function(name):
 @pytest.mark.filterwarnings("error::RuntimeWarning")
 def test_pearson_degeneracy_both_directions(dtype, accelerator):
     if accelerator and JIT_DISABLED:
-        pytest.skip("uncompiled numba code warns on 0/0, compiled code does not")
+        # Uncompiled numba code warns on 0/0 in the other coefficients of the shared
+        # kernel, compiled code does not. The values must hold either way.
+        warnings.simplefilter("ignore", RuntimeWarning)
     neighbor = np.nextafter(dtype(0.1), dtype(0))
     tiny = np.finfo(dtype).tiny
     first = np.array([[neighbor, 0.1, 0.1, 0, 1, 2, 3, 0, tiny]], dtype=dtype)
