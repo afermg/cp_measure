@@ -75,3 +75,52 @@ def test_mad_and_ties_are_independent(accelerator):
     _, cols, rows = native_columns(labels, pixels, tied["Intensity_MedianIntensity"])
     np.testing.assert_equal(labels[rows, cols], [1, 2])
     np.testing.assert_equal(pixels[rows, cols], [4, 4])
+
+
+@pytest.mark.parametrize("volume", [False, True])
+@pytest.mark.parametrize(
+    "ordinary_mad,indexed_maximum",
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_independent_featurizer_controls(
+    accelerator, volume, ordinary_mad, indexed_maximum
+):
+    from scipy import ndimage
+
+    pixels = np.random.default_rng(14).integers(1, 5, (4, 8)).astype(np.float32)
+    labels = np.tile(np.array([1, 2], np.int32), (4, 4))
+    pixels[0, :5] = [0, 1, 2, 3, 5]
+    labels[0, :5] = 3
+    labels[2, 1:3] = [0, 4]
+    pixels[2, 2] = np.nan
+    if volume:
+        pixels, labels = pixels.reshape(2, 2, 8), labels.reshape(2, 2, 8)
+    params = dict(ordinary_mad=ordinary_mad, indexed_maximum=indexed_maximum)
+    config = featurizer_config(["P"], "intensity", legacy=True, intensity_params=params)
+    data, names, rows = featurize(
+        pixels[None, None], labels[None, None], config, is_3d=volume
+    )
+    stock = get_core_measurements()["intensity"](labels, pixels, legacy=True)
+    finite = (labels > 0) & np.isfinite(pixels)
+    positions = ndimage.maximum_position(pixels[finite], labels[finite], [1, 2, 3])
+    coords = np.unravel_index(np.flatnonzero(finite)[np.ravel(positions)], pixels.shape)
+    expected = dict(stock)
+    if indexed_maximum:
+        for axis, values in zip("XYZ", reversed(coords)):
+            expected[f"Location_MaxIntensity_{axis}"] = np.r_[values, 0]
+    if ordinary_mad:
+        expected["Intensity_MADIntensity"] = np.array(
+            [
+                np.median(
+                    abs(
+                        pixels[labels == label].astype(float)
+                        - stock["Intensity_MedianIntensity"][label - 1]
+                    )
+                )
+                for label in [1, 2, 3]
+            ]
+            + [0]
+        )
+    assert [row[2] for row in rows] == [1, 2, 3, 4]
+    for key, values in expected.items():
+        np.testing.assert_array_equal(data[:, names.index(key + "__P")], values)

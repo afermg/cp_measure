@@ -190,7 +190,7 @@ def _interp_pos(n, frac, legacy):
 
 
 @njit(cache=True, nogil=True)
-def segment_quantiles(values, seg0, counts, n, mad_frac, legacy):
+def segment_quantiles(values, seg0, counts, n, mad_frac, legacy, ordinary_mad=False):
     """Per-segment quartiles/median + MAD via scatter-into-segments + selection.
 
     Builds CSR offsets from ``counts``, scatters values into one flat buffer,
@@ -234,7 +234,8 @@ def segment_quantiles(values, seg0, counts, n, mad_frac, legacy):
         med[k] = part[l2] * (1.0 - f2) + part[h2] * f2
         uq[k] = part[l3] * (1.0 - f3) + part[h3] * f3
         ad = np.abs(seg - med[k])
-        lm, hm, fm = _interp_pos(cnt, mad_frac if legacy else 0.5, legacy)
+        legacy_mad = legacy and not ordinary_mad
+        lm, hm, fm = _interp_pos(cnt, mad_frac if legacy_mad else 0.5, legacy_mad)
         part = np.partition(ad, np.unique(np.array([lm, hm])))
         mad[k] = part[lm] * (1.0 - fm) + part[hm] * fm
     return lq, med, uq, mad

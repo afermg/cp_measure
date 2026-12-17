@@ -4,13 +4,24 @@ orphan: true
 
 # Replaying Shata intensity measurements
 
-Use `intensity_params={"legacy": True}` for CellProfiler's `n*q` quartiles. It does **not** reproduce every intensity feature of CellProfiler `f4f7a371`. For a finite, unmasked 2D plane, the [read-only recipe](../../benchmarks/shata_intensity.py) takes its mask, normalized pixels and the legacy median vector (sorted present IDs) and returns **MAD, max X, max Y**. Max Z is already zero. Nothing is changed in the original profile.
+For the fixed-mask CellProfiler `f4f7a371` comparison, pass `legacy=True` and `intensity_params={"ordinary_mad": True, "indexed_maximum": True, "ieee_zero_mass": True}` to `make_featurizer_config`. Both backends also accept these three keywords directly on `get_intensity`. Each defaults to `False`; setting `legacy=True` alone does not enable them.
 
-- **MAD:** the pin takes the ordinary median of deviations about its `n*q` median. For `[0,1,2,3,5]` the default CPM median/MAD is `2/1`, historical CPM and native 4.2.8 give `2.5/2`, and the pin gives `2.5/1.5`. Neither CPM switch alone selects the last pair.
+- **MAD:** `ordinary_mad` changes only the reduction of deviations, not the center or quartiles. For `[0,1,2,3,5]` the default CPM median/MAD is `2/1`, historical CPM and native 4.2.8 give `2.5/2`, and `legacy=True, ordinary_mad=True` gives the pin's `2.5/1.5`.
 - **Maximum location:** apply `scipy.ndimage.maximum_position` once to the original-dtype foreground vector, with all positive labels and their index vector together. Map the returned offsets back to field coordinates; do not crop each object or use `argmax`. In the two-label synthetic control the second object's maxima have flat offsets 1, 7 and 13: native 4.2.8 selected 1, the pin selected 7, and both CPM backends selected 13. This is a tie, not an axis swap. For exact replay, use the producer's NumPy/SciPy builds, not a universal first/last rule.
 - **Mass displacement:** retain the existing widened sums (#256); there is no precision setting to add. Zero total intensity is a separate case: both native versions agree on the signed division described in the intensity notes. It is opt-in and not the explanation for the historical Shata residuals.
 
-## Fixed-input check
+## Direct featurizer check
+
+The [intensity-only check](../../benchmarks/shata_intensity_dispatch.py) measures both complete fields with the options above and edge features enabled. It compares every returned column by original object ID across Cells, Cytoplasm and Nuclei and all five channels. No profile values are replaced. These are supplied masks, not a segmentation or full-profile comparison.
+
+| Field | All intensity/location values | Outside `atol=1e-7, rtol=1e-5` | Exact MAD/X/Y |
+| --- | ---: | ---: | ---: |
+| AASDHPPT_02 | 5,040 | 0 | 720 / 720 |
+| CES4A_02 | 156,555 | 0 | 22,365 / 22,365 |
+
+Reproduce with `python benchmarks/shata_intensity_dispatch.py "$ROOT" numpy AASDHPPT_02 CES4A_02`, then repeat with `numba`. Both backends (compiled Numba 0.68.1) gave the counts above on the comparison host with NumPy 2.5.5/SciPy 1.18.1. NumPy dispatch also passed in the producer environment (NumPy 2.5.4/SciPy 1.18.1; Numba not installed). Indexed ties use the installed SciPy/NumPy sort, not an emulation of a particular release. Keep the full field, foreground order and float32 pixel dtype; do not assume the same choice on different builds or other fields.
+
+## Earlier diagnostic check (options off)
 
 Compared `2191841` to `mask-main` (supplied masks, not published segmentation profiles) for `AASDHPPT_01`, `AASDHPPT_02`, `ACOT11_01`: all five channels, Cells/Cytoplasm/Nuclei, 5,400 object/channel rows per feature, matched by `ObjectNumber`. The pilot's raw and label gates verified the independent repack; use uint16 → float32 / 65535. Counts outside `atol=1e-8, rtol=1e-6`:
 
