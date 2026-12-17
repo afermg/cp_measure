@@ -101,8 +101,8 @@ Other differences are rounding only.
 
 ### Texture
 
-| Case                                                  | CellProfiler 4.2.8                                                                                                                                    | cp_measure   | To match CellProfiler                                            |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------------------------------------- |
+| Case                                                                               | CellProfiler 4.2.8                                                                                                                                    | cp_measure                                               | To match CellProfiler                                                                                      |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Undefined object texture: any direction lacks nonzero pairs at the requested scale | Stores 0 for every non-finite value ([source](https://github.com/CellProfiler/CellProfiler/blob/v4.2.8/cellprofiler/modules/measuretexture.py#L656)). | Returns NaN for all directions of the object by default. | `texture_params={"empty_pair_policy": "zero"}` reports 0 only for empty pairs; missing labels stay absent. |
 
 Values are otherwise identical for float input.
