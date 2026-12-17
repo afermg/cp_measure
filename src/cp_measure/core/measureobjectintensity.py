@@ -143,6 +143,8 @@ def get_intensity(
     pixels: NDArray[numpy.floating],
     edge_measurements: bool = True,
     legacy: bool = False,
+    *,
+    ieee_zero_mass: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object intensity features.
 
@@ -163,6 +165,10 @@ def get_intensity(
         When True, reproduce the original cp_measure / CellProfiler behavior:
         quartiles at ``n*q`` and MAD as the ``(1/ndim)``-quantile of
         ``|x - median(x)|``. All other features are unaffected.
+    ieee_zero_mass : bool, default False
+        At zero total intensity, divide each weighted coordinate sum by zero
+        as CellProfiler does (signed infinity or NaN). By default all three
+        centroid coordinates and the displacement are NaN in this case.
     """
     # Labels and pixels must match in shape and rank; no implicit mask
     # broadcasting over a 3D stack (mirrors the numba backend and the to_bzyx
@@ -241,7 +247,7 @@ def get_intensity(
 
         # Positions / centroids on the bbox crop, then shift by the bbox offset.
         # On a tie, keep the LAST max pixel in C (raster) order, matching
-        # CellProfiler / scipy.ndimage.maximum_position and the numba backend
+        # the numba backend, not necessarily CellProfiler's indexed SciPy call
         # (segment_moments uses >=). numpy.argmax returns the FIRST, so index the
         # reversed array; on real continuous data (no ties) the two coincide.
         coords = numpy.argwhere(finite)
@@ -256,6 +262,9 @@ def get_intensity(
         cm = coords.mean(axis=0)
         if integrated != 0:
             cmi = (coords * vals[:, numpy.newaxis]).sum(axis=0) / integrated
+        elif ieee_zero_mass:
+            with numpy.errstate(invalid="ignore", divide="ignore"):
+                cmi = (coords * vals[:, numpy.newaxis]).sum(axis=0) / integrated
         else:
             cmi = numpy.full(coords.shape[1], numpy.nan)
         cmi_z[out_i] = cmi[0]

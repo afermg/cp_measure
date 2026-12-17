@@ -365,6 +365,7 @@ def fill_intensity_2d(
     floating,
     chunk,
     out,
+    ieee_zero_mass,
 ):
     """Fill ``out[:, :n]`` with the intensity features of one 2D image ``pixels``
     measured with the mask of the layout (:func:`intensity_layout_2d`); ``floating``
@@ -481,7 +482,7 @@ def fill_intensity_2d(
         )
         cm_x = sum_x / nv
         cm_y = sum_y / nv
-        mass = total if total != 0 else np.nan
+        mass = total if total != 0 or ieee_zero_mass else np.nan
         cmi_x = sum_xi / mass
         cmi_y = sum_yi / mass
         cmi_z = 0.0 / mass

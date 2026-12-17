@@ -430,7 +430,8 @@ def test_numba_intensity_batch_passes_views(monkeypatch, shape, container):
         masks, pixels = tuple(masks), tuple(pixels)
     seen = []
 
-    def volume(mask, image, *args, spatial_ndim):
+    def volume(mask, image, *args, spatial_ndim, ieee_zero_mass):
+        assert not ieee_zero_mass
         i = int(image.flat[0])  # batches run on threads: identify the item by value
         assert spatial_ndim == pixels[i].ndim
         assert np.shares_memory(mask, masks[i])
