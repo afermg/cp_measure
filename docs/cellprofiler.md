@@ -103,7 +103,7 @@ Other differences are rounding only.
 
 | Case                                                  | CellProfiler 4.2.8                                                                                                                                    | cp_measure   | To match CellProfiler                                            |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------------------------------------- |
-| Undefined values, e.g. objects smaller than the scale | Stores 0 for every non-finite value ([source](https://github.com/CellProfiler/CellProfiler/blob/v4.2.8/cellprofiler/modules/measuretexture.py#L656)). | Returns NaN. | No option. Replace NaN with 0 in the texture columns afterwards. |
+| Undefined object texture: any direction lacks nonzero pairs at the requested scale | Stores 0 for every non-finite value ([source](https://github.com/CellProfiler/CellProfiler/blob/v4.2.8/cellprofiler/modules/measuretexture.py#L656)). | Returns NaN for all directions of the object by default. | `texture_params={"empty_pair_policy": "zero"}` reports 0 only for empty pairs; missing labels stay absent. |
 
 Values are otherwise identical for float input.
 
@@ -175,7 +175,7 @@ Other differences are rounding only. Keep Manders and RWC at their default `prec
 
 ## Before profiling
 
-Where CellProfiler stores 0 and cp_measure returns NaN, e.g. texture of objects smaller than the scale or neighbors without a second neighbor, fill the NaN with 0 to get CellProfiler's values.
+For undefined object texture, use the empty-pair option above rather than filling NaNs in the output table. Neighbors without a second neighbor are a separate case where CellProfiler stores 0 and cp_measure returns NaN.
 
 ## Feature names
 
