@@ -1344,7 +1344,7 @@ def compat_search(f, s, a, b, scale, round1, round2):
 
 
 @njit(cache=True, nogil=True)
-def compat_label_sums(first, second, labels, count, thr1, thr2):
+def compat_label_sums(first, second, labels, count, thr1, thr2, inclusive=False):
     """Per-label sums over the flattened image for :func:`compat_search`'s
     thresholds: ``(num1, den1, num2, den2, joint)``. ``den``/``num`` sum the
     above-threshold and jointly-above pixels in raster order, as
@@ -1364,7 +1364,8 @@ def compat_label_sums(first, second, labels, count, thr1, thr2):
             den1[k] += x
         if y >= thr2:
             den2[k] += y
-        if x > thr1 and y > thr2:
+        both_above = (x >= thr1 and y >= thr2) if inclusive else (x > thr1 and y > thr2)
+        if both_above:
             num1[k] += x
             num2[k] += y
             joint = True

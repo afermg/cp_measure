@@ -171,6 +171,14 @@ def _manders_pair(
     return M1, M2
 
 
+def _overlap_intersection(fi, si, thr, precision):
+    tff = _percentage_threshold(fi, thr, precision)
+    tss = _percentage_threshold(si, thr, precision)
+    if not (numpy.isfinite(tff) and numpy.isfinite(tss)):
+        return None
+    return (fi >= tff) & (si >= tss)
+
+
 def _overlap_pair(
     fi: NDArray[numpy.floating],
     si: NDArray[numpy.floating],
@@ -179,11 +187,9 @@ def _overlap_pair(
     precision: Precision = "input",
 ) -> tuple[float, float, float]:
     fi, si = promote_float_pixels(fi, precision), promote_float_pixels(si, precision)
-    tff = _percentage_threshold(fi, thr, precision)
-    tss = _percentage_threshold(si, thr, precision)
-    if not (numpy.isfinite(tff) and numpy.isfinite(tss)):  # as in _manders_pair
+    combined = _overlap_intersection(fi, si, thr, precision)
+    if combined is None:
         return numpy.nan, numpy.nan, numpy.nan
-    combined = (fi >= tff) & (si >= tss)
     if not combined.any():
         return 0.0, 0.0, 0.0
     fi_t = fi[combined]
@@ -950,6 +956,7 @@ def get_correlation_costes(
     scipy_ties: bool = False,
     precision: Precision = "float64",
     scope: str = "object",
+    joint_cutoff: str = "strict",
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Costes coefficients with an explicit acquisition grid.
 
@@ -997,15 +1004,19 @@ def get_correlation_costes(
     image-scope Faster search.
     To reproduce the tested CellProfiler 4.2.8 workflow, combine ``scope="image"``
     and ``precision="input"`` with matching normalized float32 inputs and scale.
+    For image-scope input-precision Faster measurements, ``joint_cutoff="inclusive"``
+    includes equality in both numerator comparisons (CP f4f7a371). It does not
+    change the fitted thresholds, inclusive denominators, or division policy.
     Image masks/cropping and bitwise reproducibility across platforms are not
     provided. See the measurement notes for the validated reference environment.
     """
     validate_precision(precision)
+    _validate_joint_cutoff(joint_cutoff, scope, precision, fast_costes)
     if scope not in ("object", "image"):
         raise ValueError("scope must be 'object' or 'image'")
     if precision == "input":
         return _input_precision_costes(
-            pixels_1, pixels_2, masks, scale_max, fast_costes, scope
+            pixels_1, pixels_2, masks, scale_max, fast_costes, scope, joint_cutoff
         )
     first, second, scale = _prepare_costes_inputs(pixels_1, pixels_2, scale_max)
     masks = numpy.asarray(masks)
@@ -1119,7 +1130,22 @@ def _reemit_warnings(recorded) -> None:
             seen.add(identity)
 
 
-def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
+def _validate_joint_cutoff(cutoff, scope, precision, mode):
+    if cutoff not in ("strict", "inclusive"):
+        raise ValueError("joint_cutoff must be 'strict' or 'inclusive'")
+    if cutoff == "inclusive" and (scope, precision, mode) != (
+        "image",
+        "input",
+        M_FASTER,
+    ):
+        raise ValueError(
+            "inclusive joint_cutoff requires scope='image', precision='input', Faster"
+        )
+
+
+def _input_precision_costes(
+    pixels_1, pixels_2, masks, scale_max, mode, scope, joint_cutoff
+):
     from cp_measure.core._costes_compat import image_costes
 
     *prepared, masks, scale = _input_precision_pixels(
@@ -1128,7 +1154,9 @@ def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always", RuntimeWarning)
         if scope == "image":
-            first_values, second_values = image_costes(*prepared, masks, scale, mode)
+            first_values, second_values = image_costes(
+                *prepared, masks, scale, mode, inclusive=joint_cutoff == "inclusive"
+            )
         else:
             count = int(masks.max(initial=0))
             first_values = numpy.full(count, numpy.nan)
@@ -1177,9 +1205,14 @@ def get_correlation_overlap(
     thr: int = 15,
     *,
     precision: Precision = "input",
+    empty_intersection: str = "object",
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
+    ``empty_intersection="object_set"`` returns NaN for a valid object without
+    jointly selected pixels if another object has any. If none do, valid empty
+    intersections return zero. Missing labels/data remain NaN in this mode.
+    The default (``"object"``) handles each object independently.
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
     For floating-point inputs, ``precision="input"`` (default) keeps thresholds,
     comparisons and float32 products in the pixel dtype, as CellProfiler does,
@@ -1193,22 +1226,47 @@ def get_correlation_overlap(
     sums, regardless of ``precision``, to prevent integer overflow.
     """
     validate_precision(precision)
+    if empty_intersection not in ("object", "object_set"):
+        raise ValueError("empty_intersection must be 'object' or 'object_set'")
     _check_shapes(pixels_1, pixels_2, masks)
     overlap_list: list[float] = []
     k1_list: list[float] = []
     k2_list: list[float] = []
     for fi, si in _iter_label_pixels(pixels_1, pixels_2, masks):
         if fi is None or si is None or fi.size == 0:
-            overlap_list.append(0.0)
-            k1_list.append(0.0)
-            k2_list.append(0.0)
-            continue
-        overlap, K1, K2 = _overlap_pair(fi, si, thr, precision=precision)
+            overlap = K1 = K2 = 0.0
+        else:
+            overlap, K1, K2 = _overlap_pair(fi, si, thr, precision=precision)
         overlap_list.append(overlap)
         k1_list.append(K1)
         k2_list.append(K2)
-    return {
+    results = {
         F_OVERLAP_FORMAT: _values(overlap_list),
         f"{F_K_FORMAT}_1": _values(k1_list),
         f"{F_K_FORMAT}_2": _values(k2_list),
     }
+    if empty_intersection == "object_set":
+        _apply_empty_intersections(results, pixels_1, pixels_2, masks, thr, precision)
+    return results
+
+
+def _apply_empty_intersections(results, first, second, labels, thr, precision):
+    """Only amend empty selections; do not reinterpret any computed coefficient."""
+    missing = numpy.zeros(len(next(iter(results.values()))), bool)
+    selected = numpy.zeros_like(missing)
+    for index, (fi, si) in enumerate(_iter_label_pixels(first, second, labels)):
+        if fi is None or si is None or numpy.isnan(fi).any() or numpy.isnan(si).any():
+            missing[index] = True
+        else:
+            fi, si = (
+                promote_float_pixels(fi, precision),
+                promote_float_pixels(si, precision),
+            )
+            combined = _overlap_intersection(fi, si, thr, precision)
+            if combined is None:
+                missing[index] = True
+            else:
+                selected[index] = combined.any()
+    undefined = ~selected if selected.any() else missing
+    for values in results.values():
+        values[undefined] = numpy.nan

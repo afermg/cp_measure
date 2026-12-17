@@ -325,8 +325,9 @@ def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max)
 @pytest.mark.parametrize("mode", ["unordered", "ordered"])
 @pytest.mark.parametrize("dtype", [np.uint8, np.float32])
 @pytest.mark.parametrize("is_3d", [False, True])
+@pytest.mark.parametrize("joint_cutoff", ["strict", "inclusive"])
 def test_image_scope_costes_searches_once_for_all_mask_types(
-    monkeypatch, mode, dtype, is_3d
+    monkeypatch, mode, dtype, is_3d, joint_cutoff
 ):
     # The image-scope threshold depends on the image pair alone; one search per
     # pair serves every mask type, with the same values and Costes warnings.
@@ -335,7 +336,12 @@ def test_image_scope_costes_searches_once_for_all_mask_types(
     if dtype is not np.uint8:
         image = (image / 255).astype(dtype)
     image[0, 0] = 0  # a channel without signal: the reference's warnings
-    params = {"scale_max": 255, "scope": "image", "precision": "input"}
+    params = {
+        "scale_max": 255,
+        "scope": "image",
+        "precision": "input",
+        "joint_cutoff": joint_cutoff,
+    }
     cfg = config(costes_pair_mode=mode, correlation_costes_params=params)
     corr_feats = featurizer._collect_correlation_features(
         cfg, bulk.get_correlation_measurements(sanitize=False), len(CHANNELS)
