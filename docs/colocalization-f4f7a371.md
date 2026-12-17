@@ -6,7 +6,7 @@ orphan: true
 
 These are two independent opt-ins. Neither changes a default or a matching profile.
 
-* **Costes:** pass `joint_cutoff="inclusive"` to `get_correlation_costes` (or in
+- **Costes:** pass `joint_cutoff="inclusive"` to `get_correlation_costes` (or in
   `correlation_costes_params`) with `scope="image"`, `precision="input"` and
   `fast_costes="Faster"`. Use the acquisition scale, 65535 for this audit.
   In CP's `cellprofiler_library/functions/measurement.py`,
@@ -14,7 +14,7 @@ These are two independent opt-ins. Neither changes a default or a matching profi
   historical numerator intersects two `>` masks. Both denominators already use
   `>=`. The opt-in changes neither the `<` background search nor division by
   zero. NumPy, Numba and the shared multi-mask Numba fit support it.
-* **Overlap/K:** pass `empty_intersection="object_set"` to
+- **Overlap/K:** pass `empty_intersection="object_set"` to
   `get_correlation_overlap`. CP's `measure_overlap_coefficient_from_objects`
   returns zeros if **no object** has a joint pixel; otherwise it divides the
   per-label sums. An individual empty intersection then yields three `0/0`
@@ -32,14 +32,14 @@ positive object IDs checked against the pinned native `mask-main` profiles.
 Inputs were the repacked uint16 planes divided by 65535 in float32. Results
 refer only to these fields and this CP commit, not historical CP releases.
 
-| Compared with native | Coefficients | Finite outside tolerance | Nonfinite mismatches | Max finite absolute error |
-|---|---:|---:|---:|---:|
-| Costes, historical fit and strict numerator | 1,034,700 | 163,358 | 0 | 1 |
-| Costes, same fit and inclusive numerator | 1,034,700 | 0 | 0 | 0 |
-| NumPy Overlap/K, per-object empty rule | 1,552,050 | 0 | 9 | 4.44e-16 |
-| NumPy Overlap/K, object-set empty rule | 1,552,050 | 0 | 0 | 4.44e-16 |
-| Numba Overlap/K, per-object empty rule | 1,552,050 | 0 | 9 | 7.68e-6 |
-| Numba Overlap/K, object-set empty rule | 1,552,050 | 0 | 0 | 7.68e-6 |
+| Compared with native                        | Coefficients | Finite outside tolerance | Nonfinite mismatches | Max finite absolute error |
+| ------------------------------------------- | -----------: | -----------------------: | -------------------: | ------------------------: |
+| Costes, historical fit and strict numerator |    1,034,700 |                  163,358 |                    0 |                         1 |
+| Costes, same fit and inclusive numerator    |    1,034,700 |                        0 |                    0 |                         0 |
+| NumPy Overlap/K, per-object empty rule      |    1,552,050 |                        0 |                    9 |                  4.44e-16 |
+| NumPy Overlap/K, object-set empty rule      |    1,552,050 |                        0 |                    0 |                  4.44e-16 |
+| Numba Overlap/K, per-object empty rule      |    1,552,050 |                        0 |                    9 |                   7.68e-6 |
+| Numba Overlap/K, object-set empty rule      |    1,552,050 |                        0 |                    0 |                   7.68e-6 |
 
 Tolerance: `rtol=1e-5, atol=1e-7`, native on the right. The fused multi-mask
 Numba path reproduced both Costes rows across all 71 fields. Strict Costes had
