@@ -338,6 +338,20 @@ With `precision="float64"`, both backends widen float16/float32 inputs before th
 
 Higher precision does not recover acquisition information or establish biological accuracy. It reduces arithmetic rounding and float32 overflow/underflow, at the cost of float64 working buffers (eight bytes per promoted pixel, possibly alongside retained source arrays) and workload-dependent runtime. Numba batch promotion is per image, not a whole-batch float64 stack. Float64 mode intentionally does not reproduce all CellProfiler float32 outputs.
 
+### Granularity readback
+
+`readback="direct"` restores each reconstruction to the original image size at
+the reconstruction dtype **before** computing per-label means, as CellProfiler
+`f4f7a371` does. The default (`"optimized"`) can combine those operations in
+2D, which skips per-pixel rounding and can change small float32 spectrum values.
+For that CP version's readback and the settings used in the Shata audit, pass
+`granularity_params={"readback": "direct", "resampling": "cellprofiler", "precision": "input", "zero_signal_policy": "epsilon_floor"}`.
+These are independent options; direct readback alone does not change coordinates,
+widen the input, or floor zero means. Both backends use the NumPy/SciPy reference
+path in direct mode, including multi-mask featurization. This materializes the
+full-resolution reconstruction at every step and forgoes Numba's shared-mask
+optimization. It is a compatibility option, not a speed optimization.
+
 ### Selecting and recording precision
 
 Direct and bulk calls accept the option, for example `get_granularity(mask, pixels, precision="float64")`. Through the featurizer, use the existing per-feature parameter dictionaries:
