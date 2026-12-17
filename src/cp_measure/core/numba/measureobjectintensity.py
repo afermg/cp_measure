@@ -38,6 +38,7 @@ from cp_measure.core.measureobjectintensity import (
     STD_INTENSITY,
     STD_INTENSITY_EDGE,
     UPPER_QUARTILE_INTENSITY,
+    _indexed_maximum,
 )
 from cp_measure.core.numba._intensity import (
     N_BASE,
@@ -100,18 +101,36 @@ def _layout_2d(mask, edge):
     return intensity_layout_2d(mask, edge)
 
 
-def _intensity_2d(layout, pixels, edge, legacy, ieee_zero_mass):
+def _intensity_2d(
+    layout, masks, pixels, edge, legacy, ieee_zero_mass, ordinary_mad, indexed_maximum
+):
     """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
     pixels = native(pixels)
     floating = pixels.dtype.char in "efd"  # sums can cancel; integer sums are exact
     # Numba cannot lower float16 arrays; widen losslessly to float64.
-    if pixels.dtype == numpy.float16:
-        pixels = pixels.astype(numpy.float64)
+    kernel_pixels = (
+        pixels.astype(numpy.float64) if pixels.dtype == numpy.float16 else pixels
+    )
     nobj = layout[0].size - 1
     out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
     fill_intensity_2d(
-        *layout, pixels, legacy, edge, floating, numpy_sum_chunk(), out, ieee_zero_mass
+        *layout,
+        kernel_pixels,
+        legacy,
+        edge,
+        floating,
+        numpy_sum_chunk(),
+        out,
+        ieee_zero_mass,
+        ordinary_mad,
     )
+    if indexed_maximum:
+        _indexed_maximum(
+            masks,
+            pixels,
+            numpy.arange(1, nobj + 1),
+            out[_BASE_KEYS.index(f"{C_LOCATION}_{LOC_MAX_X}") : N_BASE],
+        )
     # The names and the buffer, one row per feature: no dict or copy per feature.
     return (_BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS), out
 
@@ -123,6 +142,8 @@ def get_intensity(
     legacy: bool = False,
     *,
     ieee_zero_mass: bool = False,
+    ordinary_mad: bool = False,
+    indexed_maximum: bool = False,
 ):
     """Per-object intensity features for 2D or 3D images, individually or in batches.
 
@@ -133,16 +154,30 @@ def get_intensity(
     ``legacy=True`` retains the original quartiles and rank-dependent MAD;
     a singleton-Z image uses the 3D convention. ``ieee_zero_mass=True`` divides
     weighted coordinate sums by zero at zero mass instead of masking all axes.
+    ``ordinary_mad`` and ``indexed_maximum`` have the NumPy backend's semantics.
     """
     return feature_dicts(
         _intensity_blocks(
-            masks, pixels, edge_measurements, legacy, ieee_zero_mass=ieee_zero_mass
+            masks,
+            pixels,
+            edge_measurements,
+            legacy,
+            ieee_zero_mass=ieee_zero_mass,
+            ordinary_mad=ordinary_mad,
+            indexed_maximum=indexed_maximum,
         )
     )
 
 
 def _intensity_blocks(
-    masks, pixels, edge_measurements=True, legacy=False, *, ieee_zero_mass=False
+    masks,
+    pixels,
+    edge_measurements=True,
+    legacy=False,
+    *,
+    ieee_zero_mass=False,
+    ordinary_mad=False,
+    indexed_maximum=False,
 ):
     """:func:`get_intensity` before the dict step: each 2D result is
     ``(names, (features, objects) array)`` (the featurizer's form), each volume's a
@@ -173,10 +208,13 @@ def _intensity_blocks(
             # rank 3 and keeps the 3D convention below.
             return _intensity_2d(
                 layouts[keys[i]],
+                mask_zyx[0],
                 pixels_zyx[0],
                 edge_measurements,
                 legacy,
                 ieee_zero_mass,
+                ordinary_mad,
+                indexed_maximum,
             )
         # Views, not whole-batch copies; native() fixes byte order for the kernels.
         mask_zyx, pixels_zyx = native(mask_zyx), native(pixels_zyx)
@@ -187,6 +225,8 @@ def _intensity_blocks(
             legacy,
             spatial_ndim=spatial_ndim,
             ieee_zero_mass=ieee_zero_mass,
+            ordinary_mad=ordinary_mad,
+            indexed_maximum=indexed_maximum,
         )
 
     # Volumes are independent and the segment kernels release the GIL, so
@@ -205,6 +245,8 @@ def _intensity_volume(
     *,
     spatial_ndim: int,
     ieee_zero_mass: bool = False,
+    ordinary_mad: bool = False,
+    indexed_maximum: bool = False,
 ) -> dict[str, NDArray[numpy.floating]]:
     """Intensity features for one ``(Z, Y, X)`` volume (a 2D image is ``Z == 1``).
 
@@ -234,6 +276,7 @@ def _intensity_volume(
     max_z = numpy.zeros(nobjects)
 
     floating = pixels.dtype.char in "efd"  # sums can cancel; integer sums are exact
+    original_pixels = pixels
     # Numba cannot lower float16 arrays; widen losslessly to float64.
     if pixels.dtype == numpy.float16:
         pixels = pixels.astype(numpy.float64)
@@ -307,7 +350,9 @@ def _intensity_volume(
             median_intensity,
             upper_quartile_intensity,
             mad_intensity,
-        ) = segment_quantiles(values, seg0, count, nobjects, 1.0 / spatial_ndim, legacy)
+        ) = segment_quantiles(
+            values, seg0, count, nobjects, 1.0 / spatial_ndim, legacy, ordinary_mad
+        )
         # Objects without a finite pixel keep NumPy's zeros (not 0/0 or +-inf).
         empty = count == 0
         for values_ in (
@@ -329,6 +374,11 @@ def _intensity_volume(
             max_z,
         ):
             values_[empty] = 0
+
+    if indexed_maximum:
+        _indexed_maximum(
+            masks, original_pixels, numpy.arange(1, nobjects + 1), (max_x, max_y, max_z)
+        )
 
     if edge_measurements:
         integrated_intensity_edge = numpy.zeros(nobjects)

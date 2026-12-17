@@ -137,6 +137,20 @@ def _interp(sorted_arr: numpy.ndarray, n: int, frac: float, legacy: bool) -> flo
     return float(sorted_arr[lo] * (1.0 - f) + sorted_arr[hi] * f)
 
 
+def _indexed_maximum(masks, pixels, object_ids, axes):
+    """Write XYZ locations from a single indexed reduction on finite foreground."""
+    finite = (masks > 0) & numpy.isfinite(pixels)
+    labels = masks[finite]
+    if not labels.size:
+        return
+    ids = numpy.unique(labels)
+    positions = scipy.ndimage.maximum_position(pixels[finite], labels, ids)
+    flat = numpy.flatnonzero(finite)[numpy.asarray(positions).ravel()]
+    rows = numpy.searchsorted(object_ids, ids)
+    for axis, coords in zip(axes, reversed(numpy.unravel_index(flat, masks.shape))):
+        axis[rows] = coords
+
+
 @batch_dispatch
 def get_intensity(
     masks: NDArray[numpy.integer],
@@ -145,6 +159,8 @@ def get_intensity(
     legacy: bool = False,
     *,
     ieee_zero_mass: bool = False,
+    ordinary_mad: bool = False,
+    indexed_maximum: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object intensity features.
 
@@ -169,6 +185,12 @@ def get_intensity(
         At zero total intensity, divide each weighted coordinate sum by zero
         as CellProfiler does (signed infinity or NaN). By default all three
         centroid coordinates and the displacement are NaN in this case.
+    ordinary_mad : bool, default False
+        Use the ordinary median of deviations from the selected median, even
+        with legacy quartiles. Does not change the median itself.
+    indexed_maximum : bool, default False
+        Select maximum coordinates with SciPy's indexed maximum_position on
+        the full finite foreground in pixel dtype, rather than last raster tie.
     """
     # Labels and pixels must match in shape and rank; no implicit mask
     # broadcasting over a 3D stack (mirrors the numba backend and the to_bzyx
@@ -242,8 +264,9 @@ def get_intensity(
         sorted_dev = numpy.sort(numpy.abs(vals - median))
         # MAD: legacy uses (1/ndim)-quantile of |x - median|; otherwise the
         # textbook median.
-        mad_frac = (1.0 / source_ndim) if legacy else 0.5
-        mad_intensity[out_i] = _interp(sorted_dev, n, mad_frac, legacy)
+        legacy_mad = legacy and not ordinary_mad
+        mad_frac = (1.0 / source_ndim) if legacy_mad else 0.5
+        mad_intensity[out_i] = _interp(sorted_dev, n, mad_frac, legacy_mad)
 
         # Positions / centroids on the bbox crop, then shift by the bbox offset.
         # On a tie, keep the LAST max pixel in C (raster) order, matching
@@ -254,10 +277,9 @@ def get_intensity(
         offset = numpy.array([s.start for s in sl], dtype=coords.dtype)
         coords = coords + offset
 
-        argmax = len(raw) - 1 - int(numpy.argmax(raw[::-1]))
-        max_z[out_i] = coords[argmax, 0]
-        max_y[out_i] = coords[argmax, 1]
-        max_x[out_i] = coords[argmax, 2]
+        if not indexed_maximum:
+            argmax = len(raw) - 1 - int(numpy.argmax(raw[::-1]))
+            max_z[out_i], max_y[out_i], max_x[out_i] = coords[argmax]
 
         cm = coords.mean(axis=0)
         if integrated != 0:
@@ -273,6 +295,11 @@ def get_intensity(
 
         diff = cmi - cm
         mass_displacement[out_i] = numpy.sqrt((diff * diff).sum())
+
+    if indexed_maximum:
+        _indexed_maximum(
+            masks, pixels, [label for label, _ in present], (max_x, max_y, max_z)
+        )
 
     result: dict[str, NDArray[numpy.floating]] = {
         f"{INTENSITY}_{INTEGRATED_INTENSITY}": integrated_intensity,

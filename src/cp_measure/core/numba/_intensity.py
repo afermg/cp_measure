@@ -299,7 +299,9 @@ def _kth_deviation(binned, starts, nbins, done, median, split, n, k):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def _order_stats(values, low, high, mean, legacy, starts, bins, binned, done):
+def _order_stats(
+    values, low, high, mean, legacy, ordinary_mad, starts, bins, binned, done
+):
     """Population std, lower quartile, median, upper quartile and MAD of ``values``
     (finite, with minimum ``low`` and maximum ``high``), with the NumPy reference's
     arithmetic: the quantiles interpolate between the same sorted values, and the std
@@ -341,7 +343,8 @@ def _order_stats(values, low, high, mean, legacy, starts, bins, binned, done):
         at(split)  # sorts the bin
         while split < starts[b + 1] and binned[split] < median:
             split += 1
-    # In 2D the MAD reads the deviations at the median's ranks.
+    if ordinary_mad:
+        q2_lo, q2_hi, q2_f = _interp_pos(n, 0.5, False)
     d_lo = _kth_deviation(binned, starts, nbins, sorted_bins, median, split, n, q2_lo)
     d_hi = d_lo
     if q2_hi != q2_lo:
@@ -366,6 +369,7 @@ def fill_intensity_2d(
     chunk,
     out,
     ieee_zero_mass,
+    ordinary_mad,
 ):
     """Fill ``out[:, :n]`` with the intensity features of one 2D image ``pixels``
     measured with the mask of the layout (:func:`intensity_layout_2d`); ``floating``
@@ -475,6 +479,7 @@ def fill_intensity_2d(
             high,
             mean,
             legacy,
+            ordinary_mad,
             starts,
             bins,
             binned,
