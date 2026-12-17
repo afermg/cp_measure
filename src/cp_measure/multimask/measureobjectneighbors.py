@@ -1,5 +1,7 @@
 """Measure adjacency and centroid distances for labeled objects."""
 
+from typing import Literal
+
 import numpy
 from numpy.typing import NDArray
 from scipy import ndimage, signal, sparse
@@ -39,6 +41,8 @@ def measureobjectneighbors(
     masks2: NDArray,
     distance_method: str = D_EXPAND,
     distance: int = 5,
+    *,
+    missing_neighbor_policy: Literal["nan", "zero"] = "nan",
 ) -> dict[str, NDArray]:
     """Measure neighbors between two equal-shaped 2D masks or 3D volumes.
 
@@ -46,6 +50,10 @@ def measureobjectneighbors(
     have one entry per distinct label in ``masks1``, in ascending label order.
     Closest-object numbers are original IDs from ``masks2``; zero means no
     such neighbor. Missing centroid distances and undefined angles are NaN.
+    With ``missing_neighbor_policy="zero"``, a missing first or second neighbor
+    gives zero for its distance, and a missing second neighbor gives zero for
+    the angle, as in CellProfiler. An undefined angle between two present
+    neighbors (coincident centroids) remains NaN.
     Angles are in degrees and distances are in pixels (voxels in 3D).
 
     The closest objects are ranked by original centroid distance regardless of
@@ -63,6 +71,8 @@ def measureobjectneighbors(
         raise ValueError("neighbor masks must have the same 2D or 3D shape")
     if distance_method not in D_ALL:
         raise ValueError(f"Unknown distance method: {distance_method}")
+    if missing_neighbor_policy not in ("nan", "zero"):
+        raise ValueError("missing_neighbor_policy must be 'nan' or 'zero'")
     if distance_method == D_WITHIN:
         if not isinstance(distance, (int, numpy.integer)) or distance < 0:
             raise ValueError("neighbor distance must be a non-negative integer")
@@ -76,16 +86,20 @@ def measureobjectneighbors(
         (labels, object_ids) if masks1 is masks2 else sanitize_masks(masks2)
     )
     nobjects = object_ids.size
+    missing = 0.0 if missing_neighbor_policy == "zero" else numpy.nan
+    available = neighbor_ids.size - int(same_objects)
     measurements = {
         M_NUMBER_OF_NEIGHBORS: numpy.zeros(nobjects),
         M_FIRST_CLOSEST_OBJECT_NUMBER: numpy.zeros(nobjects, dtype=numpy.int64),
-        M_FIRST_CLOSEST_DISTANCE: numpy.full(nobjects, numpy.nan),
+        M_FIRST_CLOSEST_DISTANCE: numpy.full(nobjects, missing),
         M_SECOND_CLOSEST_OBJECT_NUMBER: numpy.zeros(nobjects, dtype=numpy.int64),
-        M_SECOND_CLOSEST_DISTANCE: numpy.full(nobjects, numpy.nan),
-        M_ANGLE_BETWEEN_NEIGHBORS: numpy.full(nobjects, numpy.nan),
+        M_SECOND_CLOSEST_DISTANCE: numpy.full(nobjects, missing),
+        M_ANGLE_BETWEEN_NEIGHBORS: numpy.full(
+            nobjects, missing if available < 2 else numpy.nan
+        ),
         M_PERCENT_TOUCHING: numpy.zeros(nobjects),
     }
-    if nobjects and neighbor_ids.size > int(same_objects):
+    if nobjects and available > 0:
         object_centers = _centers(labels)
         neighbor_centers = object_centers if same_objects else _centers(neighbor_labels)
         _measure_centroid_neighbors(
