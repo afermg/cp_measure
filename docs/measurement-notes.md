@@ -52,9 +52,9 @@ Both intensity backends require matching label and image shapes. The NumPy funct
 
 Both backends sum an object's pixels in float64 whatever the pixel dtype, as CellProfiler's `scipy.ndimage.sum` does, so float32 images give the same intensity values on both, to float64 rounding.
 
-When an object's total intensity is zero, including positive and negative pixels that cancel exactly, its intensity-weighted centroid (`Location_CenterMassIntensity_X/Y/Z`) and `Intensity_MassDisplacement` are undefined, and both backends return NaN. CellProfiler 4.2.8 can return ±inf there.
+When finite pixels sum to zero, both backends return NaN for the three intensity-weighted centroid coordinates and `Intensity_MassDisplacement` by default. Opt in with `get_intensity(..., ieee_zero_mass=True)` or `intensity_params={"ieee_zero_mass": True}` to divide each weighted coordinate sum by the computed mass as CellProfiler does. On all-zero pixels this still gives NaN. With cancellation, individual coordinates can be signed infinity; displacement is NaN if any coordinate is NaN, otherwise infinity. This does not change filtering, empty-object behavior or nonzero-mass reductions.
 
-For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. CellProfiler 4.2.8 does the same only for objects of 16 pixels or fewer. NumPy previously selected the first one, so `Location_MaxIntensity_X/Y/Z` can change on tied inputs; the intensity value itself does not change.
+For tied maximum intensities, both backends report the last maximum pixel in raster (C) order. This need not be the pixel chosen by CellProfiler's indexed SciPy reduction. NumPy previously selected the first one; the intensity value itself does not change. See the [pinned intensity comparison and recipe](tutorials/shata-intensity.md).
 
 The Numba backend measures 2D images by reading the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.
 
