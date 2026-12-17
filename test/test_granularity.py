@@ -160,6 +160,45 @@ def test_cellprofiler_resampling_matches_cellprofiler_428(accelerator, shape):
     _assert_close(got, _cellprofiler_428(labels, pixels), accelerator)
 
 
+def test_direct_readback_before_label_mean(accelerator):
+    labels, pixels = _scene()
+    pixels = pixels.astype(numpy.float32)
+    params = dict(resampling="cellprofiler", element_size=2, granular_spectrum_length=4)
+    expected = _cellprofiler_428(labels, pixels, element_size=2, ng=4)
+    direct = granularity(labels, pixels, readback="direct", **params)
+    assert_results_equal(direct, expected)
+    default = granularity(labels, pixels, **params)
+    assert_results_equal(
+        default, granularity(labels, pixels, readback="optimized", **params)
+    )
+    assert any(not numpy.array_equal(default[key], direct[key]) for key in direct)
+
+    second = numpy.flip(labels, axis=1)
+    config = make_featurizer_config(
+        ["DNA"],
+        objects=["first", "second"],
+        granularity_params={**params, "readback": "direct"},
+        **{**ALL_OFF, "granularity": True},
+    )
+    data, columns, rows = featurize(
+        pixels[None, None], numpy.stack([labels, second])[None], config
+    )
+    references = {
+        "first": expected,
+        "second": _cellprofiler_428(second, pixels, element_size=2, ng=4),
+    }
+    for col, name in enumerate(columns):
+        key = name.removesuffix("__DNA")
+        numpy.testing.assert_array_equal(
+            data[:, col], [references[obj][key][label - 1] for _, obj, label in rows]
+        )
+
+
+def test_invalid_readback(accelerator):
+    with pytest.raises(ValueError, match="readback must be"):
+        granularity(*_scene(), readback="unknown")
+
+
 def test_exact_resampling_is_shift_equivariant(accelerator):
     # The background grid samples every 1 / (subsample_size * image_sample_size)
     # = 16 pixels, so moving an object and its surroundings by 16 pixels moves both
