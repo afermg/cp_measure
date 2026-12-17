@@ -124,6 +124,7 @@ def get_radial_distribution(
     *,
     center_tie_break: str = "first",
     accumulation_dtype: str = "float64",
+    include_bin_number: bool = False,
 ):
     """Radial intensity distribution (FracAtD / MeanFrac / RadialCV) per object.
 
@@ -134,9 +135,8 @@ def get_radial_distribution(
     ``bin_count`` must be a non-negative integer. Intensities are accumulated in
     float64. For unscaled bins with zero or NaN radius, nonempty measured entries
     use the NumPy reference and inherit its result or exception.
-    ``center_tie_break="global_quicksort"`` or ``accumulation_dtype="input"``
-    uses the full-field NumPy implementation. Use both to match CellProfiler
-    4.2.8; see the NumPy docstring for input and center selection details.
+    Non-default center, accumulation or BinNumber options use the full-field
+    NumPy implementation. See its docstring for the version-specific policies.
     """
     return feature_dicts(
         _radial_distribution_blocks(
@@ -147,6 +147,7 @@ def get_radial_distribution(
             maximum_radius,
             center_tie_break=center_tie_break,
             accumulation_dtype=accumulation_dtype,
+            include_bin_number=include_bin_number,
         )
     )
 
@@ -160,11 +161,16 @@ def _radial_distribution_blocks(
     *,
     center_tie_break="first",
     accumulation_dtype="float64",
+    include_bin_number=False,
 ):
     """:func:`get_radial_distribution` before the dict step: each measured 2D
     result is ``(names, (features, objects) array)`` (the featurizer's form). The
     NumPy fallback and 3D volumes give dicts, as :func:`get_radial_distribution`."""
-    if center_tie_break != "first" or accumulation_dtype != "float64":
+    if (
+        center_tie_break != "first"
+        or accumulation_dtype != "float64"
+        or include_bin_number
+    ):
         return _numpy_radial_distribution(
             labels,
             pixels,
@@ -173,6 +179,7 @@ def _radial_distribution_blocks(
             maximum_radius=maximum_radius,
             center_tie_break=center_tie_break,
             accumulation_dtype=accumulation_dtype,
+            include_bin_number=include_bin_number,
         )
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and numpy.ndim(labels) == 3 and labels.shape[0] != 1:
