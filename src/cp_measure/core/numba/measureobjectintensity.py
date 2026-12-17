@@ -100,7 +100,7 @@ def _layout_2d(mask, edge):
     return intensity_layout_2d(mask, edge)
 
 
-def _intensity_2d(layout, pixels, edge, legacy):
+def _intensity_2d(layout, pixels, edge, legacy, ieee_zero_mass):
     """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
     pixels = native(pixels)
     floating = pixels.dtype.char in "efd"  # sums can cancel; integer sums are exact
@@ -109,7 +109,9 @@ def _intensity_2d(layout, pixels, edge, legacy):
         pixels = pixels.astype(numpy.float64)
     nobj = layout[0].size - 1
     out = numpy.zeros((N_BASE + (N_EDGE if edge else 0), nobj))
-    fill_intensity_2d(*layout, pixels, legacy, edge, floating, numpy_sum_chunk(), out)
+    fill_intensity_2d(
+        *layout, pixels, legacy, edge, floating, numpy_sum_chunk(), out, ieee_zero_mass
+    )
     # The names and the buffer, one row per feature: no dict or copy per feature.
     return (_BASE_KEYS + _EDGE_KEYS if edge else _BASE_KEYS), out
 
@@ -119,6 +121,8 @@ def get_intensity(
     pixels,
     edge_measurements: bool = True,
     legacy: bool = False,
+    *,
+    ieee_zero_mass: bool = False,
 ):
     """Per-object intensity features for 2D or 3D images, individually or in batches.
 
@@ -127,12 +131,19 @@ def get_intensity(
     :func:`cp_measure.primitives.shapes.to_bzyx` for the accepted shapes.
     Labels must be contiguous ``1..N`` and match the pixels in shape and rank.
     ``legacy=True`` retains the original quartiles and rank-dependent MAD;
-    a singleton-Z image uses the 3D convention.
+    a singleton-Z image uses the 3D convention. ``ieee_zero_mass=True`` divides
+    weighted coordinate sums by zero at zero mass instead of masking all axes.
     """
-    return feature_dicts(_intensity_blocks(masks, pixels, edge_measurements, legacy))
+    return feature_dicts(
+        _intensity_blocks(
+            masks, pixels, edge_measurements, legacy, ieee_zero_mass=ieee_zero_mass
+        )
+    )
 
 
-def _intensity_blocks(masks, pixels, edge_measurements=True, legacy=False):
+def _intensity_blocks(
+    masks, pixels, edge_measurements=True, legacy=False, *, ieee_zero_mass=False
+):
     """:func:`get_intensity` before the dict step: each 2D result is
     ``(names, (features, objects) array)`` (the featurizer's form), each volume's a
     dict."""
@@ -165,11 +176,17 @@ def _intensity_blocks(masks, pixels, edge_measurements=True, legacy=False):
                 pixels_zyx[0],
                 edge_measurements,
                 legacy,
+                ieee_zero_mass,
             )
         # Views, not whole-batch copies; native() fixes byte order for the kernels.
         mask_zyx, pixels_zyx = native(mask_zyx), native(pixels_zyx)
         return _intensity_volume(
-            mask_zyx, pixels_zyx, edge_measurements, legacy, spatial_ndim=spatial_ndim
+            mask_zyx,
+            pixels_zyx,
+            edge_measurements,
+            legacy,
+            spatial_ndim=spatial_ndim,
+            ieee_zero_mass=ieee_zero_mass,
         )
 
     # Volumes are independent and the segment kernels release the GIL, so
@@ -187,6 +204,7 @@ def _intensity_volume(
     legacy: bool = False,
     *,
     spatial_ndim: int,
+    ieee_zero_mass: bool = False,
 ) -> dict[str, NDArray[numpy.floating]]:
     """Intensity features for one ``(Z, Y, X)`` volume (a 2D image is ``Z == 1``).
 
@@ -272,7 +290,7 @@ def _intensity_volume(
             cm_x = sx / cnt
             cm_y = sy / cnt
             cm_z = sz / cnt
-            mass = numpy.where(sumI != 0, sumI, numpy.nan)
+            mass = sumI if ieee_zero_mass else numpy.where(sumI != 0, sumI, numpy.nan)
             cmi_x = sxI / mass
             cmi_y = syI / mass
             cmi_z = szI / mass
