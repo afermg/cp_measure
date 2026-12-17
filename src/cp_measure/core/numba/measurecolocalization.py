@@ -319,6 +319,10 @@ def _featurize(
                     obj = ref_ind(p1, p2, m == (k + 1), **ind_kwargs)
                     for key in arrays:
                         arrays[key][k] = obj[key]
+        if kwargs.get("empty_intersection") == "object_set":
+            reference._apply_empty_intersections(
+                arrays, p1, p2, m, threshold, precision
+            )
         return arrays
 
     items = [(m, p1, p2) for (m, p1, _), (_, p2, _) in zip(first, second)]
@@ -634,6 +638,7 @@ def get_correlation_overlap(
     thr: int = 15,
     *,
     precision: Precision = "input",
+    empty_intersection: str = "object",
 ) -> dict[str, NDArray[numpy.float64]]:
     """Measure per-object overlap and k1/k2 coefficients.
 
@@ -645,8 +650,12 @@ def get_correlation_overlap(
     Integer and boolean inputs use their original values for thresholds and
     comparisons; selected pixels always widen to float64 before products and
     sums, regardless of ``precision``, to prevent integer overflow. Floating-point
-    behavior is unchanged.
+    behavior is unchanged. ``empty_intersection="object_set"`` uses the NumPy
+    API's empty-selection rule without replacing any selected object's result.
     """
+
+    if empty_intersection not in ("object", "object_set"):
+        raise ValueError("empty_intersection must be 'object' or 'object_set'")
 
     def build(res):
         return {
@@ -666,6 +675,7 @@ def get_correlation_overlap(
         reference.get_correlation_overlap_ind,
         thr=thr,
         precision=precision,
+        empty_intersection=empty_intersection,
     )
 
 
@@ -729,6 +739,7 @@ def get_correlation_costes(
     scipy_ties: bool = False,
     precision: Precision = "float64",
     scope: str = "object",
+    joint_cutoff: str = "strict",
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Costes coefficients using the current NumPy scale and warning contracts.
 
@@ -759,6 +770,7 @@ def get_correlation_costes(
     shared serial reference path. See the NumPy API for its contract.
     """
     validate_precision(precision)
+    reference._validate_joint_cutoff(joint_cutoff, scope, precision, fast_costes)
     if scope not in ("object", "image"):
         raise ValueError("scope must be 'object' or 'image'")
     if (
@@ -770,7 +782,7 @@ def get_correlation_costes(
         # final division runs under the caller's error policy.
         and numpy.geterr()["under"] == "ignore"
     ):
-        return _compat_image_costes(pixels_1, pixels_2, masks, scale_max)
+        return _compat_image_costes(pixels_1, pixels_2, masks, scale_max, joint_cutoff)
     if precision == "input" or scope == "image":
         return reference.get_correlation_costes(
             pixels_1,
@@ -782,6 +794,7 @@ def get_correlation_costes(
             scipy_ties=scipy_ties,
             precision=precision,
             scope=scope,
+            joint_cutoff=joint_cutoff,
         )
     if fast_costes not in (M_FASTER, M_FAST, M_ACCURATE):
         raise ValueError("Unknown Costes threshold-search mode")
@@ -919,21 +932,25 @@ def _costes_items(pixels_1, pixels_2, masks, scale_max):
     return items
 
 
-def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
+def _compat_image_costes(pixels_1, pixels_2, masks, scale_max, joint_cutoff):
     """CellProfiler-compatible image-wide Faster Costes, one image per thread.
 
     Images the kernel cannot decide like the reference go to the reference, which
     also emits its warnings. Results, warnings and errors follow batch order.
     """
     if not is_batch(masks):
-        shared = _compat_costes_shared([pixels_1], [pixels_2], [[masks]], scale_max)
+        shared = _compat_costes_shared(
+            [pixels_1], [pixels_2], [[masks]], scale_max, joint_cutoff
+        )
         return shared[0][0]()
     p1, p2, m = zip(*_costes_items(pixels_1, pixels_2, masks, scale_max))
-    shared = _compat_costes_shared(p1, p2, [[x] for x in m], scale_max)
+    shared = _compat_costes_shared(p1, p2, [[x] for x in m], scale_max, joint_cutoff)
     return [finish() for (finish,) in shared]
 
 
-def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
+def _compat_costes_shared(
+    pixels_1, pixels_2, mask_lists, scale_max, joint_cutoff="strict"
+):
     """:func:`_compat_image_costes` of several mask types per image pair: per pair,
     one function per mask in ``mask_lists[i]`` returning its ``{feature: values}``.
 
@@ -943,12 +960,19 @@ def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
     function is called, so the featurizer keeps them in family order.
     """
 
+    reference._validate_joint_cutoff(joint_cutoff, "image", "input", M_FASTER)
+
     def finish(item, sums):
         if isinstance(sums, Exception):
             raise sums
         if sums is None:
             return reference.get_correlation_costes(
-                *item, M_FASTER, scale_max=scale_max, precision="input", scope="image"
+                *item,
+                M_FASTER,
+                scale_max=scale_max,
+                precision="input",
+                scope="image",
+                joint_cutoff=joint_cutoff,
             )
         num1, den1, num2, den2, joint, constant = sums
         # The reference's warnings: SciPy's for a constant search background, then
@@ -976,7 +1000,7 @@ def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
 
         def compute(item):
             try:
-                return _compat_sums(*item, scale_max)
+                return _compat_sums(*item, scale_max, joint_cutoff == "inclusive")
             except Exception as error:  # raised by finish, in batch order
                 return [error] * len(item[2])
 
@@ -1037,7 +1061,7 @@ def _compat_search(first, second, scale):
     return search if decided else None
 
 
-def _compat_sums(pixels_1, pixels_2, masks, scale_max):
+def _compat_sums(pixels_1, pixels_2, masks, scale_max, inclusive):
     """Each mask's :func:`compat_label_sums` plus the search's ``constant`` flag,
     or ``None`` where the reference must measure it.
 
@@ -1061,6 +1085,8 @@ def _compat_sums(pixels_1, pixels_2, masks, scale_max):
         return [None] * len(masks)
     thr1, thr2, constant = search
     return [
-        (*compat_label_sums(first, second, x, n, thr1, thr2), constant) if n else None
+        (*compat_label_sums(first, second, x, n, thr1, thr2, inclusive), constant)
+        if n
+        else None
         for x, n in zip(labels, counts)
     ]
