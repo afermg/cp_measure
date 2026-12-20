@@ -21,30 +21,13 @@ pip install "cp-measure[numba]"
 
 ## Measure an image
 
-<details>
-<summary>Load the demo image: A subset of a cell painting image with DNA, ER and Mito channels and nucleus and cell masks</summary>
+The demo image is a crop of a Cell Painting image with DNA, ER and Mito channels and nucleus and cell masks:
 
 ```python
-import urllib.request
-from pathlib import Path
-
-import numpy as np
-
-url = "https://raw.githubusercontent.com/afermg/cp_measure/main/docs/_static/cpm_demo_v1.npz"
-path = Path.home() / ".cache" / "cp_measure" / "cpm_demo_v1.npz"
-if not path.exists():
-    path.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(url, path)
-
-demo = np.load(path)
-image = demo["pixels"]  # 1 image, 3 channels, 512 x 512 pixels
-masks = np.stack([demo["nuclei"], demo["cells"]], axis=1)  # 1 image, 2 masks
-```
-
-</details>
-
-```python continuation
+from cp_measure.examples import load_demo
 from cp_measure.featurizer import featurize, make_featurizer_config
+
+image, masks = load_demo()  # 1 image, 3 channels, 2 masks, 512 x 512 pixels
 
 config = make_featurizer_config(
     ["DNA", "ER", "Mito"],
