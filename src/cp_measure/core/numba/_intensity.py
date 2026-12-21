@@ -299,16 +299,16 @@ def _kth_deviation(binned, starts, nbins, done, median, split, n, k):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def _order_stats(values, low, high, mean, legacy, starts, bins, binned, done):
+def _order_stats(values, low, high, mean, starts, bins, binned, done):
     """Population std, lower quartile, median, upper quartile and MAD of ``values``
     (finite, with minimum ``low`` and maximum ``high``), with the NumPy reference's
     arithmetic: the quantiles interpolate between the same sorted values, and the std
     sums squared residuals in the given order. The work arrays are reused across
     objects; ``starts`` holds at least ``len(values) // 4 + 3`` entries."""
     n = values.shape[0]
-    q1_lo, q1_hi, q1_f = _interp_pos(n, 0.25, legacy)
-    q2_lo, q2_hi, q2_f = _interp_pos(n, 0.5, legacy)
-    q3_lo, q3_hi, q3_f = _interp_pos(n, 0.75, legacy)
+    q1_lo, q1_hi, q1_f = _interp_pos(n, 0.25)
+    q2_lo, q2_hi, q2_f = _interp_pos(n, 0.5)
+    q3_lo, q3_hi, q3_f = _interp_pos(n, 0.75)
     # A constant object (high == low) makes scale infinite; _bin then puts every value
     # in bin 0, which needs no sorting.
     nbins = n // 4 + 1
@@ -341,14 +341,15 @@ def _order_stats(values, low, high, mean, legacy, starts, bins, binned, done):
         at(split)  # sorts the bin
         while split < starts[b + 1] and binned[split] < median:
             split += 1
-    # In 2D the MAD reads the deviations at the median's ranks.
-    d_lo = _kth_deviation(binned, starts, nbins, sorted_bins, median, split, n, q2_lo)
+    # MAD: the ordinary median of the deviations, as NumPy's median.
+    m_lo, m_hi = (n - 1) // 2, n // 2
+    d_lo = _kth_deviation(binned, starts, nbins, sorted_bins, median, split, n, m_lo)
     d_hi = d_lo
-    if q2_hi != q2_lo:
+    if m_hi != m_lo:
         d_hi = _kth_deviation(
-            binned, starts, nbins, sorted_bins, median, split, n, q2_hi
+            binned, starts, nbins, sorted_bins, median, split, n, m_hi
         )
-    return np.sqrt(ss / n), lower, median, upper, d_lo * (1.0 - q2_f) + d_hi * q2_f
+    return np.sqrt(ss / n), lower, median, upper, (d_lo + d_hi) / 2
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -360,11 +361,11 @@ def fill_intensity_2d(
     run_len,
     on_edge,
     pixels,
-    legacy,
     edge,
     floating,
     chunk,
     out,
+    ieee_zero_mass,
 ):
     """Fill ``out[:, :n]`` with the intensity features of one 2D image ``pixels``
     measured with the mask of the layout (:func:`intensity_layout_2d`); ``floating``
@@ -473,7 +474,6 @@ def fill_intensity_2d(
             low,
             high,
             mean,
-            legacy,
             starts,
             bins,
             binned,
@@ -481,7 +481,7 @@ def fill_intensity_2d(
         )
         cm_x = sum_x / nv
         cm_y = sum_y / nv
-        mass = total if total != 0 else np.nan
+        mass = total if total != 0 or ieee_zero_mass else np.nan
         cmi_x = sum_xi / mass
         cmi_y = sum_yi / mass
         cmi_z = 0.0 / mass

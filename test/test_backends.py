@@ -5,7 +5,7 @@ from inspect import signature, unwrap
 
 import numpy as np
 import pytest
-from conftest import assert_results_equal, requires_numba
+from conftest import assert_results_equal, featurizer_config, requires_numba
 
 import cp_measure
 import cp_measure._detect
@@ -19,6 +19,7 @@ from cp_measure.core import (
     measureobjectsizeshape,
     measuretexture,
 )
+from cp_measure.featurizer import featurize
 from cp_measure.primitives import parallel
 from cp_measure.primitives.shapes import batch_dispatch
 
@@ -43,7 +44,7 @@ OPTIONS = {
 }
 # Parameter variants compared across backends, on top of each family's defaults.
 VARIANTS = {
-    "intensity": [{}, dict(legacy=True)],
+    "intensity": [{}, dict(edge_measurements=False)],
     "texture": [{}, dict(scale=1, gray_levels=8)],
     "granularity": [
         dict(subsample_size=1, image_sample_size=1),
@@ -384,17 +385,42 @@ def test_numba_selected_but_absent_raises(monkeypatch):
         get_core_measurements()
 
 
-def test_intensity_quantile_conventions(accelerator):
-    mask = np.ones((1, 4), np.int32)
-    pixels = np.array([[0.0, 1.0, 2.0, 3.0]])
-    intensity = get_core_measurements()["intensity"]
-    keys = [
-        f"Intensity_{q}Intensity" for q in ("LowerQuartile", "Median", "UpperQuartile")
-    ]
-    new = intensity(mask, pixels, edge_measurements=False)
-    legacy = intensity(mask, pixels, edge_measurements=False, legacy=True)
-    assert [new[k][0] for k in keys] == [0.75, 1.5, 2.25]  # numpy.percentile
-    assert [legacy[k][0] for k in keys] == [1.0, 2.0, 3.0]  # sorted[n * q]
+# Objects of 5, 6, 1, 2 and 3 pixels (odd and even counts, ties) and the
+# quartiles, median and MAD computed by hand from CellProfiler main (f4f7a371):
+# quantile q of n sorted values interpolates at position n * q, clamped to the
+# last value; the MAD is the ordinary median of |x - median|.
+QUANTILE_OBJECTS = [
+    [0, 1, 2, 3, 5],
+    [0, 1, 1, 3, 6, 10],
+    [7],
+    [2, 8],
+    [1, 4, 10],
+]
+QUANTILE_EXPECTED = {
+    "Intensity_LowerQuartileIntensity": [1.25, 1.0, 7.0, 5.0, 3.25],
+    "Intensity_MedianIntensity": [2.5, 3.0, 7.0, 8.0, 7.0],
+    "Intensity_UpperQuartileIntensity": [4.5, 8.0, 7.0, 8.0, 10.0],
+    "Intensity_MADIntensity": [1.5, 2.5, 0.0, 3.0, 3.0],
+}
+
+
+@pytest.mark.parametrize("shape", [(3, 6), (2, 3, 3)], ids=["2d", "3d"])
+def test_intensity_quantiles_match_cellprofiler(accelerator, shape):
+    labels = np.concatenate(
+        [[0], *([k + 1] * len(v) for k, v in enumerate(QUANTILE_OBJECTS))]
+    )
+    values = np.concatenate([[100.0], *map(np.asarray, QUANTILE_OBJECTS)])
+    order = np.random.default_rng(0).permutation(labels.size)  # unsorted pixels
+    labels = labels[order].astype(np.int32).reshape(shape)
+    pixels = values[order].reshape(shape)
+    result = get_core_measurements()["intensity"](labels, pixels)
+    config = featurizer_config(["P"], "intensity")
+    data, names, _ = featurize(
+        pixels[None, None], labels[None, None], config, is_3d=len(shape) == 3
+    )
+    for key, expected in QUANTILE_EXPECTED.items():
+        np.testing.assert_array_equal(result[key], expected, err_msg=key)
+        np.testing.assert_array_equal(data[:, names.index(key + "__P")], expected)
 
 
 def test_intensity_max_location_tie_keeps_last_raster_pixel(accelerator):
@@ -403,14 +429,6 @@ def test_intensity_max_location_tie_keeps_last_raster_pixel(accelerator):
     result = get_core_measurements()["intensity"](np.ones((4, 4), np.int32), pixels)
     assert result["Location_MaxIntensity_X"][0] == 3
     assert result["Location_MaxIntensity_Y"][0] == 2
-
-
-def test_intensity_singleton_z_keeps_3d_legacy_mad(accelerator):
-    mask = np.ones((2, 3), np.int32)
-    pixels = np.arange(6.0).reshape(mask.shape)
-    intensity = get_core_measurements(legacy=True)["intensity"]
-    assert intensity(mask, pixels)["Intensity_MADIntensity"] == [2.0]
-    assert intensity(mask[None], pixels[None])["Intensity_MADIntensity"] == [1.0]
 
 
 @requires_numba
@@ -430,9 +448,9 @@ def test_numba_intensity_batch_passes_views(monkeypatch, shape, container):
         masks, pixels = tuple(masks), tuple(pixels)
     seen = []
 
-    def volume(mask, image, *args, spatial_ndim):
+    def volume(mask, image, *args, ieee_zero_mass, indexed_maximum):
+        assert not (ieee_zero_mass or indexed_maximum)
         i = int(image.flat[0])  # batches run on threads: identify the item by value
-        assert spatial_ndim == pixels[i].ndim
         assert np.shares_memory(mask, masks[i])
         assert np.shares_memory(image, pixels[i])
         seen.append(i)
