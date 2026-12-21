@@ -28,6 +28,7 @@ def test_documented_cp_measure_names_exist():
         ["DNA", "ER"],
         correlation_costes_params={"scale_max": 255},
         sizeshape_params={"calculate_advanced": True},
+        radial_zernikes=True,
     )
     _, columns, _ = featurize(image, masks, config)
 

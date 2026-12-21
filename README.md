@@ -62,7 +62,7 @@ data, columns, rows = featurize(
 
 ## Documentation
 
-The [documentation](https://cp-measure.readthedocs.io) has tutorials and a list of every known [difference from CellProfiler 4.2.8](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html).
+The [documentation](https://cp-measure.readthedocs.io) has tutorials and a list of every known [difference from CellProfiler](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html), both CellProfiler 5 and 4.2.8.
 
 ## Citation
 

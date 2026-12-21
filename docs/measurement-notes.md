@@ -1,10 +1,10 @@
 # Measurement notes
 
-Implementation notes for contributors. For differences from CellProfiler 4.2.8 and how to match it, see [Differences from CellProfiler 4.2.8](cellprofiler.md).
+Implementation notes for contributors. For differences from CellProfiler 5 and 4.2.8 and how to match them, see [Differences from CellProfiler](cellprofiler.md).
 
 ## Matching CellProfiler
 
-See [Differences from CellProfiler 4.2.8](cellprofiler.md) for the options that restore CellProfiler's behavior.
+See [Differences from CellProfiler](cellprofiler.md) for the options that restore CellProfiler's behavior.
 
 ## Feature coverage policy
 
