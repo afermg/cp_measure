@@ -151,7 +151,7 @@ def _thresholds(first, second, scale, mode):
     return threshold, slope * threshold + intercept
 
 
-def image_costes(first, second, labels, scale, mode, *, inclusive=False):
+def image_costes(first, second, labels, scale, mode):
     """Whole-image thresholds, followed by CellProfiler's per-label reductions."""
     count = int(labels.max(initial=0))
     if count == 0:
@@ -164,12 +164,7 @@ def image_costes(first, second, labels, scale, mode, *, inclusive=False):
     )
     first_threshold = _threshold_scalar(first, first_threshold)
     second_threshold = _threshold_scalar(second, second_threshold)
-    compare = numpy.greater_equal if inclusive else numpy.greater
-    combined = (
-        compare(first, first_threshold)
-        & compare(second, second_threshold)
-        & (labels > 0)
-    )
+    combined = (first >= first_threshold) & (second >= second_threshold) & (labels > 0)
     if not numpy.any(combined):
         return numpy.zeros(count), numpy.zeros(count)
     indices = numpy.arange(1, count + 1)

@@ -72,8 +72,8 @@ SHA256 of the upstream file:
 
 The generator verifies that hash and executes only the two inspected methods,
 with NumPy/SciPy and a minimal settings holder. It does **not** import or run the
-CellProfiler application. Expected coefficients apply its strict joint `>`
-numerator and individual `>=` denominator convention to the reference thresholds.
+CellProfiler application. Expected coefficients apply CellProfiler f4f7a371's
+inclusive `>=` joint numerator and `>=` denominators to the reference thresholds.
 These coefficient formulas are separate calculations, not a full upstream run.
 The source is not modified or vendored; CellProfiler's license applies to it.
 

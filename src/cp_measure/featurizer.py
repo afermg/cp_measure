@@ -940,7 +940,7 @@ def _fused_costes(corr_feats: list[_CorrelationFeature]) -> _Fused | None:
     if not funcs or not _numba_measures(funcs, "correlation"):
         return None
     (given,) = (params for name, _, params, _ in corr_feats if name == "costes")
-    if set(given) - (_COSTES_KEYS | {"joint_cutoff"}):
+    if set(given) - _COSTES_KEYS:
         return None
     params = _with_defaults(funcs["costes"], given)
     if (params["fast_costes"], params["precision"], params["scope"]) != (
@@ -951,11 +951,7 @@ def _fused_costes(corr_feats: list[_CorrelationFeature]) -> _Fused | None:
         return None
     from cp_measure.core.numba.measurecolocalization import _compat_costes_shared
 
-    return (
-        _compat_costes_shared,
-        {key: params[key] for key in ("scale_max", "joint_cutoff")},
-        funcs,
-    )
+    return _compat_costes_shared, {"scale_max": params["scale_max"]}, funcs
 
 
 def _numba_measures(funcs: dict[str, Callable | None], kind: str) -> bool:

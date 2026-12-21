@@ -4,16 +4,17 @@ orphan: true
 
 # Object colocalization at CellProfiler f4f7a371
 
-These are two independent opt-ins. Neither changes a default or a matching profile.
+The Costes joint numerator follows CP f4f7a371 by default; Overlap/K needs an opt-in.
 
-- **Costes:** pass `joint_cutoff="inclusive"` to `get_correlation_costes` (or in
-  `correlation_costes_params`) with `scope="image"`, `precision="input"` and
-  `fast_costes="Faster"`. Use the acquisition scale, 65535 for this audit.
-  In CP's `cellprofiler_library/functions/measurement.py`,
-  `get_costes_thresholded_pixels_and_mask` intersects two `>=` masks; the
-  historical numerator intersects two `>` masks. Both denominators already use
-  `>=`. The opt-in changes neither the `<` background search nor division by
-  zero. NumPy, Numba and the shared multi-mask Numba fit support it.
+- **Costes:** pass `scope="image"`, `precision="input"` and `fast_costes="Faster"`
+  to `get_correlation_costes` (or in `correlation_costes_params`), with the
+  acquisition scale, 65535 for this audit. In CP's
+  `cellprofiler_library/functions/measurement.py`,
+  `get_costes_thresholded_pixels_and_mask` intersects two `>=` masks for the
+  joint numerator; CellProfiler 4.2.8 intersected two `>` masks. Both
+  denominators already used `>=`. cp_measure uses `>=` on every Costes path,
+  in either scope, precision and search mode, on NumPy and Numba. The rule changes
+  neither the `<` background search nor division by zero.
 - **Overlap/K:** pass `empty_intersection="object_set"` to
   `get_correlation_overlap`. CP's `measure_overlap_coefficient_from_objects`
   returns zeros if **no object** has a joint pixel; otherwise it divides the

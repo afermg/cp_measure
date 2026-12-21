@@ -189,7 +189,14 @@ backends. Fitting scope and arithmetic precision are independent controls:
   same option names as other colocalization APIs, but Costes defaults to
   `"float64"` rather than `"input"`.
 
-To reproduce the tested **CellProfiler 4.2.8 normalized-float32 workflow**, use
+In every scope, precision and search mode, the coefficients count a pixel in the
+joint numerator when it is at or above both thresholds (`>=`), as the
+denominators do, following CellProfiler f4f7a371's
+`get_costes_thresholded_pixels_and_mask`. CellProfiler 4.2.8 used `>` for the
+numerator only, so results differ from 4.2.8 where a pixel sits exactly on a
+threshold.
+
+To reproduce the tested **CellProfiler normalized-float32 workflow**, use
 image scope, float32 input images and the compatibility arithmetic together:
 
 ```python
@@ -224,7 +231,7 @@ The compatibility arithmetic has these rules:
 
 - Target **CellProfiler 4.2.8 with NumPy 1.x / SciPy 1.9** arithmetic. Preserve
   float32/float64 regression reductions, historical scalar promotions and
-  threshold comparisons, and the SciPy 1.9 Pearson coefficient calculation.
+  threshold-search comparisons, and the SciPy 1.9 Pearson coefficient calculation.
   These rules are explicit so NumPy 2 does not silently change the policy.
 - Normalize integer inputs to float32 using the acquisition scale. Already
   normalized float32/float64 arrays retain their values and dtype; no grid
