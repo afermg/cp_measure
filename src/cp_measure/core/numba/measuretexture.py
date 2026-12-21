@@ -1,9 +1,8 @@
 """Numba-accelerated MeasureTexture (Haralick) backend.
 
 Drop-in for :func:`cp_measure.core.measuretexture.get_texture`, which documents
-what the measurement is. Almost all of that function's cost is
-``mahotas.features.haralick`` per object (mahotas accumulates its entropies in
-Python); this backend replaces it with one fused GLCM + 13-feature numba kernel,
+what the measurement is. This backend computes the co-occurrence matrices and
+features with one fused Numba kernel per object,
 :func:`cp_measure.core.numba._texture.haralick_object`.
 
 Host preparation and output packing are the numpy backend's ``_prep_levels``/``_haralick_block``,
@@ -15,7 +14,11 @@ expressions where they differ, and why.
 import numpy
 from numpy.typing import NDArray
 
-from cp_measure.core.measuretexture import _haralick_block, _prep_levels
+from cp_measure.core.measuretexture import (
+    _empty_pair_value,
+    _haralick_block,
+    _prep_levels,
+)
 from cp_measure.core.numba._texture import DELTAS_2D, DELTAS_3D, haralick_all
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import _reject_ragged, feature_dicts, native
@@ -26,6 +29,7 @@ def get_texture(
     pixels: NDArray[numpy.floating],
     scale: int = 3,
     gray_levels: int = 256,
+    empty_pair_policy: str = "nan",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Haralick texture features per object; a single image/volume, or a batch.
 
@@ -36,20 +40,25 @@ def get_texture(
     are measured as given rather than
     normalised to ``(Z, Y, X)`` first: the direction count follows
     ``pixels.ndim``, and normalising would make a 2D image indistinguishable from
-    a single-slice volume.
+    a single-slice volume. If any direction has no nonzero pairs, the whole
+    object's texture is NaN; set ``empty_pair_policy="zero"`` for CellProfiler
+    reporting. Missing labels are not measured.
     """
-    return feature_dicts(_texture_blocks(masks, pixels, scale, gray_levels))
+    return feature_dicts(
+        _texture_blocks(masks, pixels, scale, gray_levels, empty_pair_policy)
+    )
 
 
-def _texture_blocks(masks, pixels, scale=3, gray_levels=256):
+def _texture_blocks(masks, pixels, scale=3, gray_levels=256, empty_pair_policy="nan"):
     """:func:`get_texture` before the dict step: ``(names, (features, objects)
     array)`` per image (the featurizer's form), a list for a batch."""
+    empty_value = _empty_pair_value(empty_pair_policy)
     masks_batched = isinstance(masks, (list, tuple)) or numpy.ndim(masks) == 4
     pixels_batched = isinstance(pixels, (list, tuple)) or numpy.ndim(pixels) == 4
     if masks_batched != pixels_batched:
         raise ValueError("masks and pixels must both be batches, or both single images")
     if not masks_batched:
-        return _texture_image(masks, pixels, scale, gray_levels)
+        return _texture_image(masks, pixels, scale, gray_levels, empty_value)
     # A list/tuple batch must be equal-shape, as ``to_bzyx`` requires. Its images
     # are measured as views at the batch's common dtype (what stacking gave), cast
     # per image on its worker: stacking copied every image on the calling thread.
@@ -73,6 +82,7 @@ def _texture_blocks(masks, pixels, scale=3, gray_levels=256):
             numpy.asarray(image).astype(pixel_dtype, copy=False),
             scale,
             gray_levels,
+            empty_value,
         )
 
     # Images are independent and the Haralick kernel releases the GIL, so
@@ -89,6 +99,7 @@ def _texture_image(
     pixels: NDArray[numpy.floating],
     scale: int,
     gray_levels: int,
+    empty_value: float,
 ) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
     levels, n_directions = _prep_levels(masks, pixels, scale, gray_levels)
     deltas = DELTAS_2D if n_directions == 4 else DELTAS_3D
@@ -97,6 +108,9 @@ def _texture_image(
     if labels.ndim == 2:  # the kernel always takes (Z, Y, X)
         labels, levels = labels[numpy.newaxis], levels[numpy.newaxis]
     features = haralick_all(
-        numpy.ascontiguousarray(labels), numpy.ascontiguousarray(levels), offsets
+        numpy.ascontiguousarray(labels),
+        numpy.ascontiguousarray(levels),
+        offsets,
+        empty_value,
     )
     return _haralick_block(features, scale, gray_levels)

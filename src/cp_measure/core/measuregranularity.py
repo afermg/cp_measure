@@ -66,6 +66,12 @@ from cp_measure.primitives.shapes import batch_dispatch, each_volume
 
 
 Resampling = Literal["exact", "cellprofiler"]
+Readback = Literal["optimized", "direct"]
+
+
+def _check_readback(readback):
+    if readback not in ("optimized", "direct"):
+        raise ValueError("readback must be 'optimized' or 'direct'")
 
 
 def _resampling_geometry(shape, subsample_size, image_sample_size, resampling):
@@ -236,6 +242,7 @@ def get_granularity(
     precision: Precision = "input",
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
     resampling: Resampling = "exact",
+    readback: Readback = "optimized",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object granularity spectrum features.
 
@@ -317,6 +324,11 @@ def get_granularity(
         sizes are ``1 / m`` for whole ``m`` (as the defaults are) and may differ
         otherwise, where CellProfiler also masks background samples past the
         image edge.
+    readback : {"optimized", "direct"}, keyword-only
+        The default can fuse 2D interpolation with label reduction. Direct
+        readback restores each reconstruction at its own dtype before taking
+        label means, as in CellProfiler f4f7a371. It uses more memory and may
+        be slower. This does not select coordinate geometry or zero handling.
 
     Returns
     -------
@@ -328,6 +340,7 @@ def get_granularity(
     """
     if zero_signal_policy not in ("nan", "epsilon_floor"):
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
+    _check_readback(readback)
     each_volume(mask, pixels)  # labels and pixels must share one shape, as in numba
     # Promote before every resampling/morphology/subtraction stage, not just
     # the final reduction. Preserve the stored acquisition values exactly.
@@ -443,7 +456,7 @@ def get_granularity(
     # reconstruction and uses fixed geometry, so precompute it once as a sparse operator
     # (2D only; the 3D path keeps the direct interpolation below).
     fused_mean = None
-    if pixels.ndim == 2 and range_.size:
+    if readback == "optimized" and pixels.ndim == 2 and range_.size:
         fused_mean = _make_fused_upsample_mean(orig_mask, new_shape, up_scales, clamp)
 
     results: dict[str, NDArray[numpy.floating]] = {}
@@ -460,7 +473,6 @@ def get_granularity(
             if fused_mean is not None:
                 new_mean = fused_mean(rec)
             else:
-                # 3D: restore reconstructed image to original scale, then per-object means.
                 rec_orig = _resample(rec, orig_shape, up_scales, clamp)
                 new_mean = fix(scipy.ndimage.mean(rec_orig, orig_mask, range_))
             gss = (current_mean - new_mean) * 100 / start_mean

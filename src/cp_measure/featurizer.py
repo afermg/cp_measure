@@ -903,7 +903,11 @@ def _fused_granularity(config: dict, core_funcs: dict) -> _Fused | None:
     per-mask-type calls exactly.
     """
     funcs = {"granularity": core_funcs.get("granularity")}
-    if not config["granularity"] or not _numba_measures(funcs, "core"):
+    if (
+        not config["granularity"]
+        or config["granularity_params"].get("readback", "optimized") != "optimized"
+        or not _numba_measures(funcs, "core")
+    ):
         return None
     from cp_measure.core.numba.measuregranularity import _granularity_shared
 

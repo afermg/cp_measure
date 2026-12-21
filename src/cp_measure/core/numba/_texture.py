@@ -52,7 +52,7 @@ def _entropy(a):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def haralick_object(crop, offsets):
+def haralick_object(crop, offsets, empty_value=np.nan):
     """The 13 Haralick features per direction for one ``(Z, Y, X)`` object crop.
 
     ``crop`` is a contiguous ``(Z, Y, X)`` integer array of grey levels in
@@ -62,8 +62,7 @@ def haralick_object(crop, offsets):
     the crop.
 
     Returns ``(n_dir, 13)`` float64. If ANY direction's GLCM is empty after
-    ``ignore_zeros`` (no non-background pairs), the whole object's block is NaN —
-    matching mahotas raising ``ValueError`` and cp_measure catching it.
+    ``ignore_zeros`` (no non-background pairs), fill the block with ``empty_value``.
     """
     n_dir = offsets.shape[0]
     out = np.empty((n_dir, 13), np.float64)
@@ -115,10 +114,8 @@ def haralick_object(crop, offsets):
         for j in range(fm1):
             row0 += cmat[0, j]
         T = total - 2 * row0 + cmat[0, 0]
-        if T == 0:  # mahotas raises -> cp_measure -> whole object NaN
-            for dd in range(n_dir):
-                for f in range(13):
-                    out[dd, f] = np.nan
+        if T == 0:
+            out.fill(empty_value)
             return out
 
         _haralick_13(cmat, occ_i, occ_j, nocc, fm1, T, out, d)
@@ -225,7 +222,7 @@ def _haralick_13(cmat, occ_i, occ_j, nocc, fm1, T, out, d):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def haralick_all(labels, levels, offsets):
+def haralick_all(labels, levels, offsets, empty_value=np.nan):
     """:func:`haralick_object` for every label present in a ``(Z, Y, X)`` image.
 
     Each crop is the label's bounding box with the grey levels of its own pixels
@@ -269,6 +266,6 @@ def haralick_all(labels, levels, offsets):
                 for x in range(lo[k, 2], hi[k, 2] + 1):
                     if np.int64(labels[z, y, x]) == k + 1:
                         crop[z - lo[k, 0], y - lo[k, 1], x - lo[k, 2]] = levels[z, y, x]
-        out[:, :, j] = haralick_object(crop, offsets)
+        out[:, :, j] = haralick_object(crop, offsets, empty_value)
         j += 1
     return out
