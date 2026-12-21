@@ -14,10 +14,10 @@ For the fixed-mask CellProfiler `f4f7a371` comparison, pass `intensity_params={"
 
 The [intensity-only check](../../benchmarks/shata_intensity_dispatch.py) measures both complete fields with the options above and edge features enabled. It compares every returned column by original object ID across Cells, Cytoplasm and Nuclei and all five channels. No profile values are replaced. These are supplied masks, not a segmentation or full-profile comparison.
 
-| Field | All intensity/location values | Outside `atol=1e-7, rtol=1e-5` | Exact MAD/X/Y |
-| --- | ---: | ---: | ---: |
-| AASDHPPT_02 | 5,040 | 0 | 720 / 720 |
-| CES4A_02 | 156,555 | 0 | 22,365 / 22,365 |
+| Field       | All intensity/location values | Outside `atol=1e-7, rtol=1e-5` |   Exact MAD/X/Y |
+| ----------- | ----------------------------: | -----------------------------: | --------------: |
+| AASDHPPT_02 |                         5,040 |                              0 |       720 / 720 |
+| CES4A_02    |                       156,555 |                              0 | 22,365 / 22,365 |
 
 Reproduce with `python benchmarks/shata_intensity_dispatch.py "$ROOT" numpy AASDHPPT_02 CES4A_02`, then repeat with `numba`. Both backends (compiled Numba 0.68.1) gave the counts above on the comparison host with NumPy 2.5.5/SciPy 1.18.1. NumPy dispatch also passed in the producer environment (NumPy 2.5.4/SciPy 1.18.1; Numba not installed). Indexed ties use the installed SciPy/NumPy sort, not an emulation of a particular release. Keep the full field, foreground order and float32 pixel dtype; do not assume the same choice on different builds or other fields.
 
