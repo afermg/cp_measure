@@ -15,9 +15,9 @@ masks must have matching spatial dimensions; no axes are broadcast automatically
 Example
 -------
 >>> from cp_measure.featurizer import make_featurizer_config, featurize
->>> config = make_featurizer_config(["DNA", "ER"], objects=["nuclei", "cells"])
+>>> config = make_featurizer_config(channels=["DNA", "ER"], objects=["nuclei", "cells"])
 >>> # image: (B, 2, Y, X)   masks: (B, 2, Y, X)
->>> data, columns, rows = featurize(image, masks, config)  # is_3d=False (2-D)
+>>> data, columns, rows = featurize(image=image, masks=masks, config=config)  # is_3d=False (2-D)
 """
 
 from __future__ import annotations
@@ -218,7 +218,7 @@ def make_featurizer_config(
 
     Examples
     --------
-    >>> config = make_featurizer_config(["DNA", "ER"], objects=["nuclei", "cells"])
+    >>> config = make_featurizer_config(channels=["DNA", "ER"], objects=["nuclei", "cells"])
     >>> config = make_featurizer_config()  # auto-named channels, single "object" mask
     """
     _validate_costes_pair_mode(costes_pair_mode)
