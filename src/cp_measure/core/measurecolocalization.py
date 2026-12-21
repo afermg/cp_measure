@@ -53,7 +53,7 @@ Measurements made by this module
 -  *Manders coefficient (Costes Automated Threshold):* Costes’ automated
    threshold estimates maximum threshold of intensity for each image
    based on correlation. Manders coefficient is applied on thresholded
-   images as Ri_coloc = Ri when Gi > Gthr and Gi_coloc = Gi when Ri >
+   images as Ri_coloc = Ri when Gi >= Gthr and Gi_coloc = Gi when Ri >=
    Rthr where Gthr and Rthr are thresholds calculated using Costes’
    automated threshold method.
 -  *Rank Weighted Colocalization coefficient:* The RWC coefficient for a
@@ -424,8 +424,8 @@ def _costes_coefficients(fi, si, thr_fi, thr_si):
     """Reduce one object's signals using thresholds fitted at either scope."""
     if not (numpy.isfinite(thr_fi) and numpy.isfinite(thr_si)):
         return numpy.nan, numpy.nan, None
-    fi_above = fi > thr_fi
-    si_above = si > thr_si
+    fi_above = fi >= thr_fi
+    si_above = si >= thr_si
     combined = fi_above & si_above
     tot_fi = fi[fi >= thr_fi].sum()
     tot_si = si[si >= thr_si].sum()
@@ -956,7 +956,6 @@ def get_correlation_costes(
     scipy_ties: bool = False,
     precision: Precision = "float64",
     scope: str = "object",
-    joint_cutoff: str = "strict",
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Costes coefficients with an explicit acquisition grid.
 
@@ -1004,19 +1003,15 @@ def get_correlation_costes(
     image-scope Faster search.
     To reproduce the tested CellProfiler 4.2.8 workflow, combine ``scope="image"``
     and ``precision="input"`` with matching normalized float32 inputs and scale.
-    For image-scope input-precision Faster measurements, ``joint_cutoff="inclusive"``
-    includes equality in both numerator comparisons (CP f4f7a371). It does not
-    change the fitted thresholds, inclusive denominators, or division policy.
     Image masks/cropping and bitwise reproducibility across platforms are not
     provided. See the measurement notes for the validated reference environment.
     """
     validate_precision(precision)
-    _validate_joint_cutoff(joint_cutoff, scope, precision, fast_costes)
     if scope not in ("object", "image"):
         raise ValueError("scope must be 'object' or 'image'")
     if precision == "input":
         return _input_precision_costes(
-            pixels_1, pixels_2, masks, scale_max, fast_costes, scope, joint_cutoff
+            pixels_1, pixels_2, masks, scale_max, fast_costes, scope
         )
     first, second, scale = _prepare_costes_inputs(pixels_1, pixels_2, scale_max)
     masks = numpy.asarray(masks)
@@ -1130,22 +1125,7 @@ def _reemit_warnings(recorded) -> None:
             seen.add(identity)
 
 
-def _validate_joint_cutoff(cutoff, scope, precision, mode):
-    if cutoff not in ("strict", "inclusive"):
-        raise ValueError("joint_cutoff must be 'strict' or 'inclusive'")
-    if cutoff == "inclusive" and (scope, precision, mode) != (
-        "image",
-        "input",
-        M_FASTER,
-    ):
-        raise ValueError(
-            "inclusive joint_cutoff requires scope='image', precision='input', Faster"
-        )
-
-
-def _input_precision_costes(
-    pixels_1, pixels_2, masks, scale_max, mode, scope, joint_cutoff
-):
+def _input_precision_costes(pixels_1, pixels_2, masks, scale_max, mode, scope):
     from cp_measure.core._costes_compat import image_costes
 
     *prepared, masks, scale = _input_precision_pixels(
@@ -1154,9 +1134,7 @@ def _input_precision_costes(
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always", RuntimeWarning)
         if scope == "image":
-            first_values, second_values = image_costes(
-                *prepared, masks, scale, mode, inclusive=joint_cutoff == "inclusive"
-            )
+            first_values, second_values = image_costes(*prepared, masks, scale, mode)
         else:
             count = int(masks.max(initial=0))
             first_values = numpy.full(count, numpy.nan)

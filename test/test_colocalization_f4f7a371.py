@@ -26,22 +26,12 @@ def test_costes_joint_equality(coloc):
     first = np.array([[11, 15, 14, 8], [15, 15, 15, 1], [7, 9, 4, 6]], np.float32) / 15
     second = np.array([[10, 12, 9, 2], [10, 13, 3, 8], [5, 14, 0, 7]], np.float32) / 15
     labels = np.tile([1, 1, 2, 2], (3, 1))
-    params = dict(scope="image", precision="input", scale_max=15)
-    for options, expected in [
-        ({}, [[0.8035714251502436, 0.48275862175275824], [0.5932203394967364, 1.0]]),
-        (
-            {"joint_cutoff": "inclusive"},
-            [[1.0, 0.48275862175275824], [0.7627118672320501, 1.0]],
-        ),
-    ]:
-        result = coloc.get_correlation_costes(
-            first, second, labels, **params, **options
-        )
-        np.testing.assert_array_equal(list(result.values()), expected)
-    with pytest.raises(ValueError, match="joint_cutoff"):
-        coloc.get_correlation_costes(
-            first, second, labels, scale_max=15, joint_cutoff="inclusive"
-        )
+    result = coloc.get_correlation_costes(
+        first, second, labels, scope="image", precision="input", scale_max=15
+    )
+    np.testing.assert_array_equal(
+        list(result.values()), [[1.0, 0.48275862175275824], [0.7627118672320501, 1.0]]
+    )
 
 
 def test_overlap_empty_intersection_is_not_a_value_replacement(coloc):
@@ -86,23 +76,14 @@ def test_costes_neighboring_floats(monkeypatch):
     monkeypatch.setattr(
         _costes_compat, "_thresholds", lambda *_: (threshold, threshold)
     )
+    numerator = 2 * float(above) + float(threshold)
     denominator = float(threshold) + 3 * float(above)
-    for policy, numerator in [
-        ("strict", float(above)),
-        ("inclusive", 2 * float(above) + float(threshold)),
-    ]:
-        result = reference.get_correlation_costes(
-            first,
-            second,
-            labels,
-            scale_max=255,
-            scope="image",
-            precision="input",
-            joint_cutoff=policy,
-        )
-        np.testing.assert_array_equal(
-            list(result.values()), [[numerator / denominator]] * 2
-        )
+    result = reference.get_correlation_costes(
+        first, second, labels, scale_max=255, scope="image", precision="input"
+    )
+    np.testing.assert_array_equal(
+        list(result.values()), [[numerator / denominator]] * 2
+    )
 
 
 def test_overlap_policy_preserves_backend_product_precision(coloc):
@@ -149,7 +130,6 @@ def test_fixed_mask_native(coloc, field, first, second, compartment):
                     scope="image",
                     precision="input",
                     scale_max=65535,
-                    joint_cutoff="inclusive",
                 ).values(),
                 *coloc.get_correlation_overlap(
                     *images, labels, empty_intersection="object_set"
@@ -181,7 +161,7 @@ def test_fused_fixed_mask_native():
         "correlation_costes",
         objects=objects,
         correlation_costes_params=dict(
-            scale_max=65535, scope="image", precision="input", joint_cutoff="inclusive"
+            scale_max=65535, scope="image", precision="input"
         ),
     )
     with np.load(root / "repacked" / field) as data:

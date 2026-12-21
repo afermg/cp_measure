@@ -325,9 +325,8 @@ def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max)
 @pytest.mark.parametrize("mode", ["unordered", "ordered"])
 @pytest.mark.parametrize("dtype", [np.uint8, np.float32])
 @pytest.mark.parametrize("is_3d", [False, True])
-@pytest.mark.parametrize("joint_cutoff", ["strict", "inclusive"])
 def test_image_scope_costes_searches_once_for_all_mask_types(
-    monkeypatch, mode, dtype, is_3d, joint_cutoff
+    monkeypatch, mode, dtype, is_3d
 ):
     # The image-scope threshold depends on the image pair alone; one search per
     # pair serves every mask type, with the same values and Costes warnings.
@@ -336,12 +335,7 @@ def test_image_scope_costes_searches_once_for_all_mask_types(
     if dtype is not np.uint8:
         image = (image / 255).astype(dtype)
     image[0, 0] = 0  # a channel without signal: the reference's warnings
-    params = {
-        "scale_max": 255,
-        "scope": "image",
-        "precision": "input",
-        "joint_cutoff": joint_cutoff,
-    }
+    params = {"scale_max": 255, "scope": "image", "precision": "input"}
     cfg = config(costes_pair_mode=mode, correlation_costes_params=params)
     corr_feats = featurizer._collect_correlation_features(
         cfg, bulk.get_correlation_measurements(sanitize=False), len(CHANNELS)
@@ -407,3 +401,36 @@ def test_numba_featurize_equals_numpy_in_the_kernel(monkeypatch, is_3d, dtype):
     assert (nb_columns, nb_rows) == (columns, rows)
     assert actual.dtype == expected.dtype
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+@requires_numba
+@pytest.mark.parametrize("fast_costes", ["Faster", "Fast", "Accurate"])
+@pytest.mark.parametrize("precision", ["float64", "input"])
+@pytest.mark.parametrize("scope", ["object", "image"])
+def test_fused_costes_include_pixels_on_the_thresholds(scope, precision, fast_costes):
+    # The fused calls select the joint numerator with `>=`, as CellProfiler
+    # f4f7a371 does. Identical channels on an exact 1/16 grid put pixels on every
+    # fitted threshold, and give every coefficient 1 (a strict `>` gives less).
+    cp_measure.set_accelerator("numba")
+    levels = np.repeat(np.arange(1, 17, dtype=np.float32), 5) / np.float32(16)
+    rng = np.random.default_rng(0)
+    channel = np.stack([rng.permutation(levels) for _ in range(2)])
+    image = np.stack([channel, channel])[None]  # (1, 2 channels, 2, 80)
+    masks = np.repeat(np.array([[1], [2]], np.int32), levels.size, axis=1)
+    masks = np.stack([masks, masks])[None]  # two mask types share the search
+    cfg = make_featurizer_config(
+        ["A", "B"],
+        **{**ALL_OFF, "correlation_pearson": True, "correlation_costes": True},
+        correlation_costes_params=dict(
+            scale_max=16, scope=scope, precision=precision, fast_costes=fast_costes
+        ),
+        objects=OBJECTS,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # SciPy warns on a constant background
+        result, columns, _ = featurize(image, masks, cfg)
+    costes = [
+        i for i, name in enumerate(columns) if name.startswith("Correlation_Costes")
+    ]
+    assert len(costes) == 2
+    np.testing.assert_array_equal(result[:, costes], 1.0)

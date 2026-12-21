@@ -2,7 +2,7 @@
   "upstream_commit": "450abdc2eaa0332cb6d1d4aaed4bf0a4b843368d",
   "source_url": "https://raw.githubusercontent.com/CellProfiler/CellProfiler/450abdc2eaa0332cb6d1d4aaed4bf0a4b843368d/src/frontend/cellprofiler/modules/measurecolocalization.py",
   "source_sha256": "4dedd8faf2ff1fc78f1777be517c7318420293f691e13de81888dd92b2e677f7",
-  "scope": "unmodified threshold methods; fractions follow the documented strict-numerator/inclusive-denominator formula; not the full application",
+  "scope": "unmodified threshold methods; fractions follow the inclusive numerator/denominator formula of CP f4f7a371; not the full application",
   "cases": [
     {
       "seed": 3,
@@ -1911,8 +1911,8 @@
         0.03904958987793286
       ],
       "fractions": [
-        0.9896176247151177,
-        0.981451612903226
+        0.9934160546973916,
+        0.9864516129032258
       ]
     },
     {
@@ -2730,8 +2730,8 @@
         0.03904958987793286
       ],
       "fractions": [
-        0.9896176247151177,
-        0.981451612903226
+        0.9934160546973916,
+        0.9864516129032258
       ]
     },
     {
@@ -3549,8 +3549,8 @@
         0.03767173286052247
       ],
       "fractions": [
-        0.9900286846059283,
-        0.9857539958304379
+        0.9927605518371808,
+        0.9892286309937457
       ]
     },
     {
@@ -4368,8 +4368,8 @@
         0.03767173286052247
       ],
       "fractions": [
-        0.9900286846059283,
-        0.9857539958304379
+        0.9927605518371808,
+        0.9892286309937457
       ]
     },
     {
