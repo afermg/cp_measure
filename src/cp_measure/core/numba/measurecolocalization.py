@@ -23,7 +23,6 @@ fuses the families, through the private :func:`_featurize_pairs`.
 """
 
 import functools
-import inspect
 import warnings
 
 import numpy
@@ -240,7 +239,6 @@ def _featurize(
     compute_rwc,
     build,
     ref,
-    ref_ind=None,
     *,
     object_set=False,
     **kwargs,
@@ -288,38 +286,18 @@ def _featurize(
         res = _run(m, p1, p2, frac, compute_rwc, compute_pearson, frac32, ranks, chunk)
         return m, p1, p2, res
 
-    # Kwargs the single-object reference accepts (e.g. thr/precision); only used by
-    # the per-object fallback, which only overlap needs (see finish).
-    ind_params = set(inspect.signature(ref_ind).parameters) if ref_ind else set()
-
     def finish(staged):
         m, p1, p2, res = staged
         # Dtypes the kernel cannot handle go to the whole-image reference.
         if res is None:
             return ref(p1, p2, m, **kwargs)
-        arrays = build(res)
-        # The kernel's centred second moments reproduce the reference's for every
-        # object, including the NaN of a degenerate object (zero variance / zero
-        # signal is 0/0, as in numpy.cov and the Manders denominators), so Pearson,
-        # Manders and RWC use the kernel result directly (ref_ind is None). An
-        # earlier guard re-ran the reference whenever ANY object was non-finite,
-        # which on real FOVs full of signal-less objects discarded the kernel work
-        # for nearly every pair and made the batch serial. Only overlap passes a
-        # ref_ind: each object with nonfinite overlap/K values is replayed through
-        # the single-object reference to retain its undefined-result conventions,
-        # including NaN for a zero channel's denominator (not a division error).
-        if ref_ind is not None:
-            bad = numpy.zeros(next(iter(arrays.values())).shape[0], dtype=bool)
-            for values in arrays.values():
-                bad |= ~numpy.isfinite(values)
-            if bad.any():
-                ind_kwargs = {k: v for k, v in kwargs.items() if k in ind_params}
-                arrays = {key: numpy.array(values) for key, values in arrays.items()}
-                for k in numpy.nonzero(bad)[0]:
-                    obj = ref_ind(p1, p2, m == (k + 1), **ind_kwargs)
-                    for key in arrays:
-                        arrays[key][k] = obj[key]
-        return arrays
+        # The kernel reproduces the reference for every object, including the NaN
+        # of a degenerate one (zero variance or zero signal is 0/0, as in numpy.cov,
+        # the Manders denominators and the overlap/K norms), so every family uses
+        # the kernel result directly. Earlier guards re-ran the reference for
+        # non-finite objects, which on real FOVs full of signal-less objects
+        # discarded most of the kernel work.
+        return build(res)
 
     items = [(m, p1, p2) for (m, p1, _), (_, p2, _) in zip(first, second)]
     ranks = [(None, None)] * len(items)
@@ -663,7 +641,6 @@ def get_correlation_overlap(
         False,
         build,
         reference.get_correlation_overlap,
-        reference.get_correlation_overlap_ind,
         thr=thr,
         precision=precision,
     )

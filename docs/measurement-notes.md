@@ -405,10 +405,10 @@ are the exception: NumPy forms the pixel products in float32 before summing, as 
 and numba in float64, so they differ by about `1e-7` relative.
 
 Float16, integer and wider-float inputs retain the reference path. For accelerated
-float32/float64 Pearson, Manders and RWC, undefined objects keep the kernel's NaN
-results without replaying the whole image through NumPy. Incidental NumPy runtime
-warnings from those calculations are therefore no longer guaranteed. Overlap/K
-replays only nonfinite objects through the single-object reference. For a nonempty
+float32/float64 Pearson, Manders, RWC and Overlap/K, undefined objects keep the
+kernel's NaN results without replaying the image or the object through NumPy.
+Incidental NumPy runtime warnings from those calculations are therefore no longer
+guaranteed. For a nonempty
 combined threshold region, a zero channel gives NaN for overlap and that channel's
 K; the other channel's K is zero if its denominator is nonzero. If both channels
 are zero, all three values are NaN. These undefined divisions do not raise

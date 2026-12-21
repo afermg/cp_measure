@@ -78,8 +78,7 @@ def test_fused_overlap_stable_normalization_without_reference_fallback(
     first = np.arange(1.0, 5.0) * first_scale
     second = np.arange(4.0, 0.0, -1.0) * second_scale
     result = coloc_per_object(first, second, np.array([0, 4]), 1, 0.0, False)
-    # Exercise the kernel itself: public overlap can replay nonfinite results
-    # through NumPy, which must not hide an unstable Numba denominator.
+    # Exercise the kernel itself: an unstable denominator must not overflow.
     np.testing.assert_allclose(result[4], [2 / 3], rtol=1e-12, atol=0)
     np.testing.assert_allclose(
         result[5], [(2 / 3) * (second_scale / first_scale)], rtol=1e-12, atol=0
