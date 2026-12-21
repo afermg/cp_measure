@@ -1,6 +1,19 @@
-# Differences from CellProfiler 4.2.8
+# Differences from CellProfiler
 
-The page lists the known cases where cp_measure and CellProfiler 4.2.8 give different values or columns, and the option that restores CellProfiler's behavior where one exists.
+Our comparison target is [CellProfiler main at `f4f7a371`](https://github.com/CellProfiler/CellProfiler/commit/f4f7a37159ba22f52ce7347253445c92a6a8814e), not the moving `main` branch. Use that exact revision when reproducing a difference. The [reproducibility repository](https://github.com/broadinstitute/cp_measure-reproducibility) tracks reference data, environments and measured agreement.
+
+## Decisions and how to match the pinned revision
+
+| Case                                                     | Pinned CellProfiler                                                                                   | cp_measure default and why                                                                     | To reproduce the pinned behavior                                                                                                                                                                                |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Costes threshold scope                                   | Fits thresholds on the whole image, including background.                                             | Fits each object separately so changing pixels outside it cannot change its thresholds.        | Set `correlation_costes_params={"scope": "image"}`. This matches the fit scope, not necessarily the final coefficients.                                                                                         |
+| Costes precision                                         | On float32 images, the threshold search uses input precision.                                         | Uses float64 to reduce rounding during the fit.                                                | Pass the same scaled float32 pixels, set `precision="input"` in `correlation_costes_params`, and supply the acquisition `scale_max`. Widening an already rounded image does not restore its original precision. |
+| Texture with no valid pixel pairs at the requested scale | Reports zero for the affected object's texture values.                                                | Returns NaN to distinguish an undefined measurement from a measured zero.                      | Write zero only for objects lacking valid pairs in a required direction; do not replace unrelated NaNs.                                                                                                         |
+| Missing first or second neighbor                         | Reports zero for the missing neighbor's distance and for an angle that requires the missing neighbor. | Returns NaN so absence is distinguishable from coincident centers or a measured angle of zero. | Use the missing neighbor's object number (0) to identify the affected distance and angle. Do not change an undefined angle between two present neighbors.                                                       |
+
+## Historical reference: CellProfiler 4.2.8
+
+The settings, tests and per-family tables below describe **4.2.8**, the revision used for the historical reference profiles. They are not a complete recipe or an agreement claim for the pinned main revision.
 
 You need it only when you compare or combine cp_measure output with CellProfiler output, e.g. JUMP profiles. If all your profiles come from cp_measure, keep the defaults and scale your images as described in [Inputs](#inputs). Don't mix columns from the two tools in one profile.
 
@@ -31,7 +44,7 @@ The featurizer maps integer images to `[0, 1]` as CellProfiler 5 does, which for
 | Overlapping objects           | One object set can hold overlapping objects.                                                                                                                                                               | One label image per mask type, so objects in it can't overlap.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Put overlapping objects in separate mask types.                                                                                                                                                                                                                           |
 | One Z slice with `is_3d=True` | Collapses the labels to 2D but keeps the image 3D.                                                                                                                                                         | Measures radial distribution, Zernikes, Feret and size and shape on the slice with their 2D names. Texture uses the 13 3D directions and granularity its 3D path.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Pass the slice as 2D (`is_3d=False`).                                                                                                                                                                                                                                     |
 
-## Match CellProfiler
+## Match CellProfiler 4.2.8
 
 Set the options below, plus your pipeline's own module settings. List `channels` in the order of MeasureColocalization's images, because Costes depends on the channel order.
 
@@ -175,7 +188,7 @@ Other differences are rounding only. Keep Manders and RWC at their default `prec
 
 ## Before profiling
 
-Where CellProfiler stores 0 and cp_measure returns NaN, e.g. texture of objects smaller than the scale or neighbors without a second neighbor, fill the NaN with 0 to get CellProfiler's values.
+When reproducing a zero from CellProfiler, identify the case first (for example, a missing second neighbor). Do not replace NaNs across an entire profile: a NaN can have a different cause.
 
 ## Feature names
 
