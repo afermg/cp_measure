@@ -50,6 +50,7 @@ M_CATEGORY = "RadialDistribution"
 F_FRAC_AT_D = "FracAtD"
 F_MEAN_FRAC = "MeanFrac"
 F_RADIAL_CV = "RadialCV"
+F_BIN_NUMBER = "BinNumber"
 F_ALL = [F_FRAC_AT_D, F_MEAN_FRAC, F_RADIAL_CV]
 
 FF_SCALE = "%dof%d"
@@ -62,6 +63,8 @@ MF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_GENERIC))
 OF_FRAC_AT_D = "_".join((M_CATEGORY, F_FRAC_AT_D, FF_OVERFLOW))
 OF_MEAN_FRAC = "_".join((M_CATEGORY, F_MEAN_FRAC, FF_OVERFLOW))
 OF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_OVERFLOW))
+MF_BIN_NUMBER = "_".join((M_CATEGORY, F_BIN_NUMBER, FF_GENERIC))
+OF_BIN_NUMBER = "_".join((M_CATEGORY, F_BIN_NUMBER, FF_OVERFLOW))
 
 """# of settings aside from groups"""
 SETTINGS_STATIC_COUNT = 3
@@ -193,7 +196,7 @@ def get_radial_distribution(
     *,
     center_tie_break: str = "first",
     accumulation_dtype: str = "float64",
-    include_bin_number: bool = False,
+    include_bin_number: bool = True,
 ) -> dict[str, NDArray] | list[dict[str, NDArray]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
@@ -249,7 +252,8 @@ def get_radial_distribution(
 
     include_bin_number : bool
         Emit CellProfiler f4f7a371's one-based BinNumber per object and bin
-        (including ``bin_count + 1`` for unscaled overflow). Off by default.
+        (including ``bin_count + 1`` for unscaled overflow), as float64. On by
+        default, as in CellProfiler; pass False for CellProfiler 4.2.8's columns.
 
     Use ``center_tie_break="global_quicksort"`` and ``accumulation_dtype="input"``
     together with the original masks and normalized float32 images to match
@@ -401,12 +405,12 @@ def get_radial_distribution(
             results[measurement_name] = measurement
 
         if include_bin_number:
-            suffix = (
-                FF_OVERFLOW if bin == bin_count else FF_SCALE % (bin + 1, bin_count)
+            name = (
+                OF_BIN_NUMBER
+                if bin == bin_count
+                else MF_BIN_NUMBER % (bin + 1, bin_count)
             )
-            results[f"{M_CATEGORY}_BinNumber_{suffix}"] = (
-                numpy.full(nobjects, bin + 1) if nobjects else numpy.zeros(0)
-            )
+            results[name] = numpy.full(nobjects, bin + 1.0)
 
     return results
 

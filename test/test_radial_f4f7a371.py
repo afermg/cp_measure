@@ -4,9 +4,10 @@ import numpy as np
 import pytest
 from scipy import ndimage
 
+from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
-from conftest import ALL_OFF
+from conftest import ALL_OFF, forbid, requires_numba
 
 
 def radial(labels, pixels, **options):
@@ -31,6 +32,7 @@ def test_tied_centers_use_whole_field_list_index(accelerator):
         maximum_radius=1,
         center_tie_break="scipy",
         accumulation_dtype="input",
+        include_bin_number=False,
     )
     expected = [
         pixels[center] / pixels[labels == label].sum()
@@ -45,20 +47,14 @@ def test_tied_centers_use_whole_field_list_index(accelerator):
 def test_bin_number_schema(accelerator, scaled, count):
     labels = np.zeros((7, 7), np.int32)
     labels[3, 3] = count
-    actual = radial(
-        labels,
-        np.ones(labels.shape),
-        bin_count=2,
-        scaled=scaled,
-        include_bin_number=True,
-    )
+    actual = radial(labels, np.ones(labels.shape), bin_count=2, scaled=scaled)
     suffixes = ["1of2", "2of2"] + ([] if scaled else ["Overflow"])
     keys = [key for key in actual if "BinNumber" in key]
     assert keys == [f"RadialDistribution_BinNumber_{suffix}" for suffix in suffixes]
     for number, key in enumerate(keys, 1):
         np.testing.assert_array_equal(
             actual[key],
-            np.full(count, number, dtype=int if count else float),
+            np.full(count, number, dtype=float),
             strict=True,
         )
 
@@ -96,3 +92,23 @@ def test_featurizer_exports_only_present_rows(accelerator):
     for number in range(1, 5):
         column = columns.index(f"RadialDistribution_BinNumber_{number}of4__DNA")
         np.testing.assert_array_equal(data[:, column], [number])
+
+
+@requires_numba
+def test_default_featurizer_bin_numbers_match_across_backends(monkeypatch):
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    labels = np.zeros((1, 1, 32, 32), np.int32)
+    labels[..., 2:12, 3:15] = 1
+    labels[..., 16:30, 18:29] = 2
+    pixels = np.random.default_rng(0).random(labels.shape, np.float32)
+    config = make_featurizer_config(["DNA"], **{**ALL_OFF, "radial_distribution": True})
+    expected, columns, rows = featurize(pixels, labels, config)
+    forbid(monkeypatch, backend, "_numpy_radial_distribution")
+    set_accelerator("numba")
+    actual, numba_columns, numba_rows = featurize(pixels, labels, config)
+    assert (numba_columns, numba_rows) == (columns, rows)
+    for number in range(1, 5):
+        column = columns.index(f"RadialDistribution_BinNumber_{number}of4__DNA")
+        np.testing.assert_array_equal(actual[:, column], [number, number])
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-8)

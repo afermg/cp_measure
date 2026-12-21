@@ -249,9 +249,11 @@ def test_numba_hands_exceptional_radius_to_numpy(
     pixels = random_pixels(masks.shape).astype(np.float32)
     expected, error, calls = {}, ValueError("reference outcome"), []
 
-    def reference(labels, image, *, scaled, bin_count, maximum_radius):
+    def reference(
+        labels, image, *, scaled, bin_count, maximum_radius, include_bin_number
+    ):
         calls.append(maximum_radius)
-        assert scaled is False and bin_count == 5
+        assert scaled is False and bin_count == 5 and include_bin_number is True
         np.testing.assert_array_equal(labels, masks)
         np.testing.assert_array_equal(image, pixels)
         assert labels.dtype == masks.dtype and image.dtype == pixels.dtype
@@ -295,7 +297,7 @@ def test_numba_exceptional_radius_validates_before_handing_over(
         with pytest.raises(ValueError, match="bin_count"):
             radial(labels, pixels, bin_count=-1, **kwargs)
     empty = radial(masks * 0, pixels, **kwargs)
-    assert len(empty) == 15 and all(value.shape == (0,) for value in empty.values())
+    assert len(empty) == 20 and all(value.shape == (0,) for value in empty.values())
     volume = np.repeat(masks[None], 2, axis=0), np.repeat(pixels[None], 2, axis=0)
     assert radial(*volume, **kwargs) == {}
 
