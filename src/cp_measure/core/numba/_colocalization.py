@@ -108,6 +108,7 @@ def coloc_per_object(
     round32=(False, False),
     ranks1=None,
     ranks2=None,
+    product32=(False, False),
 ):
     """Per-object colocalization features over grouped value blocks.
 
@@ -240,9 +241,11 @@ def coloc_per_object(
                 n_comb += 1
                 sum_fi_c += v1
                 sum_si_c += v2
-                sum_fi2_c += v1 * v1
-                sum_si2_c += v2 * v2
-                sum_fisi_c += v1 * v2
+                sum_fi2_c += np.float32(v1 * v1) if product32[0] else v1 * v1
+                sum_si2_c += np.float32(v2 * v2) if product32[1] else v2 * v2
+                sum_fisi_c += (
+                    np.float32(v1 * v2) if product32[0] and product32[1] else v1 * v2
+                )
                 if compute_rwc:
                     j = i - lo
                     diff = r1[j] - r2[j]
@@ -426,6 +429,7 @@ def coloc_image(
         rounding,
         ranks1,
         ranks2,
+        (pix1.dtype == np.dtype(np.float32), pix2.dtype == np.dtype(np.float32)),
     )
 
 
