@@ -322,9 +322,7 @@ def test_rwc_default_ranks_each_object_alone(coloc):
         default, coloc.get_correlation_rwc(first, second, labels, rank_scope="object")
     )
     for label in (1, 2):
-        alone = coloc.get_correlation_rwc(
-            np.where(labels == label, first, 0), second, (labels == label).astype(int)
-        )
+        alone = coloc.get_correlation_rwc(first, second, (labels == label).astype(int))
         for key in default:
             assert default[key][label - 1] == alone[key][0]
     object_set = coloc.get_correlation_rwc(first, second, labels, rank_scope="object_set")  # fmt: skip

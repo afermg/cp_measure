@@ -67,6 +67,10 @@ If you enabled radial Zernikes in CellProfiler, also pass `radial_zernikes=True`
 
 ## Deliberate differences from CellProfiler 5
 
+**Object isolation is the default:** keep the image pixels and an object's label unchanged, then add a disjoint label. The original object's measurements should not change. For example, its RWC ranks come from its own pixels; use `rank_scope="object_set"` only when you want CellProfiler's ranks across labeled objects. Comparing two channels within one object is still a per-object measurement.
+
+This rule concerns per-object features on an unchanged image, not measurements of relationships between objects.
+
 "Not merged yet" marks options from open pull requests.
 
 | Feature                                                                                                                                                                                                    | CellProfiler 5                         | cp_measure                                                             | Why                   | Option to match CellProfiler                                                                                                       |
@@ -122,7 +126,6 @@ Each CellProfiler module setting maps to a cp_measure parameter as follows.
 | MeasureObjectIntensityDistribution "Maximum zernike moment"                                                                                                                            | `radial_zernikes_params={"zernike_degree": ...}`                                                                                     |
 | MeasureColocalization "Set threshold as percentage of maximum intensity for the images"                                                                                                | `thr` in `correlation_manders_fold_params` and `correlation_rwc_params`; Costes accepts `thr` for compatibility but does not use it. |
 | MeasureColocalization "Method for Costes thresholding"                                                                                                                                 | `correlation_costes_params={"fast_costes": ...}`: `"Fast"`, `"Faster"` or `"Accurate"`                                               |
-
 
 ## Features only in one tool
 
