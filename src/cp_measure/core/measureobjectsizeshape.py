@@ -603,11 +603,14 @@ def _single_slice_inputs(
 def get_sizeshape(
     masks: NDArray[numpy.integer],
     pixels: NDArray[numpy.floating] | None,
-    calculate_advanced: bool = True,
+    calculate_advanced: bool = False,
     new_features: bool = True,
     spacing: Optional[tuple[float, ...]] = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Compute the size/shape measurements for multiple object masks.
+
+    Advanced measurements are opt-in; ``new_features`` remains enabled.
+    Set ``calculate_advanced=True`` to restore the previous full column set.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
     Singleton-Z inputs use 2D measurements, including the empty-mask schema.

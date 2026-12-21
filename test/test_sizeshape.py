@@ -2,6 +2,7 @@
 analytic and exact rational references."""
 
 from fractions import Fraction
+from functools import partial
 from itertools import product
 from math import prod, sqrt
 
@@ -17,7 +18,18 @@ from cp_measure.core.measureobjectsizeshape import get_sizeshape as get_sizeshap
 
 @pytest.fixture
 def sizeshape(accelerator):
-    return get_core_measurements()["sizeshape"]
+    return partial(get_core_measurements()["sizeshape"], calculate_advanced=True)
+
+
+@pytest.mark.parametrize("is_volume,count", [(False, 25), (True, 19)])
+def test_default_columns(accelerator, is_volume, count):
+    measure = get_core_measurements()["sizeshape"]
+    masks = _objects() if is_volume else _scene("ring")
+    default = measure(masks, None)
+    expected = measure(masks, None, calculate_advanced=False, new_features=True)
+    assert len(default) == count
+    assert list(default) == list(expected)
+    assert_results_equal(default, expected)
 
 
 # -- 2D ----------------------------------------------------------------------

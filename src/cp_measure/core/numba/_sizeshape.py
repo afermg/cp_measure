@@ -1037,7 +1037,7 @@ def _sizeshape_2d(
 def get_sizeshape(
     masks: NDArray[numpy.integer],
     pixels: NDArray[numpy.floating] | None,
-    calculate_advanced: bool = True,
+    calculate_advanced: bool = False,
     new_features: bool = True,
     spacing: tuple[float, ...] | None = None,
     *,
