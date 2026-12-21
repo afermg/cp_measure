@@ -3,7 +3,6 @@ Wrapper to fetch measurement functions in bulk. We are keeping the ugly filename
 match the original names. This may change in the future.
 """
 
-from functools import partial
 from typing import Callable
 
 from cp_measure._sanitize import sanitize as _sanitize
@@ -133,22 +132,6 @@ def _dispatch(name: str) -> dict[str, Callable]:
     )
 
 
-# Features whose result honours the ``legacy`` percentile convention (see
-# cp_measure.core.measureobjectintensity.get_intensity). Extend as more
-# features gain a legacy/new split.
-_LEGACY_FEATURES = ("intensity",)
-
-
-def _apply_legacy(core: dict[str, Callable], legacy: bool) -> dict[str, Callable]:
-    """Bind ``legacy=True`` into the features that honour it; no-op when False."""
-    if not legacy:
-        return core
-    return {
-        name: (partial(fn, legacy=True) if name in _LEGACY_FEATURES else fn)
-        for name, fn in core.items()
-    }
-
-
 def _maybe_sanitize(funcs: dict[str, Callable], sanitize: bool) -> dict[str, Callable]:
     """Wrap each function to relabel arbitrary IDs to ``1..N``; no-op when False."""
     if not sanitize:
@@ -156,30 +139,20 @@ def _maybe_sanitize(funcs: dict[str, Callable], sanitize: bool) -> dict[str, Cal
     return {name: _sanitize(fn) for name, fn in funcs.items()}
 
 
-def get_core_measurements(
-    legacy: bool = False, sanitize: bool = True
-) -> dict[str, Callable]:
+def get_core_measurements(*, sanitize: bool = True) -> dict[str, Callable]:
     """Core per-object measurement functions.
-
-    ``legacy`` (default False) selects the original CellProfiler ``n*q`` percentile
-    convention for the intensity quartile/MAD features instead of the default
-    ``numpy.percentile`` ``(n-1)*q``; see
-    ``cp_measure.core.measureobjectintensity.get_intensity``.
 
     ``sanitize`` (default True) wraps each function so non-contiguous label IDs
     (gaps or arbitrary values) are relabelled to ``1..N`` before the call. Set
     False only when the caller has already guaranteed contiguous labels.
     """
-    core = _apply_legacy(_dispatch("core"), legacy)
-    return _maybe_sanitize(core, sanitize)
+    return _maybe_sanitize(_dispatch("core"), sanitize)
 
 
-def get_core_measurements_3d(
-    legacy: bool = False, sanitize: bool = True
-) -> dict[str, Callable]:
-    """Return only measurements that support 3D input (see ``legacy``/``sanitize`` above)."""
+def get_core_measurements_3d(*, sanitize: bool = True) -> dict[str, Callable]:
+    """Return only measurements that support 3D input (see ``sanitize`` above)."""
     core = {k: _dispatch("core")[k] for k in _3D_FEATURES}
-    return _maybe_sanitize(_apply_legacy(core, legacy), sanitize)
+    return _maybe_sanitize(core, sanitize)
 
 
 def get_correlation_measurements(sanitize: bool = True) -> dict[str, Callable]:
