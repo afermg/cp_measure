@@ -40,21 +40,21 @@ By default the registries relabel non-contiguous IDs for you. With `sanitize=Fal
 
 ## Families
 
-| Family                | CellProfiler module                | Measures                                                                  | Main options                                                 |
-| --------------------- | ---------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `intensity`           | MeasureObjectIntensity             | Sum, mean, spread, quartiles and locations of pixel intensities           | `edge_measurements`, `ieee_zero_mass`, `indexed_maximum`     |
-| `sizeshape`           | MeasureObjectSizeShape             | Area, perimeter, axes, eccentricity, solidity and other shape descriptors | `calculate_advanced`, `spacing` (3D)                         |
-| `texture`             | MeasureTexture                     | Haralick features of the grey-level co-occurrence matrix                  | `scale`, `gray_levels`                                       |
-| `granularity`         | MeasureGranularity                 | Size spectrum from repeated morphological openings                        | `subsample_size`, `element_size`, `granular_spectrum_length` |
-| `radial_distribution` | MeasureObjectIntensityDistribution | Intensity in rings from the object centre to its edge                     | `bin_count`, `maximum_radius`                                |
-| `radial_zernikes`     | MeasureObjectIntensityDistribution | Zernike moments of the intensity                                          | `zernike_degree`                                             |
-| `zernike`             | MeasureObjectSizeShape             | Zernike moments of the object shape                                       | `zernike_numbers`                                            |
-| `feret`               | MeasureObjectSizeShape             | Minimum and maximum Feret diameters                                       |                                                              |
-| `pearson`             | MeasureColocalization              | Pearson correlation and slope between two channels                        |                                                              |
-| `costes`              | MeasureColocalization              | Manders coefficients above automatically fitted Costes thresholds         | `scale_max` (needed for float images), `fast_costes`         |
-| `manders_fold`        | MeasureColocalization              | Manders coefficients at a fixed threshold                                 | `thr`                                                        |
-| `rwc`                 | MeasureColocalization              | Rank-weighted colocalization                                              | `thr`, `rank_scope`                                          |
-| `neighbors`           | MeasureObjectNeighbors             | Neighbor counts and distances between objects                             | `distance_method`, `distance`                                |
+| Family                | CellProfiler module                | Measures                                                                  | Main options                                                    |
+| --------------------- | ---------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `intensity`           | MeasureObjectIntensity             | Sum, mean, spread, quartiles and locations of pixel intensities           | `edge_measurements`, `ieee_zero_mass`, `indexed_maximum`        |
+| `sizeshape`           | MeasureObjectSizeShape             | Area, perimeter, axes, eccentricity, solidity and other shape descriptors | `calculate_advanced` (off), `new_features` (on), `spacing` (3D) |
+| `texture`             | MeasureTexture                     | Haralick features of the grey-level co-occurrence matrix                  | `scale`, `gray_levels`                                          |
+| `granularity`         | MeasureGranularity                 | Size spectrum from repeated morphological openings                        | `subsample_size`, `element_size`, `granular_spectrum_length`    |
+| `radial_distribution` | MeasureObjectIntensityDistribution | Intensity in rings from the object centre to its edge                     | `bin_count`, `maximum_radius`                                   |
+| `radial_zernikes`     | MeasureObjectIntensityDistribution | Zernike moments of the intensity                                          | `zernike_degree`                                                |
+| `zernike`             | MeasureObjectSizeShape             | Zernike moments of the object shape                                       | `zernike_numbers`                                               |
+| `feret`               | MeasureObjectSizeShape             | Minimum and maximum Feret diameters                                       |                                                                 |
+| `pearson`             | MeasureColocalization              | Pearson correlation and slope between two channels                        |                                                                 |
+| `costes`              | MeasureColocalization              | Manders coefficients above automatically fitted Costes thresholds         | `scale_max` (needed for float images), `fast_costes`            |
+| `manders_fold`        | MeasureColocalization              | Manders coefficients at a fixed threshold                                 | `thr`                                                           |
+| `rwc`                 | MeasureColocalization              | Rank-weighted colocalization                                              | `thr`, `rank_scope`                                             |
+| `neighbors`           | MeasureObjectNeighbors             | Neighbor counts and distances between objects                             | `distance_method`, `distance`                                   |
 
 ## 2D and 3D
 

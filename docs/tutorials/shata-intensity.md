@@ -25,11 +25,11 @@ Reproduce with `python benchmarks/shata_intensity_dispatch.py "$ROOT" numpy AASD
 
 This check predates the `f4f7a371` MAD default; its MAD row used the 4.2.8 convention. Compared `2191841` to `mask-main` (supplied masks, not published segmentation profiles) for `AASDHPPT_01`, `AASDHPPT_02`, `ACOT11_01`: all five channels, Cells/Cytoplasm/Nuclei, 5,400 object/channel rows per feature, matched by `ObjectNumber`. The pilot's raw and label gates verified the independent repack; use uint16 → float32 / 65535. Counts outside `atol=1e-8, rtol=1e-6`:
 
-| Feature | Recorded NumPy `88bf2f6` | Current NumPy | Current Numba |
-|---|---:|---:|---:|
-| MassDisplacement | 4,383 | 0 | 0 |
-| MADIntensity (legacy) | 2,137 | 2,137 | 2,137 |
-| MaxIntensity X / Y / Z | 13 / 13 / 0 | 13 / 13 / 0 | 13 / 13 / 0 |
+| Feature                | Recorded NumPy `88bf2f6` | Current NumPy | Current Numba |
+| ---------------------- | -----------------------: | ------------: | ------------: |
+| MassDisplacement       |                    4,383 |             0 |             0 |
+| MADIntensity (legacy)  |                    2,137 |         2,137 |         2,137 |
+| MaxIntensity X / Y / Z |              13 / 13 / 0 |   13 / 13 / 0 |   13 / 13 / 0 |
 
 For `AASDHPPT_01`, Cells/AGP object 6: legacy MAD `0.0020675985142588615` vs native `0.002059970051050186`. Cells/DNA object 44: CPM max `(574,351)` vs native `(578,347)`; both are maxima of that object. The MAD recipe had zero failures on both backends. With NumPy 1.26.4/SciPy 1.14.1 the coordinate recipe still differed on 8 X and 6 Y values. With the pin's NumPy 2.5.4/SciPy 1.18.1 it reproduced every coordinate. These are three fields, not a full-dataset claim.
 

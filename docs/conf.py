@@ -12,6 +12,7 @@ release = version = info["Version"]
 source_repository = "https://github.com/afermg/cp_measure"
 
 extensions = ["scverse_doc", "sphinx_autodoc_typehints"]
+intersphinx_timeout = 60
 
 napoleon_google_docstring = False
 napoleon_numpy_docstring = True
