@@ -196,6 +196,25 @@ def test_numba_overlap_matches_numpy_on_degenerate_objects(dtype, thr):
     assert_results_equal(got, expected, rtol=rtol, atol=atol)
 
 
+@requires_jit
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("precision", ["input", "float64"])
+def test_overlap_tiny_float32_norm(swap, precision):
+    first = np.full((2, 2), 1e-24, np.float32)
+    second = np.zeros_like(first)
+    labels = np.ones(first.shape, np.int32)
+    channels = (second, first) if swap else (first, second)
+    set_accelerator(None)
+    expected = get_correlation_measurements()["overlap"](
+        *channels, labels, precision=precision
+    )
+    set_accelerator("numba")
+    got = get_correlation_measurements()["overlap"](
+        *channels, labels, precision=precision
+    )
+    assert_results_equal(got, expected)
+
+
 def batch_items(depth):
     """Two distinct items: gapped labels in the first, other objects in the second."""
     first = scene(depth, seed=1)

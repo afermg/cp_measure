@@ -400,9 +400,9 @@ accelerated with `precision="input"`. A float32 channel's percentage threshold i
 computed with the reference's own expression on float32 maxima, so
 the same pixels pass each threshold as in NumPy. Both backends sum in float64, as
 CellProfiler's `scipy.ndimage.sum` does, so Manders and RWC agree to float64 rounding. On the
-#129 boundary fixture both reproduce CellProfiler's stored Manders value exactly. Overlap and K
-are the exception: NumPy forms the pixel products in float32 before summing, as CellProfiler does,
-and numba in float64, so they differ by about `1e-7` relative.
+#129 boundary fixture both reproduce CellProfiler's stored Manders value exactly. For Overlap and K,
+both backends form each float32 channel's squares in float32. Cross-products use float32 only
+when both channels are float32. The products are summed in float64.
 
 Float16, integer and wider-float inputs retain the reference path. For accelerated
 float32/float64 Pearson, Manders, RWC and Overlap/K, undefined objects keep the
