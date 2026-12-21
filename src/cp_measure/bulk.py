@@ -139,7 +139,7 @@ def _maybe_sanitize(funcs: dict[str, Callable], sanitize: bool) -> dict[str, Cal
     return {name: _sanitize(fn) for name, fn in funcs.items()}
 
 
-def get_core_measurements(sanitize: bool = True) -> dict[str, Callable]:
+def get_core_measurements(*, sanitize: bool = True) -> dict[str, Callable]:
     """Core per-object measurement functions.
 
     ``sanitize`` (default True) wraps each function so non-contiguous label IDs
@@ -149,7 +149,7 @@ def get_core_measurements(sanitize: bool = True) -> dict[str, Callable]:
     return _maybe_sanitize(_dispatch("core"), sanitize)
 
 
-def get_core_measurements_3d(sanitize: bool = True) -> dict[str, Callable]:
+def get_core_measurements_3d(*, sanitize: bool = True) -> dict[str, Callable]:
     """Return only measurements that support 3D input (see ``sanitize`` above)."""
     core = {k: _dispatch("core")[k] for k in _3D_FEATURES}
     return _maybe_sanitize(core, sanitize)
