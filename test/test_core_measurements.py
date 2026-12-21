@@ -23,6 +23,13 @@ from conftest import JIT_DISABLED
 SIZE = 96
 
 
+@pytest.mark.parametrize("factory", [get_core_measurements, get_core_measurements_3d])
+def test_core_sanitize_is_keyword_only(factory):
+    with pytest.raises(TypeError):
+        factory(False)
+    assert "intensity" in factory(sanitize=False)
+
+
 @pytest.mark.parametrize("named_mask", get_masks(SIZE).items())
 @pytest.mark.parametrize("pixels", [get_pixels(SIZE)])
 def test_measurements(

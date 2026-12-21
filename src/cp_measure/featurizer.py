@@ -22,7 +22,6 @@ Example
 
 from __future__ import annotations
 
-import functools
 import inspect
 import itertools
 import warnings
@@ -142,7 +141,6 @@ def make_featurizer_config(
     channels: list[str] | None = None,
     *,
     objects: list[str] | None = None,
-    legacy: bool = False,
     intensity: bool = True,
     intensity_params: dict | None = None,
     texture: bool = True,
@@ -237,7 +235,6 @@ def make_featurizer_config(
     config = {
         "channels": list(channels) if channels is not None else None,
         "objects": list(objects),
-        "legacy": legacy,
         "intensity": intensity,
         "intensity_params": intensity_params if intensity_params is not None else {},
         "texture": texture,
@@ -412,13 +409,9 @@ def _featurize_batch(
             if func in fused:
                 out = fused.pop(func)
                 return out() if callable(out) else out
-            # (names, values) instead of a dict per image, also through a partial
-            # (the bulk registries bind ``legacy`` that way)
-            base = func.func if isinstance(func, functools.partial) else func
-            if base in block_forms:
-                if base is not func:
-                    args, params = (*func.args, *args), {**func.keywords, **params}
-                return block_forms[base](*args, **params)
+            # (names, values) instead of a dict per image
+            if func in block_forms:
+                return block_forms[func](*args, **params)
             return func(*args, **params)
 
         if granularity_out is not None:
@@ -639,19 +632,18 @@ def featurize(
         get_correlation_measurements,
     )
 
-    legacy = config.get("legacy", False)
     # Sanitize each mask once per item below, so fetch raw (unsanitized) funcs.
     core_funcs = (
-        get_core_measurements_3d(legacy=legacy, sanitize=False)
+        get_core_measurements_3d(sanitize=False)
         if is_3d
-        else get_core_measurements(legacy=legacy, sanitize=False)
+        else get_core_measurements(sanitize=False)
     )
     corr_funcs = get_correlation_measurements(sanitize=False)
     if is_3d:
         if image.shape[2] == 1:
             # Only the 2D-only families opt into sole-slice calculations. Keep
             # full spatial rank for genuinely 3D features and correlation.
-            all_core_funcs = get_core_measurements(legacy=legacy, sanitize=False)
+            all_core_funcs = get_core_measurements(sanitize=False)
             core_funcs.update({name: all_core_funcs[name] for name in _2D_ONLY})
         else:
             _warn_2d_only_in_3d(config)

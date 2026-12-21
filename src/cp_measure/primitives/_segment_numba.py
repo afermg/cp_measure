@@ -192,15 +192,12 @@ def segment_resid_sumsq(values, seg0, n, mean):
 
 
 @njit(cache=True, nogil=True)
-def _interp_pos(n, frac, legacy):
-    """Interpolation position within a segment of ``n`` sorted values.
-
-    ``legacy=True`` uses ``pos = n * frac`` (the CellProfiler / cumsum-offset
-    convention); ``legacy=False`` uses ``pos = (n - 1) * frac``
-    (``numpy.percentile`` 'linear'). Returns ``(lo, hi, f)``: the two neighbouring
-    ranks (upper clamped at the last element) and the weight of ``hi``.
+def _interp_pos(n, frac):
+    """CellProfiler's interpolation position ``n * frac`` within a segment of ``n``
+    sorted values. Returns ``(lo, hi, f)``: the two neighbouring ranks (upper
+    clamped at the last element) and the weight of ``hi``.
     """
-    pos = n * frac if legacy else (n - 1) * frac
+    pos = n * frac
     lo = int(pos)
     if lo > n - 1:
         lo = n - 1
@@ -211,16 +208,15 @@ def _interp_pos(n, frac, legacy):
 
 
 @njit(cache=True, nogil=True)
-def segment_quantiles(values, seg0, counts, n, mad_frac, legacy):
+def segment_quantiles(values, seg0, counts, n):
     """Per-segment quartiles/median + MAD via scatter-into-segments + selection.
 
     Builds CSR offsets from ``counts``, scatters values into one flat buffer,
     places the ranks the interpolation reads with ``np.partition`` (O(n)
     selection instead of an O(n log n) sort; the values at those ranks, and so
-    the results, match the sorted segment's), and interpolates with the
-    convention selected by ``legacy`` (see :func:`_interp_pos`). MAD is the same interpolation over the absolute
-    deviations from the median: in legacy mode at ``mad_frac`` (= 1 / original
-    ndim), otherwise the textbook median.
+    the results, match the sorted segment's), and interpolates at CellProfiler's
+    positions (see :func:`_interp_pos`). MAD is the ordinary median of the
+    absolute deviations from the median.
     """
     starts = np.zeros(n, np.int64)
     acc = 0
@@ -247,17 +243,17 @@ def segment_quantiles(values, seg0, counts, n, mad_frac, legacy):
             continue
         s = starts[k]
         seg = buf[s : s + cnt]
-        l1, h1, f1 = _interp_pos(cnt, 0.25, legacy)
-        l2, h2, f2 = _interp_pos(cnt, 0.5, legacy)
-        l3, h3, f3 = _interp_pos(cnt, 0.75, legacy)
+        l1, h1, f1 = _interp_pos(cnt, 0.25)
+        l2, h2, f2 = _interp_pos(cnt, 0.5)
+        l3, h3, f3 = _interp_pos(cnt, 0.75)
         part = np.partition(seg, np.unique(np.array([l1, h1, l2, h2, l3, h3])))
         lq[k] = part[l1] * (1.0 - f1) + part[h1] * f1
         med[k] = part[l2] * (1.0 - f2) + part[h2] * f2
         uq[k] = part[l3] * (1.0 - f3) + part[h3] * f3
         ad = np.abs(seg - med[k])
-        lm, hm, fm = _interp_pos(cnt, mad_frac if legacy else 0.5, legacy)
+        lm, hm = (cnt - 1) // 2, cnt // 2
         part = np.partition(ad, np.unique(np.array([lm, hm])))
-        mad[k] = part[lm] * (1.0 - fm) + part[hm] * fm
+        mad[k] = (part[lm] + part[hm]) / 2
     return lq, med, uq, mad
 
 

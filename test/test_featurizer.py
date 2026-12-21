@@ -29,7 +29,7 @@ def masks():
     return masks
 
 
-def reference_case(is_3d, legacy):
+def reference_case(is_3d):
     """Two distinct images, two channels, and gapped IDs in two mask types; the
     second image has no nuclei."""
     spatial = (6, 32, 32) if is_3d else (32, 32)
@@ -52,14 +52,13 @@ def reference_case(is_3d, legacy):
         "sizeshape",
         "correlation_pearson",
         objects=["nuclei", "cells"],
-        legacy=legacy,
     )
     return image, masks, config
 
 
-def direct_calls(image, masks, legacy):
+def direct_calls(image, masks):
     """The reference case's columns, measured by calling each family directly."""
-    core = get_core_measurements(legacy=legacy)
+    core = get_core_measurements()
     pearson = get_correlation_measurements()["pearson"]
     channels = ["DNA", "ER"]
     columns = {}
@@ -77,9 +76,8 @@ def direct_calls(image, masks, legacy):
 
 
 @pytest.mark.parametrize("is_3d", [False, True], ids=["2d", "3d"])
-@pytest.mark.parametrize("legacy", [False, True], ids=["modern", "legacy"])
-def test_batch_matches_singletons_and_direct_calls(accelerator, is_3d, legacy):
-    image, masks, config = reference_case(is_3d, legacy)
+def test_batch_matches_singletons_and_direct_calls(accelerator, is_3d):
+    image, masks, config = reference_case(is_3d)
     image_before, masks_before = image.copy(), masks.copy()
     image_ids = ["A01", "A02"]
     data, columns, rows = featurize(
@@ -104,7 +102,7 @@ def test_batch_matches_singletons_and_direct_calls(accelerator, is_3d, legacy):
     ]
     np.testing.assert_array_equal(data, np.vstack([part[0] for part in singletons]))
 
-    expected = direct_calls(image, masks, legacy)
+    expected = direct_calls(image, masks)
     assert columns == list(expected)
     for i, column in enumerate(columns):
         np.testing.assert_array_equal(data[:, i], expected[column], err_msg=column)
