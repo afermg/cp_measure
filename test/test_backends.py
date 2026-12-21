@@ -199,8 +199,10 @@ def test_numba_overlap_matches_numpy_on_degenerate_objects(dtype, thr):
 @requires_jit
 @pytest.mark.parametrize("swap", [False, True])
 @pytest.mark.parametrize("precision", ["input", "float64"])
-def test_overlap_tiny_float32_norm(swap, precision):
-    first = np.full((2, 2), 1e-24, np.float32)
+@pytest.mark.parametrize("dtype, tiny", [(np.float32, 1e-24), (np.float16, 1e-4)])
+def test_overlap_tiny_float_norm(dtype, tiny, swap, precision):
+    """A channel whose squares underflow in its own dtype gives NumPy's NaN K."""
+    first = np.full((2, 2), tiny, dtype)
     second = np.zeros_like(first)
     labels = np.ones(first.shape, np.int32)
     channels = (second, first) if swap else (first, second)
