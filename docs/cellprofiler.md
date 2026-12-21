@@ -132,7 +132,7 @@ Other differences are rounding only.
 
 ### Colocalization
 
-Overlap and K exist only in the direct function `get_correlation_overlap` from `cp_measure.core.measurecolocalization`, not in the featurizer.
+The featurizer emits Overlap, K1 and K2 per object for each unordered channel pair, in input channel order. Set `correlation_overlap=False` to omit them. Saved configurations without this key keep their original columns.
 
 | Case                                                               | CellProfiler 4.2.8                                                                                                                                                                                                                                          | cp_measure                                                                               | To match CellProfiler                                                                                   |
 | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -168,7 +168,6 @@ Other differences are rounding only. Keep Manders and RWC at their default `prec
   - Costes for the reversed channel order, with `costes_pair_mode="ordered"`.
 - Only in CellProfiler
   - Image-level measurements, e.g. whole-image texture, granularity and colocalization.
-  - Overlap and K in the featurizer output. CellProfiler writes them by default; in cp_measure they come only from `get_correlation_overlap`.
   - Several texture scales or radial bin sets in one module. In cp_measure, run the featurizer again with the other setting.
   - Radial distribution from the centers or edges of other objects, and radial heatmap images.
   - The neighbors relationship table and its output images.

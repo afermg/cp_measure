@@ -12,7 +12,7 @@ One module per numpy module it accelerates, same name:
 - ``measurecolocalization`` -> ``get_correlation_pearson`` /
   ``get_correlation_manders_fold`` / ``get_correlation_rwc`` /
   ``get_correlation_costes`` /
-  ``get_correlation_overlap`` (direct API only, like the numpy backend)
+  ``get_correlation_overlap``
 - ``_feret`` -> ``get_feret`` (the ``measureobjectsizeshape`` Feret feature, split
   into its own module to avoid colliding with the sizeshape port)
 - ``measuregranularity`` -> ``get_granularity``

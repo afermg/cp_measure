@@ -322,7 +322,7 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
     """The featurizer's per-pair features from both channels' :func:`channel_stats`
     and one pass over the pair, with :func:`coloc_per_object`'s arithmetic:
     ``(corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev)``, the last two Pearson's
-    r and slope with the channels swapped (the featurizer needs no overlap or K)."""
+    r and slope with the channels swapped. Overlap and K run separately."""
     n = offsets.size - 1
     mean1, thr1, css1, above1, varies1 = stats1
     mean2, thr2, css2, above2, varies2 = stats2

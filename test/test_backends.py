@@ -10,7 +10,6 @@ from conftest import assert_results_equal, requires_numba
 import cp_measure
 import cp_measure._detect
 from cp_measure import set_accelerator
-from cp_measure._sanitize import sanitize
 from cp_measure.bulk import get_core_measurements, get_correlation_measurements
 from cp_measure.core import (
     measuregranularity,
@@ -104,18 +103,7 @@ def measurement(family, pixel_kind="float", **options):
     if family in CORE:
         fn = get_core_measurements()[family]
         return lambda masks, first, second: fn(masks, first, **options)
-    if family == "overlap":  # not in a registry
-        if cp_measure._ACCELERATOR == "numba":
-            from cp_measure.core.numba.measurecolocalization import (
-                get_correlation_overlap as fn,
-            )
-        else:
-            from cp_measure.core.measurecolocalization import (
-                get_correlation_overlap as fn,
-            )
-        fn = sanitize(fn)
-    else:
-        fn = get_correlation_measurements()[family]
+    fn = get_correlation_measurements()[family]
     return lambda masks, first, second: fn(first, second, masks, **options)
 
 

@@ -33,6 +33,8 @@ def test_measurements(named_mask: tuple[str, numpy.ndarray], pixels: numpy.ndarr
             # coverage in test_costes.py; undefined is NaN, never infinity.
             if name == "costes":
                 assert all(not numpy.isinf(x).any() for x in result.values())
+            elif (mask_name, name) == ("one", "overlap"):
+                assert all(numpy.isnan(x).all() for x in result.values())
             else:
                 assert all(
                     (numpy.isfinite(x) & (x != 0)).any() for x in result.values()

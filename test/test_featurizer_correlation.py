@@ -20,6 +20,7 @@ KEYS = {
     "costes": ["Correlation_Costes_1", "Correlation_Costes_2"],
     "manders_fold": ["Correlation_Manders_1", "Correlation_Manders_2"],
     "rwc": ["Correlation_RWC_1", "Correlation_RWC_2"],
+    "overlap": ["Correlation_Overlap", "Correlation_K_1", "Correlation_K_2"],
 }
 
 
@@ -89,6 +90,7 @@ def test_execution_and_direct_values(
             "scale_max": 255,
         },
         correlation_manders_fold_params={"thr": 17},
+        correlation_overlap_params={"thr": 42, "precision": precision},
         correlation_rwc_params={"thr": 13, "rank_scope": "object_set"},
     )
     actual, columns, rows = featurize(
@@ -170,6 +172,7 @@ def test_default_keeps_both_forward_coefficients_without_reverse_calls(monkeypat
         correlation_pearson=False,
         correlation_manders_fold=False,
         correlation_rwc=False,
+        correlation_overlap=False,
     )
     assert cfg["costes_pair_mode"] == "unordered"
     values, columns, _ = featurize(image, masks, cfg)
@@ -197,7 +200,18 @@ def test_new_default_is_exact_subset_of_ordered_results(accelerator):
     assert "Correlation_Pearson__Mu__Zeta" in columns
     assert "Correlation_Costes_2__Mu__Zeta" not in columns
     assert "Correlation_Costes_2__Mu__Zeta" in old_columns
-    assert len(columns) == 30 and len(old_columns) == 36
+    assert len(columns) == 39 and len(old_columns) == 45
+    assert make_featurizer_config()["correlation_overlap"] is True
+    legacy = cfg.copy()
+    del legacy["correlation_overlap"], legacy["correlation_overlap_params"]
+    previous, names, previous_rows = featurize(image, masks, legacy)
+    assert previous_rows == rows and len(names) == 30
+    assert not any(
+        n.startswith(("Correlation_Overlap__", "Correlation_K_")) for n in names
+    )
+    np.testing.assert_array_equal(
+        previous, values[:, [columns.index(n) for n in names]]
+    )
     del cfg["costes_pair_mode"]
     missing, missing_columns, missing_rows = featurize(image, masks, cfg)
     assert columns == missing_columns and rows == missing_rows
@@ -231,7 +245,7 @@ def test_empty_fov_and_auto_names(accelerator):
     assert any("auto-assigning" in str(w.message) for w in caught)
     assert any("batch indices [0]" in str(w.message) for w in caught)
     assert rows == [(1, "cells", 7), (1, "cells", 42)]
-    assert values.shape == (2, 30)
+    assert values.shape == (2, 39)
     assert "Correlation_Slope__ch2__ch0" in columns
     assert "Correlation_Costes_2__ch2__ch0" not in columns
 
