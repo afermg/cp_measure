@@ -4,6 +4,7 @@ Convenience functions for tests and demos.
 
 import urllib.request
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy
 
@@ -21,9 +22,10 @@ def load_demo() -> tuple[numpy.ndarray, numpy.ndarray]:
     path = Path.home() / ".cache" / "cp_measure" / "cpm_demo_v1.npz"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(".part")
-        urllib.request.urlretrieve(_DEMO_URL, part)
-        part.replace(path)  # never leave a half-downloaded file at path
+        with TemporaryDirectory(dir=path.parent) as staging:
+            part = Path(staging) / path.name
+            urllib.request.urlretrieve(_DEMO_URL, part)
+            part.replace(path)
     with numpy.load(path) as demo:
         return demo["pixels"], numpy.stack([demo["nuclei"], demo["cells"]], axis=1)
 
