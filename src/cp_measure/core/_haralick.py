@@ -31,10 +31,14 @@ def _entropy(weights):
     return -np.dot(positive, np.log2(positive))
 
 
+class NoPairsError(ValueError):
+    """A direction has no nonzero co-occurrences at the requested distance."""
+
+
 def _direction(image, offset, levels):
     """Count symmetric pairs, using only occupied bins for sparse object crops."""
     if any(abs(step) >= size for step, size in zip(offset, image.shape)):
-        raise ValueError("no pairs at this distance")
+        raise NoPairsError("no pairs at this distance")
     source = tuple(
         slice(max(0, -step), min(size, size - step))
         for size, step in zip(image.shape, offset)
@@ -46,7 +50,7 @@ def _direction(image, offset, levels):
     left, right = image[source], image[target]
     valid = (left != 0) & (right != 0)
     if not valid.any():
-        raise ValueError("no nonzero pairs in this direction")
+        raise NoPairsError("no nonzero pairs in this direction")
     left, right = left[valid].astype(np.intp), right[valid].astype(np.intp)
     pairs = np.concatenate((left * levels + right, right * levels + left))
     if pairs.size < levels * levels // 8:
