@@ -11,7 +11,6 @@ differ (scipy's tie pick is quicksort-dependent and not stable across numpy vers
 """
 
 import numpy
-import skimage.segmentation
 from numpy.typing import NDArray
 
 from cp_measure.core.measureobjectintensity import (
@@ -51,6 +50,7 @@ from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key,
 from cp_measure.primitives._segment_numba import (
     flatten_numba,
     inner_boundary,
+    inner_boundary_3d,
     numpy_sum_chunk,
     segment_moments,
     segment_quantiles,
@@ -319,12 +319,10 @@ def _intensity_volume(
         min_intensity_edge = numpy.zeros(nobjects)
         max_intensity_edge = numpy.zeros(nobjects)
 
-        # 2D plane (Z==1): numba inner-boundary kernel, bit-identical to skimage
-        # mode="inner" but ~12-27x faster. True 3D keeps skimage (6-neighbourhood).
         if masks.shape[0] == 1:
             emask = inner_boundary(numpy.ascontiguousarray(masks[0]))[numpy.newaxis] > 0
         else:
-            emask = skimage.segmentation.find_boundaries(masks, mode="inner") > 0
+            emask = inner_boundary_3d(masks)
         emask &= numpy.isfinite(pixels)  # as NumPy: finite edge pixels only
         e_values = pixels[emask].astype(numpy.float64)
         e_seg0 = masks[emask] - 1
