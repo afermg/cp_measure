@@ -25,7 +25,9 @@ def test_documented_cp_measure_names_exist():
     masks[0, 0, 10:40, 10:40] = 1
     masks[0, 0, 50:90, 45:85] = 2
     config = make_featurizer_config(
-        ["DNA", "ER"], correlation_costes_params={"scale_max": 255}
+        ["DNA", "ER"],
+        correlation_costes_params={"scale_max": 255},
+        sizeshape_params={"calculate_advanced": True},
     )
     _, columns, _ = featurize(image, masks, config)
 
