@@ -50,12 +50,12 @@ masks[0, 0, 20:60, 20:60] = 1
 masks[0, 0, 70:110, 70:110] = 2
 
 config = make_featurizer_config(
-    ["DNA", "ER"],
+    channels=["DNA", "ER"],
     texture=False,  # turn a family off
     granularity_params={"subsample_size": 0.5},  # pass options to a family
     correlation_costes_params={"scale_max": 255},
 )
-data, columns, rows = featurize(image, masks, config)
+data, columns, rows = featurize(image=image, masks=masks, config=config)
 assert rows == [(0, "object", 1), (0, "object", 2)]
 ```
 
@@ -76,9 +76,9 @@ masks[0, 1, 20:60, 20:60] = 1  # cell 1
 masks[0, 1, 70:110, 70:110] = 2  # cell 2, no nucleus
 
 config = make_featurizer_config(
-    ["DNA", "ER"], objects=["nuclei", "cells"], correlation_costes_params={"scale_max": 255}
+    channels=["DNA", "ER"], objects=["nuclei", "cells"], correlation_costes_params={"scale_max": 255}
 )
-data, columns, rows = featurize(image, masks, config)
+data, columns, rows = featurize(image=image, masks=masks, config=config)
 assert rows == [(0, "nuclei", 1), (0, "cells", 1), (0, "cells", 2)]
 ```
 
@@ -94,8 +94,8 @@ images = np.random.default_rng(0).random((3, 1, 64, 64))
 masks = np.zeros((3, 1, 64, 64), dtype=np.int32)
 masks[:, 0, 10:40, 10:40] = 1
 
-config = make_featurizer_config(["DNA"])
-data, columns, rows = featurize(images, masks, config, image_ids=["a", "b", "c"])
+config = make_featurizer_config(channels=["DNA"])
+data, columns, rows = featurize(image=images, masks=masks, config=config, image_ids=["a", "b", "c"])
 assert [r[0] for r in rows] == ["a", "b", "c"]
 ```
 
@@ -112,7 +112,7 @@ masks_2d = np.zeros((1, 1, 32, 32), dtype=np.int32)
 masks_2d[0, 0, 8:24, 12:20] = 42
 masks_3d = np.repeat(masks_2d[:, :, None], volume.shape[2], axis=2)
 
-data, columns, rows = featurize(volume, masks_3d, make_featurizer_config(["DNA"]), is_3d=True)
+data, columns, rows = featurize(image=volume, masks=masks_3d, config=make_featurizer_config(channels=["DNA"]), is_3d=True)
 assert rows == [(0, "object", 42)]
 ```
 

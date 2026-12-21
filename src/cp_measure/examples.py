@@ -2,7 +2,32 @@
 Convenience functions for tests and demos.
 """
 
+import urllib.request
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import numpy
+
+_DEMO_URL = "https://raw.githubusercontent.com/afermg/cp_measure/main/docs/_static/cpm_demo_v1.npz"
+
+
+def load_demo() -> tuple[numpy.ndarray, numpy.ndarray]:
+    """Load the demo image, a 512 x 512 crop of a Cell Painting image.
+
+    Returns ``(image, masks)`` in the shapes :func:`~cp_measure.featurizer.featurize`
+    takes: ``image`` is ``(1, 3, 512, 512)`` with the channels DNA, ER and Mito, and
+    ``masks`` is ``(1, 2, 512, 512)`` with the nucleus and cell masks. The first call
+    downloads the file (1.2 MB) to ``~/.cache/cp_measure``.
+    """
+    path = Path.home() / ".cache" / "cp_measure" / "cpm_demo_v1.npz"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=path.parent) as staging:
+            part = Path(staging) / path.name
+            urllib.request.urlretrieve(_DEMO_URL, part)
+            part.replace(path)
+    with numpy.load(path) as demo:
+        return demo["pixels"], numpy.stack([demo["nuclei"], demo["cells"]], axis=1)
 
 
 def get_pixels(size: int = 789, seed: int = 42) -> numpy.ndarray:

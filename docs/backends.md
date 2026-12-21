@@ -13,11 +13,11 @@ When numba is installed, `featurize` and the bulk getters use it by default. Wit
 ```python
 from cp_measure import set_accelerator
 
-set_accelerator(None)  # NumPy/SciPy
-set_accelerator("numba")  # back to numba
+set_accelerator(backend=None)  # NumPy/SciPy
+set_accelerator(backend="numba")  # back to numba
 ```
 
-If numba is installed but cannot be imported, the first call that selects its measurement functions raises the import error. To use NumPy/SciPy instead, call `set_accelerator(None)` before that call.
+If numba is installed but cannot be imported, the first call that selects its measurement functions raises the import error. To use NumPy/SciPy instead, call `set_accelerator(backend=None)` before that call.
 
 - The first call in a process compiles the kernels. Later calls reuse the compiled code, and numba caches it on disk between processes.
 - Imports from the `cp_measure.core.measure*` modules always use NumPy.
