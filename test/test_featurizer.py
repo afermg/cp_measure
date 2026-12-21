@@ -122,6 +122,32 @@ def test_default_config_on_unsigned_image(masks):
     assert not np.any(np.isinf(data))
 
 
+CELLPROFILER_OFF_BY_DEFAULT = (
+    "SpatialMoment",
+    "CentralMoment",
+    "NormalizedMoment",
+    "HuMoment",
+    "InertiaTensor",
+    "RadialDistribution_Zernike",
+)
+
+
+@pytest.mark.parametrize("is_3d", [False, True])
+def test_default_columns_follow_cellprofiler_defaults(accelerator, masks, is_3d):
+    # As in CellProfiler: no advanced size and shape, no radial Zernikes.
+    if is_3d:
+        masks = np.repeat(masks[:, :, None], 4, axis=2)
+    image = np.random.default_rng(42).integers(0, 256, masks.shape, np.uint8)
+    config = make_featurizer_config(["DNA"])
+    _, columns, _ = featurize(image, masks, config, is_3d=is_3d)
+    assert not [c for c in columns if c.startswith(CELLPROFILER_OFF_BY_DEFAULT)]
+    if is_3d:
+        assert "Volume" in columns
+        assert "Solidity" not in columns
+    else:
+        assert {"Solidity", "Zernike_0_0"} <= set(columns)
+
+
 def test_float_default_requires_scale(image, masks):
     with pytest.raises(ValueError, match="explicit scale_max"):
         featurize(image, masks, make_featurizer_config(["DNA", "ER"]))

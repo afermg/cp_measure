@@ -149,7 +149,7 @@ def make_featurizer_config(
     granularity_params: dict | None = None,
     radial_distribution: bool = True,
     radial_distribution_params: dict | None = None,
-    radial_zernikes: bool = True,
+    radial_zernikes: bool = False,
     radial_zernikes_params: dict | None = None,
     sizeshape: bool = True,
     sizeshape_params: dict | None = None,
@@ -181,7 +181,8 @@ def make_featurizer_config(
     objects : list[str], optional
         Names for each object mask.  Defaults to ``["object"]``.
     intensity, texture, granularity, radial_distribution, radial_zernikes, sizeshape, zernike, feret : bool
-        Enable / disable individual feature groups.
+        Enable / disable individual feature groups. All are on by default except
+        ``radial_zernikes``, which CellProfiler also leaves off by default.
     intensity_params, texture_params, granularity_params, radial_distribution_params, radial_zernikes_params, sizeshape_params, zernike_params : dict, optional
         Extra keyword arguments forwarded to the underlying functions.
     correlation_pearson, correlation_costes, correlation_manders_fold, correlation_rwc : bool
