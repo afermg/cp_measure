@@ -100,7 +100,7 @@ This rule concerns per-object features on an unchanged image, not measurements o
 | 3D `Solidity` of objects without a 3D hull ([source](https://github.com/CellProfiler/CellProfiler/blob/f4f7a37159ba/src/subpackages/library/cellprofiler_library/modules/_measureobjectsizeshape.py#L181)) | inf                                                 | NaN                                                                    | Undefined value       | None                                                                                                                               |
 | Extra size and shape columns                                                                                                                                                                               | None                                                | `FilledArea`, `PerimeterCrofton` (2D), `FilledArea`, `ConvexArea` (3D) | More information      | `sizeshape_params={"new_features": False}`                                                                                         |
 
-Overlap and K come only from `get_correlation_overlap` in `cp_measure.core.measurecolocalization`, and neighbors only from `get_multimask_measurements` in `cp_measure.bulk`. Do not replace NaNs across a profile: use the option for the specific undefined case in the table.
+The featurizer emits Overlap, K1 and K2 per object for each unordered channel pair, in input channel order. Set `correlation_overlap=False` to omit them. Saved configurations without this key keep their original columns. Neighbors are available only from `get_multimask_measurements` in `cp_measure.bulk`. Do not replace NaNs across a profile: use the option for the specific undefined case in the table.
 
 ## CellProfiler settings
 
@@ -124,7 +124,6 @@ Each CellProfiler module setting maps to a cp_measure parameter as follows.
   - Costes for the reversed channel order, with `costes_pair_mode="ordered"`.
 - Only in CellProfiler
   - Image-level measurements, e.g. whole-image texture, granularity and colocalization.
-  - Overlap and K in the featurizer output. CellProfiler writes them by default; in cp_measure they come only from `get_correlation_overlap`.
   - Several texture scales or radial bin sets in one module. In cp_measure, run the featurizer again with the other setting.
   - Radial distribution from the centers or edges of other objects, and radial heatmap images.
   - The neighbors relationship table and its output images.

@@ -83,6 +83,7 @@ ALL_OFF = dict(
     correlation_costes=False,
     correlation_manders_fold=False,
     correlation_rwc=False,
+    correlation_overlap=False,
 )
 
 
