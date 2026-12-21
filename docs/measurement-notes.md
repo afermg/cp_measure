@@ -46,7 +46,7 @@ Since 0.4.2, `featurize` fits Costes once per unordered channel pair, oriented b
 
 The direct Numba `get_intensity` function accepts matching 2D or 3D images and returns one feature dictionary. Matching `(B, Z, Y, X)` arrays or lists/tuples of equally shaped 2D/3D images return a list of dictionaries. A 3D array is one image, never an implicit batch. Empty or ragged batches and mismatched input ranks/shapes are rejected; masks are not broadcast or repeated.
 
-`legacy` and `edge_measurements` apply to every image. Legacy MAD depends on the original spatial rank: a 2D list item uses the 2D convention, while a `(B, 1, Y, X)` batch contains singleton-Z volumes and retains the 3D convention. Batch items run on a thread pool with per-item views. For 2D items, each distinct mask's row-run layout is built once (on the same pool) and shared by every image measured with it. The NumPy direct function accepts the same batch forms and measures each item in turn; featurizer input conventions are unchanged.
+`edge_measurements` applies to every image. Batch items run on a thread pool with per-item views. For 2D items, each distinct mask's row-run layout is built once (on the same pool) and shared by every image measured with it. The NumPy direct function accepts the same batch forms and measures each item in turn; featurizer input conventions are unchanged.
 
 Both intensity backends require matching label and image shapes. The NumPy function previously broadcast a 2D mask across a 3D image; callers who want that measurement can now pass `np.broadcast_to(mask_2d, pixels_3d.shape)` explicitly. Each repeated label is measured as one object across the volume.
 
@@ -54,7 +54,7 @@ Both backends sum an object's pixels in float64 whatever the pixel dtype, as Cel
 
 When finite pixels sum to zero, both backends return NaN for the three intensity-weighted centroid coordinates and `Intensity_MassDisplacement` by default. Opt in with `get_intensity(..., ieee_zero_mass=True)` or `intensity_params={"ieee_zero_mass": True}` to divide each weighted coordinate sum by the computed mass as CellProfiler does. On all-zero pixels this still gives NaN. With cancellation, individual coordinates can be signed infinity; displacement is NaN if any coordinate is NaN, otherwise infinity. This does not change filtering, empty-object behavior or nonzero-mass reductions.
 
-For tied maximum intensities, both backends default to the last maximum pixel in raster (C) order. `indexed_maximum=True` uses SciPy's indexed reduction over the full finite foreground instead; it changes locations, not intensity values. Independently, `ordinary_mad=True` takes the ordinary median of deviations about the selected center even with legacy quartiles. See the [pinned comparison and environment limits](tutorials/shata-intensity.md).
+For tied maximum intensities, both backends default to the last maximum pixel in raster (C) order. `indexed_maximum=True` uses SciPy's indexed reduction over the full finite foreground instead; it changes locations, not intensity values. See the [pinned comparison and environment limits](tutorials/shata-intensity.md).
 
 The Numba backend measures 2D images by reading the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.
 
@@ -100,9 +100,9 @@ The option is available through the bulk function and `make_featurizer_config(..
 
 Object-set mode requires finite foreground intensities (nonfinite background is ignored). Existing CPM conventions remain: absent objects or objects with no jointly above-threshold pixels return zero; a zero total signal with qualifying pixels yields NaN. This mode reproduces CP's ranking definition for ordinary finite inputs, not all of its image-mask or degenerate-export policies. The existing object-local threshold path is unchanged by this option; #122 separately addresses float32 threshold precision.
 
-## Legacy percentile convention
+## Intensity quantiles
 
-`legacy=True` restores the original intensity quantile conventions; the default uses NumPy's linear quartiles and the usual median absolute deviation. See the [`get_intensity` docstring](../src/cp_measure/core/measureobjectintensity.py#L139-L163) for formulas, including the different legacy MAD convention in 3D.
+The quartiles and median follow CellProfiler, so quantile `q` of an object's `n` sorted pixel values interpolates linearly at position `n * q` (counting from 0), clamped to the largest value. For `[0, 1, 2, 3, 5]` this gives quartiles 1.25 and 4.5 and median 2.5. The MAD is the ordinary median of the absolute deviations from that median, 1.5 here, in 2D and 3D, as in CellProfiler main. CellProfiler 4.2.8 interpolated the deviations at `n / 2` in 2D and `n / 3` in 3D instead, which gives 2.0 here. cp_measure has no option for that MAD or for NumPy's linear `(n - 1) * q` quartiles, the earlier default.
 
 ## Zernike boundary compatibility
 

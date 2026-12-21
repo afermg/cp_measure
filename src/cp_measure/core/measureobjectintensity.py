@@ -119,14 +119,11 @@ ALL_LOCATION_MEASUREMENTS = [
 ]
 
 
-def _interp(sorted_arr: numpy.ndarray, n: int, frac: float, legacy: bool) -> float:
-    """Linear interpolation within a sorted segment at the chosen convention.
-
-    ``legacy=True`` uses ``pos = n * frac`` (CellProfiler / cumsum-offset);
-    ``legacy=False`` uses ``pos = (n - 1) * frac`` (``numpy.percentile`` 'linear').
-    The upper neighbour is clamped at the last element either way.
+def _interp(sorted_arr: numpy.ndarray, n: int, frac: float) -> float:
+    """CellProfiler's quantile of a sorted segment: linear interpolation at
+    position ``n * frac``, with the upper neighbour clamped at the last element.
     """
-    pos = n * frac if legacy else (n - 1) * frac
+    pos = n * frac
     lo = int(pos)
     if lo > n - 1:
         lo = n - 1
@@ -156,10 +153,8 @@ def get_intensity(
     masks: NDArray[numpy.integer],
     pixels: NDArray[numpy.floating],
     edge_measurements: bool = True,
-    legacy: bool = False,
     *,
     ieee_zero_mass: bool = False,
-    ordinary_mad: bool = False,
     indexed_maximum: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object intensity features.
@@ -172,22 +167,16 @@ def get_intensity(
     to ``(1, Y, X)`` so the same code path handles 2D and 3D. ``find_boundaries``
     is called once on the whole label image for edge features.
 
+    The quartiles and median follow CellProfiler: quantile ``q`` of ``n`` sorted
+    values interpolates linearly at position ``n * q``, clamped to the largest
+    value. The MAD is the ordinary median of ``|x - median|``, in 2D and 3D.
+
     Parameters
     ----------
-    legacy
-        Selects the percentile convention for the four quantile features (Q1,
-        median, Q3, MAD). When False (default) quartiles use ``numpy.percentile``
-        'linear' ``(n-1)*q`` and MAD is the textbook ``median(|x - median(x)|)``.
-        When True, reproduce the original cp_measure / CellProfiler behavior:
-        quartiles at ``n*q`` and MAD as the ``(1/ndim)``-quantile of
-        ``|x - median(x)|``. All other features are unaffected.
     ieee_zero_mass : bool, default False
         At zero total intensity, divide each weighted coordinate sum by zero
         as CellProfiler does (signed infinity or NaN). By default all three
         centroid coordinates and the displacement are NaN in this case.
-    ordinary_mad : bool, default False
-        Use the ordinary median of deviations from the selected median, even
-        with legacy quartiles. Does not change the median itself.
     indexed_maximum : bool, default False
         Select maximum coordinates with SciPy's indexed maximum_position on
         the full finite foreground in pixel dtype, rather than last raster tie.
@@ -197,10 +186,6 @@ def get_intensity(
     # contract, which also refuses to broadcast a lower-rank mask).
     if numpy.shape(masks) != numpy.shape(pixels):
         raise ValueError("labels and pixels must have matching shapes and rank")
-
-    # Captured before the (1, Y, X) reshape so the MAD quantile fraction matches
-    # the original implementation (1/2 for 2D, 1/3 for 3D).
-    source_ndim = pixels.ndim
 
     # Normalize to (Z, Y, X).
     if pixels.ndim == 2:
@@ -257,16 +242,11 @@ def get_intensity(
         sorted_vals = numpy.sort(raw).astype(numpy.float64, copy=False)
         min_intensity[out_i] = sorted_vals[0]
         max_intensity[out_i] = sorted_vals[-1]
-        median = _interp(sorted_vals, n, 0.5, legacy)
-        lower_quartile_intensity[out_i] = _interp(sorted_vals, n, 0.25, legacy)
+        median = _interp(sorted_vals, n, 0.5)
+        lower_quartile_intensity[out_i] = _interp(sorted_vals, n, 0.25)
         median_intensity[out_i] = median
-        upper_quartile_intensity[out_i] = _interp(sorted_vals, n, 0.75, legacy)
-        sorted_dev = numpy.sort(numpy.abs(vals - median))
-        # MAD: legacy uses (1/ndim)-quantile of |x - median|; otherwise the
-        # textbook median.
-        legacy_mad = legacy and not ordinary_mad
-        mad_frac = (1.0 / source_ndim) if legacy_mad else 0.5
-        mad_intensity[out_i] = _interp(sorted_dev, n, mad_frac, legacy_mad)
+        upper_quartile_intensity[out_i] = _interp(sorted_vals, n, 0.75)
+        mad_intensity[out_i] = numpy.median(numpy.abs(vals - median))
 
         # Positions / centroids on the bbox crop, then shift by the bbox offset.
         # On a tie, keep the LAST max pixel in C (raster) order, matching

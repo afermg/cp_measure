@@ -17,10 +17,7 @@ def audit(root, backend, fields):
     config = make_featurizer_config(
         channels,
         objects=objects,
-        legacy=True,
-        intensity_params=dict(
-            ordinary_mad=True, indexed_maximum=True, ieee_zero_mass=True
-        ),
+        intensity_params=dict(indexed_maximum=True, ieee_zero_mass=True),
         texture=False,
         granularity=False,
         radial_distribution=False,

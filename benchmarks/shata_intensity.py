@@ -9,17 +9,17 @@ import numpy as np
 from scipy import ndimage
 
 
-def native_columns(labels, pixels, legacy_medians):
+def native_columns(labels, pixels, medians):
     """Return pinned MAD and XY for a finite unmasked 2D field, in present-ID order.
 
-    Use the legacy median vector from either backend. For exact tie replay,
+    Use the median vector from either backend. For exact tie replay,
     use the native NumPy/SciPy environment and preserve the input pixel dtype.
     """
     foreground = labels > 0
     objects = labels[foreground]
     ids, inverse = np.unique(objects, return_inverse=True)
     values = pixels[foreground]
-    deviations = np.abs(values - legacy_medians[inverse])
+    deviations = np.abs(values - medians[inverse])
     mad = ndimage.median(deviations, objects, ids)
     positions = np.asarray(ndimage.maximum_position(values, objects, ids)).ravel()
     rows, cols = np.nonzero(foreground)
@@ -50,7 +50,7 @@ def audit(root, fields, measure):
                         return native[f"{obj}::{key}_Orig{channel}"]
 
                     stock = (
-                        measure(mask, pixels, legacy=True, edge_measurements=False)
+                        measure(mask, pixels, edge_measurements=False)
                         if measure
                         else {}
                     )

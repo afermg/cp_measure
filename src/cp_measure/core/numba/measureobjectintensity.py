@@ -101,9 +101,7 @@ def _layout_2d(mask, edge):
     return intensity_layout_2d(mask, edge)
 
 
-def _intensity_2d(
-    layout, masks, pixels, edge, legacy, ieee_zero_mass, ordinary_mad, indexed_maximum
-):
+def _intensity_2d(layout, masks, pixels, edge, ieee_zero_mass, indexed_maximum):
     """One 2D image through :func:`fill_intensity_2d`, with its mask's layout."""
     pixels = native(pixels)
     floating = pixels.dtype.char in "efd"  # sums can cancel; integer sums are exact
@@ -116,13 +114,11 @@ def _intensity_2d(
     fill_intensity_2d(
         *layout,
         kernel_pixels,
-        legacy,
         edge,
         floating,
         numpy_sum_chunk(),
         out,
         ieee_zero_mass,
-        ordinary_mad,
     )
     if indexed_maximum:
         _indexed_maximum(
@@ -139,10 +135,8 @@ def get_intensity(
     masks,
     pixels,
     edge_measurements: bool = True,
-    legacy: bool = False,
     *,
     ieee_zero_mass: bool = False,
-    ordinary_mad: bool = False,
     indexed_maximum: bool = False,
 ):
     """Per-object intensity features for 2D or 3D images, individually or in batches.
@@ -151,19 +145,17 @@ def get_intensity(
     (4D ``(B, Z, Y, X)`` array or a list/tuple of images). See
     :func:`cp_measure.primitives.shapes.to_bzyx` for the accepted shapes.
     Labels must be contiguous ``1..N`` and match the pixels in shape and rank.
-    ``legacy=True`` retains the original quartiles and rank-dependent MAD;
-    a singleton-Z image uses the 3D convention. ``ieee_zero_mass=True`` divides
-    weighted coordinate sums by zero at zero mass instead of masking all axes.
-    ``ordinary_mad`` and ``indexed_maximum`` have the NumPy backend's semantics.
+    Quartiles, median and MAD follow CellProfiler's convention (see the NumPy
+    backend). ``ieee_zero_mass=True`` divides weighted coordinate sums by zero at
+    zero mass instead of masking all axes. ``indexed_maximum`` has the NumPy
+    backend's semantics.
     """
     return feature_dicts(
         _intensity_blocks(
             masks,
             pixels,
             edge_measurements,
-            legacy,
             ieee_zero_mass=ieee_zero_mass,
-            ordinary_mad=ordinary_mad,
             indexed_maximum=indexed_maximum,
         )
     )
@@ -173,10 +165,8 @@ def _intensity_blocks(
     masks,
     pixels,
     edge_measurements=True,
-    legacy=False,
     *,
     ieee_zero_mass=False,
-    ordinary_mad=False,
     indexed_maximum=False,
 ):
     """:func:`get_intensity` before the dict step: each 2D result is
@@ -204,16 +194,12 @@ def _intensity_blocks(
     def one(i):
         mask_zyx, pixels_zyx, spatial_ndim = items[i]
         if spatial_ndim == 2:
-            # 2D convention (MAD fraction 1/2). A singleton-Z volume has spatial
-            # rank 3 and keeps the 3D convention below.
             return _intensity_2d(
                 layouts[keys[i]],
                 mask_zyx[0],
                 pixels_zyx[0],
                 edge_measurements,
-                legacy,
                 ieee_zero_mass,
-                ordinary_mad,
                 indexed_maximum,
             )
         # Views, not whole-batch copies; native() fixes byte order for the kernels.
@@ -222,10 +208,7 @@ def _intensity_blocks(
             mask_zyx,
             pixels_zyx,
             edge_measurements,
-            legacy,
-            spatial_ndim=spatial_ndim,
             ieee_zero_mass=ieee_zero_mass,
-            ordinary_mad=ordinary_mad,
             indexed_maximum=indexed_maximum,
         )
 
@@ -241,20 +224,14 @@ def _intensity_volume(
     masks: NDArray[numpy.integer],
     pixels: NDArray[numpy.floating],
     edge_measurements: bool = True,
-    legacy: bool = False,
     *,
-    spatial_ndim: int,
     ieee_zero_mass: bool = False,
-    ordinary_mad: bool = False,
     indexed_maximum: bool = False,
 ) -> dict[str, NDArray[numpy.floating]]:
     """Intensity features for one ``(Z, Y, X)`` volume (a 2D image is ``Z == 1``).
 
     ``masks`` is a labeled array where 0 is background and its shape matches
-    ``pixels``. ``spatial_ndim`` preserves whether the caller supplied a
-    2D image or a 3D volume after both are normalized to ``(Z, Y, X)``; in
-    particular, a genuine singleton-Z volume retains the NumPy baseline's 1/3
-    legacy MAD fraction rather than being treated as 2D.
+    ``pixels``.
     """
     nobjects = int(masks.max())
 
@@ -350,9 +327,7 @@ def _intensity_volume(
             median_intensity,
             upper_quartile_intensity,
             mad_intensity,
-        ) = segment_quantiles(
-            values, seg0, count, nobjects, 1.0 / spatial_ndim, legacy, ordinary_mad
-        )
+        ) = segment_quantiles(values, seg0, count, nobjects)
         # Objects without a finite pixel keep NumPy's zeros (not 0/0 or +-inf).
         empty = count == 0
         for values_ in (

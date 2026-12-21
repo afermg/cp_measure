@@ -177,9 +177,8 @@ def _cancellation_tolerance(pixels):
 
 
 @pytest.mark.parametrize("label_dtype", [np.int32, np.uint64])
-@pytest.mark.parametrize("legacy", [False, True], ids=["new", "legacy"])
 @pytest.mark.parametrize("edge", [False, True], ids=["noedge", "edge"])
-def test_2d_kernel_equals_serial_path(edge, legacy, label_dtype):
+def test_2d_kernel_equals_serial_path(edge, label_dtype):
     """The 2D kernel (run layout, histogram selection of the quartiles and MAD) gives
     the serial path's values, sign bits included, on objects that stress it:
     non-finite pixels, ties, constant and single-pixel objects, negative values, a far
@@ -213,12 +212,9 @@ def test_2d_kernel_equals_serial_path(edge, legacy, label_dtype):
     image[2][mask == 3] = 0.5  # ties everywhere, including the maximum
     image[2][mask == 7] = np.where(index[mask == 7] % 2 == 0, 0.0, -0.0)
     expected = [
-        _intensity_volume(
-            mask[None].astype(np.int32), p[None], edge, legacy, spatial_ndim=2
-        )
-        for p in image
+        _intensity_volume(mask[None].astype(np.int32), p[None], edge) for p in image
     ]
-    got = get_intensity([mask] * 3, list(image), edge_measurements=edge, legacy=legacy)
+    got = get_intensity([mask] * 3, list(image), edge_measurements=edge)
     mixed_zeros = np.arange(1, 10) == 7  # np.partition picks either zero there
     for g, e in zip(got, expected):
         assert g.keys() == e.keys()
