@@ -30,14 +30,14 @@ from cp_measure.featurizer import featurize, make_featurizer_config
 image, masks = load_demo()  # 1 image, 3 channels, 2 masks, 512 x 512 pixels
 
 config = make_featurizer_config(
-    ["DNA", "ER", "Mito"],
+    channels=["DNA", "ER", "Mito"],
     objects=["nuclei", "cells"],
 )
 
 data, columns, rows = featurize(
-    image,
-    masks,
-    config,
+    image=image,
+    masks=masks,
+    config=config,
 )
 ```
 
