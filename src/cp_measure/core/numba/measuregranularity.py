@@ -33,9 +33,12 @@ from numpy.typing import NDArray
 
 from cp_measure._precision import Precision, promote_float_pixels, validate_precision
 from cp_measure.core.measuregranularity import (
+    Readback,
     Resampling,
+    _check_readback,
     _check_resampling,
     _resampling_geometry,
+    get_granularity as numpy_granularity,
 )
 from cp_measure.core.numba._granularity import (
     bilinear_resample_2d,
@@ -65,6 +68,7 @@ def get_granularity(
     max_workers: int | None = None,
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
     resampling: Resampling = "exact",
+    readback: Readback = "optimized",
     masks=None,
 ):
     """Granularity spectrum per object; accepts a single image/volume or a batch.
@@ -89,6 +93,8 @@ def get_granularity(
     ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * subsample_size - 1`` as
     CellProfiler 4.2.8 does, exactly so when both sizes are ``1 / m`` (see the
     NumPy backend).
+    ``readback="direct"`` uses the NumPy/SciPy reference implementation per
+    image instead of the accelerated kernels, preserving per-pixel rounding.
     ``masks`` is a deprecated alias of ``mask``, as the NumPy backend names it.
     """
     if masks is not None:
@@ -106,6 +112,7 @@ def get_granularity(
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
     epsilon_floor = zero_signal_policy == "epsilon_floor"
     validate_precision(precision)
+    _check_readback(readback)
     _check_resampling(resampling)
     # Python floats: a NumPy float32 size would keep ``n * size`` and the
     # resampling coordinates in float32 (NEP 50).
@@ -121,12 +128,35 @@ def get_granularity(
     # A mixed-dtype batch is measured at its common dtype, as when it was stacked;
     # each image is cast on its own worker thread.
     dtype = numpy.result_type(*(image.dtype for _, image, _ in volumes))
+    pixel_count = sum(mask.size for mask, _, _ in volumes)
+    if readback == "direct":
+
+        def direct(volume):
+            labels, image, ndim = volume
+            if ndim == 2:
+                labels, image = labels[0], image[0]
+            return numpy_granularity(
+                labels,
+                image.astype(dtype, copy=False),
+                subsample_size,
+                image_sample_size,
+                element_size,
+                granular_spectrum_length,
+                precision=precision,
+                zero_signal_policy=zero_signal_policy,
+                resampling=resampling,
+                readback=readback,
+            )
+
+        return unwrap(
+            map_images(direct, volumes, max_workers=max_workers, pixels=pixel_count)
+        )
     # The readback tables depend only on the mask, so items that view one mask (the
     # featurizer passes one mask per channel) share them; they are built on threads.
     keys = [memory_key(mask) for mask, _, _ in volumes]
     first = {key: i for i, key in reversed(list(enumerate(keys)))}
 
-    def readback(i):
+    def build_readback(i):
         mask, _, ndim = volumes[i]
         return _readback(
             mask[0] if ndim == 2 else mask,
@@ -135,9 +165,8 @@ def get_granularity(
             resampling,
         )
 
-    pixel_count = sum(mask.size for mask, _, _ in volumes)
     built = map_images(
-        readback,
+        build_readback,
         list(first.values()),
         max_workers=max_workers,
         pixels=pixel_count * len(first) // len(volumes),

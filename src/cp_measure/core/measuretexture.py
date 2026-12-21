@@ -158,7 +158,7 @@ import skimage.measure
 from numpy.typing import NDArray
 import skimage.util
 from cp_measure.primitives.shapes import batch_dispatch, feature_dict
-from cp_measure.core._haralick import haralick
+from cp_measure.core._haralick import NoPairsError, haralick
 
 F_HARALICK = """AngularSecondMoment Contrast Correlation Variance
 InverseDifferenceMoment SumAverage SumVariance SumEntropy Entropy
@@ -232,12 +232,19 @@ def _pack(
     return feature_dict(_haralick_block(features, scale, gray_levels))
 
 
+def _empty_pair_value(policy):
+    if policy not in ("nan", "zero"):
+        raise ValueError("empty_pair_policy must be 'nan' or 'zero'")
+    return numpy.nan if policy == "nan" else 0.0
+
+
 @batch_dispatch
 def get_texture(
     masks: NDArray[numpy.integer],
     pixels: NDArray[numpy.floating],
     scale: int = 3,
     gray_levels: int = 256,
+    empty_pair_policy: str = "nan",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object Haralick texture features.
 
@@ -275,7 +282,12 @@ def get_texture(
         objects’ sizes, so be sure that the value entered for scale of texture
         is smaller than most of your objects. For very small objects (smaller
         than the scale of texture you are measuring), the texture cannot be
-        measured and will result in a undefined value in the output file.
+        measured.
+    empty_pair_policy : {"nan", "zero"}, default "nan"
+        If any direction lacks a nonzero pair, report this value for every
+        feature and direction of that object. Use ``"zero"`` for CellProfiler
+        reporting, or ``texture_params={"empty_pair_policy": "zero"}`` with
+        the featurizer. Missing labels are not measured.
 
     Returns
     -------
@@ -295,7 +307,7 @@ def get_texture(
     collapse to a single nonzero level and return finite but uninformative
     texture features (e.g. zero contrast). If any measured direction has no
     valid pairs at the requested scale, all texture features for that object
-    are NaN. A genuinely uniform object with a nonzero quantized intensity
+    are NaN by default. A genuinely uniform object with a nonzero quantized intensity
     and valid pairs in every direction instead returns finite features,
     including zero contrast and an angular second moment of one.
 
@@ -305,12 +317,15 @@ def get_texture(
     """
     # MODIFIED: We assume that the mask provided has the same shape
     # as pixels, thus no cropping is performed
+    empty_value = _empty_pair_value(empty_pair_policy)
     props, n_directions = _prep(masks, pixels, scale, gray_levels)
 
     features = numpy.empty((n_directions, 13, len(props)))
     for index, prop in enumerate(props):
         try:
             features[:, :, index] = haralick(prop.image_intensity, distance=scale)
+        except NoPairsError:
+            features[:, :, index] = empty_value
         except ValueError:
             features[:, :, index] = numpy.nan
 

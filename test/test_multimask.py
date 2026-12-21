@@ -62,6 +62,40 @@ def test_neighbors_two_objects(method, suffix, expected_counts):
     assert numpy.isnan(result[f"Neighbors_AngleBetweenNeighbors_{suffix}"]).all()
 
 
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_missing_neighbor_policy(count):
+    masks = numpy.zeros((12, 12), dtype=int)
+    for label, position in enumerate([(3, 2), (3, 6), (8, 6)][:count], 1):
+        masks[position] = label
+    neighbors = get_multimask_measurements()["neighbors"]
+    default = neighbors(masks, masks)
+    compat = neighbors(masks, masks, missing_neighbor_policy="zero")
+    assert default.keys() == compat.keys()
+    for key, values in default.items():
+        absent = (count < 2 and "FirstClosestDistance" in key) or (
+            count < 3 and ("SecondClosestDistance" in key or "AngleBetween" in key)
+        )
+        if absent:
+            assert numpy.isnan(values).all()
+        numpy.testing.assert_array_equal(
+            compat[key], numpy.zeros_like(values) if absent else values
+        )
+
+
+def test_missing_neighbor_policy_preserves_degenerate_angle():
+    reference = numpy.zeros((12, 12), dtype=int)
+    reference[3, 3] = 1
+    candidates = reference.copy()
+    candidates[7, 3] = 2
+    values = measureobjectneighbors(
+        reference, candidates, missing_neighbor_policy="zero"
+    )
+    assert values["Neighbors_FirstClosestDistance_Expanded"][0] == 0
+    assert numpy.isnan(values["Neighbors_AngleBetweenNeighbors_Expanded"][0])
+    with pytest.raises(ValueError, match="missing_neighbor_policy"):
+        measureobjectneighbors(reference, candidates, missing_neighbor_policy="fill")
+
+
 def test_expanded_neighbors_match_original_centroids():
     masks = numpy.zeros((200, 300), dtype=numpy.int32)
     for label, center in enumerate([(100, 60), (100, 105), (100, 250), (30, 60)], 1):

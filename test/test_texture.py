@@ -6,12 +6,14 @@ from conftest import (
     SIZE_2D,
     _stamp_objects_2d,
     assert_results_equal,
+    featurizer_config,
     get_rng,
     requires_numba,
 )
 
 import cp_measure
 from cp_measure.bulk import get_core_measurements
+from cp_measure.featurizer import featurize
 
 
 @pytest.fixture
@@ -55,6 +57,9 @@ def test_object_without_pairs_is_nan(texture):
     got = texture(masks, pixels)
     assert all(np.isnan(values[0]) for values in got.values())
     assert all(np.isfinite(values[1]) for values in got.values())
+    reported = texture(masks, pixels, empty_pair_policy="zero")
+    for key, values in reported.items():
+        np.testing.assert_array_equal(values, [0.0, got[key][1]])
 
 
 def test_single_slice_volume_measures_13_directions(texture):
@@ -63,6 +68,46 @@ def test_single_slice_volume_measures_13_directions(texture):
     volume = texture(masks[np.newaxis], pixels[np.newaxis])
     assert directions_2d == {f"{d:02d}" for d in range(4)}
     assert {key.split("_")[2] for key in volume} == {f"{d:02d}" for d in range(13)}
+
+
+def test_empty_pair_reporting_through_featurize(accelerator):
+    masks = np.zeros((2, 1, 14, 14), dtype=np.int32)
+    masks[0, 0, 1, 1:9] = 2
+    masks[0, 0, 5:13, 5:13] = 7
+    pixels = np.full(masks.shape, 0.5)
+    config = featurizer_config(["DNA"], "texture", objects=["Cells"])
+    with pytest.warns(UserWarning, match="no labelled objects"):
+        default, columns, rows = featurize(pixels, masks, config)
+    config["texture_params"] = {"empty_pair_policy": "zero"}
+    with pytest.warns(UserWarning, match="no labelled objects"):
+        reported, new_columns, new_rows = featurize(pixels, masks, config)
+    assert rows == new_rows == [(0, "Cells", 2), (0, "Cells", 7)]
+    assert columns == new_columns and len(columns) == 52
+    assert np.isnan(default[0]).all()
+    np.testing.assert_array_equal(reported[0], 0.0)
+    assert not np.signbit(reported[0]).any()
+    assert np.isfinite(default[1]).all()
+    np.testing.assert_array_equal(reported[1], default[1])
+
+
+def test_invalid_empty_pair_policy(texture):
+    masks, pixels = _scene()
+    with pytest.raises(ValueError, match="empty_pair_policy"):
+        texture(masks, pixels, empty_pair_policy="fill")
+
+
+def test_empty_pair_policy_does_not_clean_computed_values(monkeypatch):
+    from cp_measure.core import measuretexture
+
+    features = np.resize([np.nan, np.inf, -np.inf, -0.0], (4, 13))
+    monkeypatch.setattr(measuretexture, "haralick", lambda *args, **kwargs: features)
+    masks = np.ones((8, 8), dtype=np.int32)
+    result = measuretexture.get_texture(
+        masks, masks.astype(float), empty_pair_policy="zero"
+    )
+    values = np.array(list(result.values())).reshape(features.shape)
+    np.testing.assert_array_equal(values, features)
+    np.testing.assert_array_equal(np.signbit(values), np.signbit(features))
 
 
 @requires_numba

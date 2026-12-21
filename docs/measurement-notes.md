@@ -1,10 +1,10 @@
 # Measurement notes
 
-Implementation notes for contributors. For differences from CellProfiler 4.2.8 and how to match it, see [Differences from CellProfiler 4.2.8](cellprofiler.md).
+Implementation notes for contributors. For differences from CellProfiler 5 and 4.2.8 and how to match them, see [Differences from CellProfiler](cellprofiler.md).
 
 ## Matching CellProfiler
 
-See [Differences from CellProfiler 4.2.8](cellprofiler.md) for the options that restore CellProfiler's behavior.
+See [Differences from CellProfiler](cellprofiler.md) for the options that restore CellProfiler's behavior.
 
 ## Feature coverage policy
 
@@ -337,6 +337,20 @@ Granularity accepts the same keyword-only `precision` option. The default `"inpu
 With `precision="float64"`, both backends widen float16/float32 inputs before the first resampling, background morphology, interpolation or subtraction. This is not a final-output cast. The option also reaches the NumPy 3D fallback. Original dimensional dispatch, singleton-axis undefined spectra, and integer-pixel handling are unchanged. No new shape-validation policy is bundled here.
 
 Higher precision does not recover acquisition information or establish biological accuracy. It reduces arithmetic rounding and float32 overflow/underflow, at the cost of float64 working buffers (eight bytes per promoted pixel, possibly alongside retained source arrays) and workload-dependent runtime. Numba batch promotion is per image, not a whole-batch float64 stack. Float64 mode intentionally does not reproduce all CellProfiler float32 outputs.
+
+### Granularity readback
+
+`readback="direct"` restores each reconstruction to the original image size at
+the reconstruction dtype **before** computing per-label means, as CellProfiler
+`f4f7a371` does. The default (`"optimized"`) can combine those operations in
+2D, which skips per-pixel rounding and can change small float32 spectrum values.
+For that CP version's readback and the settings used in the Shata audit, pass
+`granularity_params={"readback": "direct", "resampling": "cellprofiler", "precision": "input", "zero_signal_policy": "epsilon_floor"}`.
+These are independent options; direct readback alone does not change coordinates,
+widen the input, or floor zero means. Both backends use the NumPy/SciPy reference
+path in direct mode, including multi-mask featurization. This materializes the
+full-resolution reconstruction at every step and forgoes Numba's shared-mask
+optimization. It is a compatibility option, not a speed optimization.
 
 ### Selecting and recording precision
 
