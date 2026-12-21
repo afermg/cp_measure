@@ -4,9 +4,9 @@ orphan: true
 
 # Replaying Shata intensity measurements
 
-For the fixed-mask CellProfiler `f4f7a371` comparison, pass `legacy=True` and `intensity_params={"ordinary_mad": True, "indexed_maximum": True, "ieee_zero_mass": True}` to `make_featurizer_config`. Both backends also accept these three keywords directly on `get_intensity`. Each defaults to `False`; setting `legacy=True` alone does not enable them.
+For the fixed-mask CellProfiler `f4f7a371` comparison, pass `intensity_params={"indexed_maximum": True, "ieee_zero_mass": True}` to `make_featurizer_config`. Both backends also accept these keywords directly on `get_intensity`. Each defaults to `False`.
 
-- **MAD:** `ordinary_mad` changes only the reduction of deviations, not the center or quartiles. For `[0,1,2,3,5]` the default CPM median/MAD is `2/1`, historical CPM and native 4.2.8 give `2.5/2`, and `legacy=True, ordinary_mad=True` gives the pin's `2.5/1.5`.
+- **MAD:** the default quartiles, median and MAD follow `f4f7a371`. For `[0,1,2,3,5]` the median/MAD is `2.5/1.5`, as in the pin; native 4.2.8 gives `2.5/2`.
 - **Maximum location:** apply `scipy.ndimage.maximum_position` once to the original-dtype foreground vector, with all positive labels and their index vector together. Map the returned offsets back to field coordinates; do not crop each object or use `argmax`. In the two-label synthetic control the second object's maxima have flat offsets 1, 7 and 13: native 4.2.8 selected 1, the pin selected 7, and both CPM backends selected 13. This is a tie, not an axis swap. For exact replay, use the producer's NumPy/SciPy builds, not a universal first/last rule.
 - **Mass displacement:** retain the existing widened sums (#256); there is no precision setting to add. Zero total intensity is a separate case: both native versions agree on the signed division described in the intensity notes. It is opt-in and not the explanation for the historical Shata residuals.
 
@@ -23,7 +23,7 @@ Reproduce with `python benchmarks/shata_intensity_dispatch.py "$ROOT" numpy AASD
 
 ## Earlier diagnostic check (options off)
 
-Compared `2191841` to `mask-main` (supplied masks, not published segmentation profiles) for `AASDHPPT_01`, `AASDHPPT_02`, `ACOT11_01`: all five channels, Cells/Cytoplasm/Nuclei, 5,400 object/channel rows per feature, matched by `ObjectNumber`. The pilot's raw and label gates verified the independent repack; use uint16 → float32 / 65535. Counts outside `atol=1e-8, rtol=1e-6`:
+This check predates the `f4f7a371` MAD default; its MAD row used the 4.2.8 convention. Compared `2191841` to `mask-main` (supplied masks, not published segmentation profiles) for `AASDHPPT_01`, `AASDHPPT_02`, `ACOT11_01`: all five channels, Cells/Cytoplasm/Nuclei, 5,400 object/channel rows per feature, matched by `ObjectNumber`. The pilot's raw and label gates verified the independent repack; use uint16 → float32 / 65535. Counts outside `atol=1e-8, rtol=1e-6`:
 
 | Feature | Recorded NumPy `88bf2f6` | Current NumPy | Current Numba |
 |---|---:|---:|---:|

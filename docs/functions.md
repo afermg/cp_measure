@@ -42,7 +42,7 @@ By default the registries relabel non-contiguous IDs for you. With `sanitize=Fal
 
 | Family                | CellProfiler module                | Measures                                                                  | Main options                                                 |
 | --------------------- | ---------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `intensity`           | MeasureObjectIntensity             | Sum, mean, spread, quartiles and locations of pixel intensities           | `legacy` (CellProfiler percentiles), `edge_measurements`     |
+| `intensity`           | MeasureObjectIntensity             | Sum, mean, spread, quartiles and locations of pixel intensities           | `edge_measurements`, `ieee_zero_mass`, `indexed_maximum`     |
 | `sizeshape`           | MeasureObjectSizeShape             | Area, perimeter, axes, eccentricity, solidity and other shape descriptors | `calculate_advanced`, `spacing` (3D)                         |
 | `texture`             | MeasureTexture                     | Haralick features of the grey-level co-occurrence matrix                  | `scale`, `gray_levels`                                       |
 | `granularity`         | MeasureGranularity                 | Size spectrum from repeated morphological openings                        | `subsample_size`, `element_size`, `granular_spectrum_length` |

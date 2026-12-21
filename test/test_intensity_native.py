@@ -59,17 +59,13 @@ def test_mad_and_ties_are_independent(accelerator):
     pixels = np.array([[0, 1, 2, 3, 5]], np.float32)
     labels = np.ones_like(pixels, dtype=np.int32)
     stock = intensity(labels, pixels, edge_measurements=False)
-    legacy = intensity(labels, pixels, legacy=True, edge_measurements=False)
-    np.testing.assert_equal(stock["Intensity_MADIntensity"], [1.0])
-    np.testing.assert_equal(legacy["Intensity_MADIntensity"], [2.0])
-    mad, cols, rows = native_columns(
-        labels, pixels, legacy["Intensity_MedianIntensity"]
-    )
+    np.testing.assert_equal(stock["Intensity_MADIntensity"], [1.5])
+    mad, cols, rows = native_columns(labels, pixels, stock["Intensity_MedianIntensity"])
     np.testing.assert_equal([mad, cols, rows], [[1.5], [4], [0]])
 
     pixels = np.random.default_rng(14).integers(1, 5, (4, 8)).astype(np.float32)
     labels = np.tile(np.array([1, 2], np.int32), (4, 4))
-    tied = intensity(labels, pixels, legacy=True)
+    tied = intensity(labels, pixels)
     np.testing.assert_equal(tied["Location_MaxIntensity_X"], [6, 5])
     np.testing.assert_equal(tied["Location_MaxIntensity_Y"], [3, 1])
     _, cols, rows = native_columns(labels, pixels, tied["Intensity_MedianIntensity"])
@@ -78,13 +74,8 @@ def test_mad_and_ties_are_independent(accelerator):
 
 
 @pytest.mark.parametrize("volume", [False, True])
-@pytest.mark.parametrize(
-    "ordinary_mad,indexed_maximum",
-    [(False, False), (True, False), (False, True), (True, True)],
-)
-def test_independent_featurizer_controls(
-    accelerator, volume, ordinary_mad, indexed_maximum
-):
+@pytest.mark.parametrize("indexed_maximum", [False, True])
+def test_indexed_maximum_featurizer_control(accelerator, volume, indexed_maximum):
     from scipy import ndimage
 
     pixels = np.random.default_rng(14).integers(1, 5, (4, 8)).astype(np.float32)
@@ -95,12 +86,12 @@ def test_independent_featurizer_controls(
     pixels[2, 2] = np.nan
     if volume:
         pixels, labels = pixels.reshape(2, 2, 8), labels.reshape(2, 2, 8)
-    params = dict(ordinary_mad=ordinary_mad, indexed_maximum=indexed_maximum)
-    config = featurizer_config(["P"], "intensity", legacy=True, intensity_params=params)
+    params = dict(indexed_maximum=indexed_maximum)
+    config = featurizer_config(["P"], "intensity", intensity_params=params)
     data, names, rows = featurize(
         pixels[None, None], labels[None, None], config, is_3d=volume
     )
-    stock = get_core_measurements()["intensity"](labels, pixels, legacy=True)
+    stock = get_core_measurements()["intensity"](labels, pixels)
     finite = (labels > 0) & np.isfinite(pixels)
     positions = ndimage.maximum_position(pixels[finite], labels[finite], [1, 2, 3])
     coords = np.unravel_index(np.flatnonzero(finite)[np.ravel(positions)], pixels.shape)
@@ -108,19 +99,6 @@ def test_independent_featurizer_controls(
     if indexed_maximum:
         for axis, values in zip("XYZ", reversed(coords)):
             expected[f"Location_MaxIntensity_{axis}"] = np.r_[values, 0]
-    if ordinary_mad:
-        expected["Intensity_MADIntensity"] = np.array(
-            [
-                np.median(
-                    abs(
-                        pixels[labels == label].astype(float)
-                        - stock["Intensity_MedianIntensity"][label - 1]
-                    )
-                )
-                for label in [1, 2, 3]
-            ]
-            + [0]
-        )
     assert [row[2] for row in rows] == [1, 2, 3, 4]
     for key, values in expected.items():
         np.testing.assert_array_equal(data[:, names.index(key + "__P")], values)
