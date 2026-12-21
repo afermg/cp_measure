@@ -28,9 +28,11 @@ from numpy.typing import NDArray
 
 from cp_measure._precision import Precision
 from cp_measure.core.measureobjectintensitydistribution import (
+    MF_BIN_NUMBER,
     MF_FRAC_AT_D,
     MF_MEAN_FRAC,
     MF_RADIAL_CV,
+    OF_BIN_NUMBER,
     OF_FRAC_AT_D,
     OF_MEAN_FRAC,
     OF_RADIAL_CV,
@@ -125,7 +127,7 @@ def get_radial_distribution(
     *,
     center_tie_break: str = "first",
     accumulation_dtype: str = "float64",
-    include_bin_number: bool = False,
+    include_bin_number: bool = True,
 ):
     """Radial intensity distribution (FracAtD / MeanFrac / RadialCV) per object.
 
@@ -136,8 +138,8 @@ def get_radial_distribution(
     ``bin_count`` must be a non-negative integer. Intensities are accumulated in
     float64. For unscaled bins with zero or NaN radius, nonempty measured entries
     use the NumPy reference and inherit its result or exception.
-    Non-default center, accumulation or BinNumber options use the full-field
-    NumPy implementation. See its docstring for the version-specific policies.
+    Non-default center or accumulation options use the full-field NumPy
+    implementation. See its docstring for the version-specific policies.
     """
     return feature_dicts(
         _radial_distribution_blocks(
@@ -162,16 +164,12 @@ def _radial_distribution_blocks(
     *,
     center_tie_break="first",
     accumulation_dtype="float64",
-    include_bin_number=False,
+    include_bin_number=True,
 ):
     """:func:`get_radial_distribution` before the dict step: each measured 2D
     result is ``(names, (features, objects) array)`` (the featurizer's form). The
     NumPy fallback and 3D volumes give dicts, as :func:`get_radial_distribution`."""
-    if (
-        center_tie_break != "first"
-        or accumulation_dtype != "float64"
-        or include_bin_number
-    ):
+    if center_tie_break != "first" or accumulation_dtype != "float64":
         return _numpy_radial_distribution(
             labels,
             pixels,
@@ -202,6 +200,7 @@ def _radial_distribution_blocks(
             scaled,
             bin_count,
             maximum_radius,
+            include_bin_number,
         )
 
     # Groups are independent and the per-object kernel releases the GIL, so
@@ -222,26 +221,32 @@ def _radial_distribution_blocks(
 
 
 # (per-bin name template, overflow-bin name) per feature, in result order. The
-# triple index (0,1,2) selects the (frac_at_d, mean_frac, radial_cv) array.
+# index (0,1,2,3) selects the (frac_at_d, mean_frac, radial_cv, bin_number) array.
 _RADIAL_FEATURES = (
     (MF_FRAC_AT_D, OF_FRAC_AT_D),
     (MF_MEAN_FRAC, OF_MEAN_FRAC),
     (MF_RADIAL_CV, OF_RADIAL_CV),
+    (MF_BIN_NUMBER, OF_BIN_NUMBER),
 )
 
 
-def _radial_features(scaled, bin_count):
+def _radial_features(scaled, bin_count, include_bin_number):
     """Yield ``(col, name, bin)`` for each output feature, in order — ``col`` picks
-    the ``(frac_at_d, mean_frac, radial_cv)`` array, ``bin`` its column."""
+    the ``(frac_at_d, mean_frac, radial_cv, bin_number)`` array, ``bin`` its column."""
+    features = _RADIAL_FEATURES[: 4 if include_bin_number else 3]
     for b in range(bin_count + (0 if scaled else 1)):
-        for col, (mf, of) in enumerate(_RADIAL_FEATURES):
+        for col, (mf, of) in enumerate(features):
             yield col, (of if b == bin_count else mf % (b + 1, bin_count)), b
 
 
 @functools.cache
-def _radial_names(scaled: bool, bin_count: int) -> tuple[str, ...]:
+def _radial_names(
+    scaled: bool, bin_count: int, include_bin_number: bool
+) -> tuple[str, ...]:
     """Feature names in :func:`_radial_features` order."""
-    return tuple(name for _, name, _ in _radial_features(scaled, bin_count))
+    return tuple(
+        name for _, name, _ in _radial_features(scaled, bin_count, include_bin_number)
+    )
 
 
 def _radial_measure(
@@ -250,6 +255,7 @@ def _radial_measure(
     scaled: bool,
     bin_count: int,
     maximum_radius: int,
+    include_bin_number: bool,
 ) -> list:
     """The ``(names, values)`` result of each channel image measured with
     ``labels_zyx``."""
@@ -263,11 +269,9 @@ def _radial_measure(
     # count is max() and the segment index is label-1 (matching the numpy baseline,
     # which indexes its (nobjects, ...) arrays by label-1).
     n = int(labels.max()) if labels.size else 0
+    names = _radial_names(bool(scaled), bin_count, bool(include_bin_number))
     if n == 0:  # no objects (fringe) -> empty array per key
-        return [
-            {name: numpy.zeros(0) for _, name, _ in _radial_features(scaled, bin_count)}
-            for _ in channels
-        ]
+        return [{name: numpy.zeros(0) for name in names} for _ in channels]
 
     # Fixed scalar types keep the cached kernel to one compiled signature; the
     # radius is unused (and may be None, as NumPy allows) when scaled.
@@ -283,6 +287,7 @@ def _radial_measure(
                 scaled=scaled,
                 bin_count=bin_count,
                 maximum_radius=maximum_radius,
+                include_bin_number=include_bin_number,
             )
             for p in channels
         ]
@@ -322,9 +327,13 @@ def _radial_measure(
                 ) = radial_object(m, pix, d_to_edge, scaled, bin_count, radius)
 
     cv = radial_cv(wedge_sums, wedge_counts, numpy_sum_chunk())
-    # (3, C, n, bins) -> per channel (bins * 3, n), bin-major as _radial_features.
+    # (F, C, n, bins) -> per channel (bins * F, n), bin-major as _radial_features.
     bins = bin_count + (0 if scaled else 1)
-    values = numpy.stack((frac_at_d, mean_frac, cv))[..., :bins]
-    values = values.transpose(1, 3, 0, 2).reshape(len(channels), bins * 3, n)
-    names = _radial_names(scaled, bin_count)
+    stats = [frac_at_d[..., :bins], mean_frac[..., :bins], cv[..., :bins]]
+    if include_bin_number:
+        stats.append(
+            numpy.broadcast_to(numpy.arange(1.0, bins + 1), cv[..., :bins].shape)
+        )
+    values = numpy.stack(stats)
+    values = values.transpose(1, 3, 0, 2).reshape(len(channels), bins * len(stats), n)
     return [(names, channel_values) for channel_values in values]

@@ -308,10 +308,12 @@ existing CellProfiler 4.2.8 results. See [#22](https://github.com/afermg/cp_meas
 and the `get_radial_distribution` docstrings for input and binning requirements.
 
 To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
-`center_tie_break="global_quicksort"` and `precision="input"` to
-`get_radial_distribution`, or set both in `radial_distribution_params` in
-`make_featurizer_config`. The first option changes only tied-center selection;
-the second preserves float32 accumulation for float32 images. Use the original
+`center_tie_break="global_quicksort"`, `accumulation_dtype="input"` and
+`include_bin_number=False` to `get_radial_distribution`, or set them in
+`radial_distribution_params` in `make_featurizer_config`. The first option
+changes only tied-center selection; the second preserves float32 accumulation
+for float32 images; the third drops the BinNumber columns, which 4.2.8 does not
+write. Use the original
 full-field masks and the same normalized float32 intensities as CellProfiler.
 Either option uses the slower NumPy path on the Numba backend. Neither affects
 radial Zernikes.
@@ -320,9 +322,7 @@ For the self-centered bins in **CellProfiler `f4f7a371`**, use the same
 full-field masks and image normalization, but pass these family options:
 
 ```python
-radial_distribution_params = dict(
-    center_tie_break="scipy", accumulation_dtype="input", include_bin_number=True
-)
+radial_distribution_params = dict(center_tie_break="scipy", accumulation_dtype="input")
 ```
 
 This revision calls `centriole.cpmorphology.maximum_position_of_labels`, which
@@ -333,12 +333,12 @@ the reference runtime when exact ties matter; even changing the crop can change
 the answer. Both backend selections use the full-field NumPy path here.
 
 `include_bin_number` controls schema independently of geometry and precision.
-Pinned CP's `record_bin_measurements` repeats the one-based bin ordinal for
+It is on by default, as in CellProfiler `f4f7a371`. Pinned CP's `record_bin_measurements` repeats the one-based bin ordinal for
 every object, even if that bin has no pixels. Unscaled `Overflow` is ordinal
 `bin_count + 1`. These are not pixel counts; no missing objects or intensity
 values are filled. For example, CP's `RadialDistribution_BinNumber_OrigDNA_1of4`
 corresponds to featurizer column `RadialDistribution_BinNumber_1of4__DNA`
-when the channel is named `DNA`. Leave the option off for 4.2.8.
+when the channel is named `DNA`. Pass `include_bin_number=False` for 4.2.8.
 
 ## Radial Zernike inputs and phases
 

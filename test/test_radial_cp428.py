@@ -14,7 +14,11 @@ from conftest import ALL_OFF
 
 FIXTURES = Path(__file__).parent / "data" / "radial_cp428"
 CASES = sorted(FIXTURES.glob("*_scaled.npz")) + sorted(FIXTURES.glob("*_unscaled.npz"))
-CP_OPTIONS = dict(center_tie_break="global_quicksort", precision="input")
+CP_OPTIONS = dict(
+    center_tie_break="global_quicksort",
+    accumulation_dtype="input",
+    include_bin_number=False,
+)
 
 
 @pytest.mark.parametrize("path", CASES, ids=lambda path: path.stem)
