@@ -362,7 +362,7 @@ def get_correlation_pearson(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
     masks: NDArray[numpy.integer],
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Pearson correlation and slope; see the NumPy API for details."""
 
     def build(res):
@@ -386,7 +386,7 @@ def get_correlation_manders_fold(
     thr: int = 15,
     *,
     precision: Precision = "input",
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Measure per-object Manders fold coefficients.
 
     ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
@@ -420,7 +420,7 @@ def get_correlation_rwc(
     *,
     precision: Precision = "input",
     rank_scope: str = "object",
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Rank-weighted colocalization; both rank scopes run in the fused kernel.
 
     ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
@@ -636,7 +636,7 @@ def get_correlation_overlap(
     thr: int = 15,
     *,
     precision: Precision = "input",
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Measure per-object overlap and k1/k2 coefficients.
 
     For floating-point inputs, ``precision="input"`` (default) preserves
