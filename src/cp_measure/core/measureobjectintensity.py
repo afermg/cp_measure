@@ -111,7 +111,8 @@ def _interp(sorted_arr: numpy.ndarray, n: int, frac: float) -> float:
 def _indexed_maximum(masks, pixels, object_ids, axes):
     """Write XYZ locations from a single indexed reduction on finite foreground."""
     finite = (masks > 0) & numpy.isfinite(pixels)
-    labels = masks[finite]
+    # intp: SciPy indexes with ``labels.max() + 2`` in the label dtype (wraps for uint8).
+    labels = masks[finite].astype(numpy.intp, copy=False)
     if not labels.size:
         return
     ids = numpy.unique(labels)

@@ -207,6 +207,19 @@ def _cancellation_tolerance(pixels):
     return 2 * gamma * np.abs(values).sum() / abs(values.sum())
 
 
+def test_negative_labels_in_a_volume_are_background():
+    """A negative label is not an edge voxel of the object its index wraps onto."""
+    masks, pix = _batch([3])
+    mask, image = np.repeat(masks[0][None], 4, 0), np.repeat(pix[0][None], 4, 0)
+    expected = get_intensity(mask, image)
+    mask = mask.copy()
+    mask[0, 0, :2] = -1
+    assert not expected["Intensity_IntegratedIntensityEdge"].size == 0
+    got = get_intensity(mask, image)
+    for key in expected:
+        np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
+
+
 @pytest.mark.parametrize("label_dtype", [np.int32, np.uint64])
 @pytest.mark.parametrize("edge", [False, True], ids=["noedge", "edge"])
 def test_2d_kernel_equals_serial_path(edge, label_dtype):

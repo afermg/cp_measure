@@ -220,8 +220,9 @@ def get_radial_distribution(
         return {}
     labels, pixels = measured
 
-    if labels.dtype == bool:
-        labels = labels.astype(numpy.int64)
+    # SciPy's labelled reductions index with ``labels.max() + 2`` in the label
+    # dtype, which wraps for 254+ uint8 labels; bool labels cannot index at all.
+    labels = labels.astype(numpy.intp, copy=False)
     # The histograms below sum in the pixel dtype, so integer images would wrap
     # around (uint8: 300 x 200 sums to 96) and float32 would lose precision.
     if precision == "input" and pixels.dtype.kind == "f" and pixels.dtype.itemsize == 4:
@@ -329,9 +330,10 @@ def get_radial_distribution(
 
         mask = pixel_count == 0
 
-        radial_means: numpy.ma.MaskedArray = numpy.ma.MaskedArray(
-            radial_values / pixel_count, mask
-        )
+        with numpy.errstate(invalid="ignore"):  # 0 / 0 in empty wedges, masked
+            radial_means: numpy.ma.MaskedArray = numpy.ma.MaskedArray(
+                radial_values / pixel_count, mask
+            )
 
         radial_cv = numpy.std(radial_means, 1) / numpy.mean(radial_means, 1)
 

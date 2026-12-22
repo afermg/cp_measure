@@ -167,7 +167,7 @@ def inner_boundary_3d(labels):
         for row in range(height):
             for col in range(width):
                 label = labels[plane, row, col]
-                if label != 0:
+                if label > 0:
                     edge[plane, row, col] = (
                         (plane > 0 and labels[plane - 1, row, col] != label)
                         or (plane + 1 < depth and labels[plane + 1, row, col] != label)

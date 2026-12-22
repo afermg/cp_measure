@@ -73,6 +73,17 @@ def test_mad_and_ties_are_independent(accelerator):
     np.testing.assert_equal(pixels[rows, cols], [4, 4])
 
 
+def test_indexed_maximum_with_a_full_uint8_label_range(accelerator):
+    """255 uint8 labels: SciPy's labelled reduction must not index in uint8."""
+    labels = np.arange(1, 256, dtype=np.uint8).repeat(2)[None].repeat(2, 0)
+    pixels = np.random.default_rng(0).random(labels.shape)
+    intensity = get_core_measurements(sanitize=False)["intensity"]
+    got = intensity(labels, pixels, indexed_maximum=True)
+    expected = intensity(labels.astype(np.int32), pixels, indexed_maximum=True)
+    for key in expected:
+        np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
+
+
 @pytest.mark.parametrize("volume", [False, True])
 @pytest.mark.parametrize("indexed_maximum", [False, True])
 def test_indexed_maximum_featurizer_control(accelerator, volume, indexed_maximum):

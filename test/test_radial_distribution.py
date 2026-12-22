@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import scipy.ndimage
 
-from conftest import assert_results_equal, forbid, requires_numba
+from conftest import assert_results_equal, forbid, record_warnings, requires_numba
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measureobjectintensitydistribution import (
@@ -101,6 +101,26 @@ def test_sums_in_float64(accelerator, dtype):
         radial(labels, pixels.astype(np.float64)),
         rtol=1e-12,
     )
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8, bool])
+def test_label_dtype_does_not_change_the_result(accelerator, dtype):
+    """A label dtype filled to its maximum (255 uint8 objects) measures like int32."""
+    count = 1 if dtype is bool else np.iinfo(dtype).max
+    labels = np.arange(1, count + 1).repeat(3)[None].repeat(3, 0)
+    pixels = np.random.default_rng(0).random(labels.shape)
+    assert_results_equal(
+        radial(labels.astype(dtype), pixels), radial(labels.astype(np.int32), pixels)
+    )
+
+
+def test_empty_wedges_do_not_warn(accelerator):
+    """An object too small to fill every wedge divides 0 by 0 only where masked."""
+    labels = issue22_masks()
+    labels[10:12, 10:12] = 3
+    pixels = np.random.default_rng(0).random(labels.shape)
+    _, caught = record_warnings(radial, labels, pixels)
+    assert not caught
 
 
 @pytest.mark.parametrize("bin_count", [-1, 4.5])
