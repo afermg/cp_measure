@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import scipy.ndimage
 import skimage.measure
-from conftest import assert_results_equal, requires_numba
+from conftest import assert_results_equal, record_warnings, requires_numba
 
 import cp_measure
 from cp_measure.bulk import get_core_measurements
@@ -323,15 +323,15 @@ def test_numba_rejects_negative_labels():
 
 
 @pytest.mark.parametrize("shape", [(2, 1, 40), (2, 40, 1)])
-def test_thin_volumes_raise_as_numpy_does(sizeshape, shape):
-    # Only a singleton Z is read as 2D; a thin multi-slice volume keeps
-    # regionprops' error on both backends.
+def test_thin_volumes_are_measured_in_3d(sizeshape, shape):
+    # Only a singleton Z is read as 2D. A thin multi-slice volume is a 3D object
+    # with the surface area it has inside a larger volume.
     masks = np.ones(shape, dtype=np.int32)
-    with pytest.raises((ValueError, TypeError)) as expected:
-        get_sizeshape_numpy(masks, None)
-    with pytest.raises(type(expected.value)) as got:
-        sizeshape(masks, None)
-    assert str(got.value) == str(expected.value)
+    got = sizeshape(masks, None)
+    np.testing.assert_array_equal(got["Volume"], [80])
+    np.testing.assert_array_equal(
+        got["SurfaceArea"], sizeshape(np.pad(masks, 2), None)["SurfaceArea"]
+    )
 
 
 # -- 3D ----------------------------------------------------------------------
@@ -559,6 +559,35 @@ def test_surface_area_spacing_convention(sizeshape, lengths):
         _assert_result({**got, "SurfaceArea": unit["SurfaceArea"]}, unit)
 
 
+def test_surface_area_is_closed_at_volume_faces(sizeshape):
+    # A cuboid has one surface area wherever it lies, also when it fills the
+    # volume. CellProfiler's surface is open where the object touches a face.
+    lengths = (4, 6, 8)
+    interior = np.zeros((9, 12, 15), dtype=np.int32)
+    interior[2:6, 3:9, 4:12] = 1
+    touching = np.zeros_like(interior)
+    touching[0:4, 3:9, 4:12] = 1
+    filling = np.ones(lengths, dtype=np.int32)
+    closed = sizeshape(interior, None)["SurfaceArea"]
+    for masks in (touching, filling):
+        np.testing.assert_array_equal(sizeshape(masks, None)["SurfaceArea"], closed)
+    np.testing.assert_array_equal(
+        sizeshape(interior, None, border_surface_policy="open")["SurfaceArea"], closed
+    )
+    # The open surface lacks the face at z=0 with its four bevels and four corners.
+    _, y, x = (n - 1 for n in lengths)
+    missing = y * x + 2 * (y + x) * sqrt(2) + 2 * sqrt(3)
+    np.testing.assert_allclose(
+        sizeshape(touching, None, border_surface_policy="open")["SurfaceArea"],
+        closed - missing,
+        rtol=1e-6,
+    )
+    with pytest.raises(ValueError, match="Surface level"):
+        sizeshape(filling, None, border_surface_policy="open")
+    with pytest.raises(ValueError, match="border_surface_policy"):
+        sizeshape(interior, None, border_surface_policy="cellprofiler")
+
+
 @pytest.mark.parametrize(
     "advanced,new,count",
     [(False, False, 17), (False, True, 19), (True, False, 18), (True, True, 224)],
@@ -568,6 +597,8 @@ def test_empty_and_option_schemas_3d(sizeshape, advanced, new, count):
     kwargs = dict(calculate_advanced=advanced, new_features=new)
     filled = sizeshape(masks, None, **kwargs)
     empty = sizeshape(np.zeros_like(masks), None, **kwargs)
+    full = sizeshape(masks, None)
+    assert_results_equal(filled, {key: full[key] for key in filled})
     assert len(filled) == count
     assert list(empty) == list(filled)
     assert "Volume" in filled and "Area" not in filled
@@ -579,23 +610,24 @@ def test_empty_and_option_schemas_3d(sizeshape, advanced, new, count):
 
 
 def test_3d_convex_volume_matches_skimage(sizeshape):
-    # Degenerate hulls (one voxel, a plate, a line) get ConvexArea 0 and an
-    # infinite Solidity, as in skimage; also objects cut by the border.
+    # Objects without a 3D hull (one voxel, a plate, a line, a tilted plate) have
+    # an undefined ConvexArea and Solidity, without a division warning. The others,
+    # also those cut by the border, match skimage.
     masks = np.zeros((12, 20, 24), np.int32)
     masks[5, 5, 5] = 1
     masks[1, 2:8, 10:20] = 2
     masks[3:11, 12, 3] = 3
-    masks[0:4, 15:20, 0:6] = 4
-    masks[6:12, 14:20, 16:24] = 5
-    masks[6:11, 2:8, 10:17][np.random.default_rng(1).random((5, 6, 7)) < 0.6] = 6
-    with pytest.warns(UserWarning, match="Failed to get convex hull image") as record:
-        with np.errstate(divide="ignore"):
-            got = sizeshape(masks, None)
-    assert len([w for w in record if w.category is UserWarning]) == 3
+    for step in range(4):
+        masks[3:6, 14 + step, 8 + step] = 4
+    masks[0:4, 15:20, 0:6] = 5
+    masks[6:12, 14:20, 16:24] = 6
+    masks[6:11, 2:8, 10:17][np.random.default_rng(1).random((5, 6, 7)) < 0.6] = 7
+    got, caught = record_warnings(sizeshape, masks, None)
+    assert not [w for w in caught if issubclass(w[0], RuntimeWarning)]
     with pytest.warns(UserWarning):
         ref = skimage.measure.regionprops_table(
             masks, properties=["area_convex", "solidity"]
         )
-    np.testing.assert_array_equal(got["ConvexArea"], ref["area_convex"])
-    np.testing.assert_array_equal(got["Solidity"], ref["solidity"])
-    assert np.isinf(got["Solidity"][:3]).all()
+    for key, reference in (("ConvexArea", "area_convex"), ("Solidity", "solidity")):
+        assert np.isnan(got[key][:4]).all(), key
+        np.testing.assert_array_equal(got[key][4:], ref[reference][4:], err_msg=key)

@@ -16,9 +16,11 @@ list/tuple of 2D/3D arrays       ``(B, Z, Y, X)``             yes
 ================================ ============================ ========
 
 A 3D ndarray is therefore ALWAYS one volume, never a batch — this preserves the
-existing single-volume semantics. To pass a batch of 2D images as an array, use
-``(B, 1, H, W)``. ``unwrap`` then re-shapes the per-image results back to a
-single dict (single input) or the list (batch).
+existing single-volume semantics. Pass a batch of 2D images as a list of 2D
+arrays. A ``(B, 1, H, W)`` array is a batch of one-slice volumes, for which the
+3D texture and granularity calculations return NaN for every object. ``unwrap``
+re-shapes the per-image results back to a single dict (single input) or the
+list (batch).
 
 All images in a batch must share one shape. :func:`to_bzyx` stacks a list into
 a single array; :func:`each_volume` instead returns per-item views. Both reject

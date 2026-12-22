@@ -64,7 +64,7 @@ By default the registries relabel non-contiguous IDs for you. With `sanitize=Fal
 | `pearson`, `costes`, `manders_fold`, `rwc`                   | Yes | Yes               |
 | `radial_distribution`, `radial_zernikes`, `zernike`, `feret` | Yes | No, returns `{}`  |
 
-For a volume with `Z = 1`, the 2D-only families and `sizeshape` measure the sole slice in 2D; the others keep their 3D calculation. "Yes" means the family runs, not that every feature is defined for every object: constant intensities and tiny objects can give NaN. Raw functions have no common rule for empty masks, e.g. raw Feret raises `ValueError` on an all-background mask.
+For a volume with `Z = 1`, the 2D-only families and `sizeshape` measure the sole slice in 2D. The other families keep their 3D calculation. The 3D texture and granularity calculations return NaN for every object of such a volume, so pass these two functions the 2D slice. The featurizer does that for every family. "Yes" means the family runs, not that every feature is defined for every object. Constant intensities and tiny objects can give NaN. In 3D, `ConvexArea` and `Solidity` are NaN for a flat object, a line or a single voxel, which have no 3D convex hull. In 2D, `FormFactor` is `+inf` for objects of one or two pixels, because their perimeter is 0. Raw functions have no common rule for empty masks, e.g. raw Feret raises `ValueError` on an all-background mask.
 
 ## Single functions
 
