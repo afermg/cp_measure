@@ -260,6 +260,25 @@ def test_objects_without_signal_are_nan(accelerator, ndim, resampling):
     assert (old[:, 2] == 0).all()
 
 
+@pytest.mark.parametrize("value", [numpy.nan, numpy.inf])
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_non_finite_pixel_makes_the_image_nan(accelerator, ndim, value):
+    """Background removal and reconstruction span the image, so one non-finite
+    pixel, even in the background, leaves no object of that image measurable.
+    NumPy used to hang or crash in skimage's reconstruction."""
+    mask, pixels = _scene() if ndim == 2 else _volume()
+    spoiled = pixels.copy()
+    spoiled[(0,) * ndim] = value
+    bad, good = granularity([mask, mask], [spoiled, pixels], granular_spectrum_length=3)
+    assert list(bad) == list(good) == [f"Granularity_{i}" for i in (1, 2, 3)]
+    for name in bad:
+        assert bad[name].shape == good[name].shape
+        assert numpy.isnan(bad[name]).all()
+    _assert_close(
+        good, granularity(mask, pixels, granular_spectrum_length=3), accelerator
+    )
+
+
 def test_nan_when_subsampling_collapses_an_axis(accelerator):
     # #91: 4 * 0.25 leaves fewer than the 2 samples bilinear interpolation needs.
     mask = numpy.zeros((4, 17), dtype=int)
