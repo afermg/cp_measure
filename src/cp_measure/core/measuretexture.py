@@ -325,8 +325,6 @@ def get_texture(
             features[:, :, index] = haralick(prop.image_intensity, distance=scale)
         except NoPairsError:
             features[:, :, index] = empty_value
-        except ValueError:
-            features[:, :, index] = numpy.nan
 
     # MODIFIED: Reconstructed name:
     # Texture_{X}_{scale}_{direction_id}_{graylevels}

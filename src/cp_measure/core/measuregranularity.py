@@ -396,25 +396,20 @@ def get_granularity(
     # uses a binary image-validity mask, True everywhere for full-frame images).
     # Using object labels here would restrict background to within-object
     # regions only, causing incomplete background subtraction.
-    back_mask = numpy.ones(back_pixels.shape, dtype=bool)
     radius = element_size
     if pixels.ndim == 2:
         footprint = skimage.morphology.disk(radius, dtype=bool)
     else:
         footprint = skimage.morphology.ball(radius, dtype=bool)
-    back_pixels_mask = numpy.zeros_like(back_pixels)
-    back_pixels_mask[back_mask == 1] = back_pixels[back_mask == 1]
     # mode="nearest": the background grid can have only 2 samples along an axis
     # (e.g. 8-11 Z slices at default sizes with resampling="cellprofiler"), where SciPy's "reflect" padding for a
     # footprint this wide reads outside the array (nondeterministic results).
     # Min/max over a symmetric ball is otherwise the same in either mode.
     back_pixels = skimage.morphology.erosion(
-        back_pixels_mask, footprint=footprint, mode="nearest"
+        back_pixels, footprint=footprint, mode="nearest"
     )
-    back_pixels_mask = numpy.zeros_like(back_pixels)
-    back_pixels_mask[back_mask == 1] = back_pixels[back_mask == 1]
     back_pixels = skimage.morphology.dilation(
-        back_pixels_mask, footprint=footprint, mode="nearest"
+        back_pixels, footprint=footprint, mode="nearest"
     )
     if image_sample_size < 1:
         back_pixels = _resample(back_pixels, new_shape, back_scales, clamp)
@@ -439,7 +434,7 @@ def get_granularity(
     else:
         footprint = skimage.morphology.ball(1, dtype=bool)
 
-    ero = pixels.copy()
+    ero = pixels
 
     # Per-object stats use original-scale labels so the cell boundaries are exact.
     # start_mean uses the raw (non-background-subtracted) original pixels, matching
@@ -465,9 +460,8 @@ def get_granularity(
 
     results: dict[str, NDArray[numpy.floating]] = {}
     for granularity_id in range(1, ng + 1):
-        ero_mask = ero.copy()
         # Shrink bright regions
-        ero = skimage.morphology.erosion(ero_mask, footprint=footprint)
+        ero = skimage.morphology.erosion(ero, footprint=footprint)
         # Reconstruct: undo erosion for pixels that were already small
         rec = skimage.morphology.reconstruction(ero, pixels, footprint=footprint)
 
