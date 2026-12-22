@@ -95,7 +95,7 @@ for each measurement are given below:
 - _02 = vertical \|, 90 degrees   (1, 0)
 - _03 = diagonal /, 45 degrees or NE-SW  (1, -1)
 
-When analyzing 3D images, there are 13 correspondence vectors *(y, x, z)*:
+When analyzing 3D images, there are 13 correspondence vectors *(z, y, x)*:
 
 - (1, 0, 0)
 - (1, 1, 0)
@@ -111,13 +111,9 @@ When analyzing 3D images, there are 13 correspondence vectors *(y, x, z)*:
 - (1, 1,-1)
 - (1,-1,-1)
 
-In this case, an image makes understanding their directions easier. 
-Imagine the origin (0, 0, 0) is at the upper left corner of the first image
-in your z-stack. Yellow vectors fall along the axes, and pairs of vectors with 
-matching colors are reflections of each other across the x axis. The two
-images represent two views of the same vectors. Images made in `GeoGebra`_.
-
-|MT_image0| |MT_image1|
+The origin (0, 0, 0) is the upper left corner of the first image in the
+z-stack. The vectors are numbered _00 to _12 in the order above, so _00 is a
+step along z, _02 along y and _04 along x.
 
 Technical notes
 ^^^^^^^^^^^^^^^
@@ -145,9 +141,6 @@ References
    SMC-3(6):610-621. `(link) <https://doi.org/10.1109/TSMC.1973.4309314>`__
 
 .. _here: http://murphylab.web.cmu.edu/publications/boland/boland_node26.html
-.. _GeoGebra: https://www.geogebra.org/ 
-.. |MT_image0| image:: {MEASURE_TEXTURE_3D_INFO}
-.. |MT_image1| image:: {MEASURE_TEXTURE_3D_INFO2}
 """
 
 import functools
