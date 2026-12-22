@@ -108,3 +108,17 @@ of all datasets, biology, significance or the full CellProfiler pipeline.
 In particular, cp_measure fits each object separately. CellProfiler's object
 workflow obtains thresholds from the image and then measures objects; that
 existing scope difference is not changed by this patch.
+
+## Radial distribution fixtures
+
+`radial_cp428/` holds outputs of the MeasureObjectIntensityDistribution module of
+CellProfiler 4.2.8 for seven small cases (`border`, `empty`, `negative`,
+`nonfinite`, `single_pixel`, `tied_disconnected` and `zero`), each with scaled
+and unscaled bins. Every `.npz` file stores the labels, the pixels,
+CellProfiler's distance map and object centers, and its `RadialDistribution_*`
+values. `sorts.npz` stores arrays with tied values and the order the reference
+NumPy sorted them in. `provenance.json` records the Python and package versions
+and the warnings each case raised. `test_radial_cp428.py` requires identical
+values with `center_tie_break="global_quicksort"` and
+`accumulation_dtype="input"`. The script that wrote the fixtures is not in this
+repository.

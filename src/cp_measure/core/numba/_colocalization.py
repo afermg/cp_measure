@@ -1,8 +1,8 @@
 """Fused per-object colocalization kernel (single-threaded, cached).
 
 One pass-set over the per-object value blocks produced by
-:func:`cp_measure.primitives._segment_numba.flatten_pairs_grouped` yields every
-PR-A colocalization feature — Pearson correlation + slope, Manders M1/M2,
+:func:`cp_measure.primitives._segment_numba.flatten_pairs_grouped` yields these
+colocalization features — Pearson correlation + slope, Manders M1/M2,
 Overlap + K1/K2, and (optionally) the rank-weighted RWC1/RWC2 — for all objects.
 
 The math is the per-object reduction of
@@ -43,7 +43,7 @@ def _has_nan(vals):
 def _dense_rank(vals):
     """Per-element 0-based dense rank (ties share a rank), plus the max rank.
 
-    Bit-reproduces the reference's ``lexsort`` + unique-diff + ``cumsum``: the
+    Bit-reproduces the reference's ``argsort`` + unique-diff + ``cumsum``: the
     rank of an element is the number of DISTINCT smaller values, so it is
     independent of the tie-break order ``argsort`` happens to pick.
     """

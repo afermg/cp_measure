@@ -6,8 +6,8 @@ convex hull — like a rubber band stretched around its outside — then read th
 smallest and largest gap between opposite sides of that hull.
 
 Replaces :func:`cp_measure.core.measureobjectsizeshape.get_feret` when the Numba
-accelerator is selected. The NumPy implementation sends every object pixel to
-centrosome's convex-hull routine. This implementation sends only boundary pixels:
+accelerator is selected. The NumPy implementation builds the hulls with
+:func:`cp_measure._hull.convex_hulls`. This implementation uses only boundary pixels:
 removing interior pixels cannot change the convex hull.
 
 The Numba kernel marks pixels touching a different label or the image edge,

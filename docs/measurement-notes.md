@@ -1,6 +1,6 @@
 # Measurement notes
 
-Implementation notes for contributors. For differences from CellProfiler 5 and 4.2.8 and how to match them, see [Differences from CellProfiler](cellprofiler.md).
+Implementation notes for contributors. For differences from CellProfiler and how to match them, see [Differences from CellProfiler](cellprofiler.md).
 
 ## Matching CellProfiler
 
@@ -16,17 +16,17 @@ The featurizer supports both single- and multichannel volumes with `is_3d=True`.
 
 To use a 2D mask through a volume, the caller must explicitly repeat it before calling `featurize`, for example `masks_3d = np.repeat(masks_2d[:, :, None], image.shape[2], axis=2)`. Each repeated label becomes one 3D object, so intensity and shape measurements use the entire volume rather than separate 2D measurements per slice. The featurizer does not perform this conversion or modify its inputs.
 
-For `Z=1`, size/shape measures the sole plane in both backends, including through the bulk wrappers and featurizer. It returns 2D feature names and pixel-based values: 78 default features, not the 224-feature 3D schema. All-background raw masks use the same 2D schema with zero-length arrays. This replaces the previous nonempty-input error and changes the previous empty singleton-Z schema. As for explicit 2D inputs, `spacing` does not scale these measurements.
+For `Z=1`, size/shape measures the sole plane in both backends, including through the bulk wrappers and featurizer. It returns 2D feature names and pixel-based values: 25 features by default and 78 with `calculate_advanced=True`, not the 3D schema of 19 and 224. All-background raw masks use the same 2D schema with zero-length arrays. This replaces the previous nonempty-input error and changes the previous empty singleton-Z schema. As for explicit 2D inputs, `spacing` does not scale these measurements.
 
 For `Z>1`, size/shape retains its 3D implementation and spacing convention. Its surface-area calculation still requires at least two voxels along each spatial axis; singleton X/Y axes are not squeezed. Raw size/shape calls remain per-image, not batch APIs.
 
 ## Numba size and shape
 
-With `set_accelerator(backend="numba")`, size/shape accelerates convex-hull construction and perimeter/Euler reductions for 2D and singleton-Z inputs. Hull rasterization, Euclidean distance transforms and the existing NumPy moment calculations remain unchanged. Euler output stays integer; returned values are not rounded or clipped.
+With `set_accelerator(backend="numba")`, size/shape compiles convex-hull construction and rasterization, the perimeter/Euler reductions, the per-object bounding-box pass (bounding box, centroid, filled area and distance-transform radii) and the spatial moment sums for 2D and singleton-Z inputs. Euler output stays integer; returned values are not rounded or clipped.
 
 2D moment comparisons use object-local scaling: raw/central moments of total order k are divided by `Area**(1+k/2)` and compared with `rtol=1e-7, atol=1e-12`. Normalized and Hu moments use the same tolerance directly. Orientations are compared modulo 180 degrees with absolute tolerance `1e-8` degrees. These are test comparison rules only; other geometry, dtype and nonfinite checks are unchanged.
 
-Both raw functions require contiguous labels. The featurizer and default bulk wrappers sanitize arbitrary positive IDs without modifying inputs. Multi-slice volumes use the NumPy fallback. Warmed gains depend on object size and density; first calls also pay compilation cost.
+Both raw functions require contiguous labels. The featurizer and default bulk wrappers sanitize arbitrary positive IDs without modifying inputs. Multi-slice volumes use the NumPy backend, except for the convex volume. Warmed gains depend on object size and density; first calls also pay compilation cost.
 
 ## Featurizer batch execution
 
@@ -108,7 +108,7 @@ The quartiles and median follow CellProfiler, so quantile `q` of an object's `n`
 
 Shape `get_zernike` and intensity-weighted `get_radial_zernikes` include pixels on the enclosing circle by default, allowing a squared normalized radius up to `1 + 1e-9`. This avoids dropping boundary pixels solely because of floating-point rounding when an unchanged object moves in the image. It changes some historical measurements, not the feature names or normalization.
 
-Pass `legacy_boundary=True` to either function to restore the previous strict `r² > 1` exclusion. In the Numba backend this also restores CellProfiler's enclosing-circle calculation, which the NumPy backend always uses: changing only the cutoff while using a different circle algorithm would not reproduce the same boundary membership. Legacy mode retains compiled moment evaluation and batch support, but its coordinate preparation is not the new GIL-free kernel. The flag applies to single images, singleton-Z volumes, and every item in a batch. It is independent of intensity's `legacy` percentile option.
+Pass `legacy_boundary=True` to either function to restore the previous strict `r² > 1` exclusion. In the Numba backend this also restores CellProfiler's enclosing-circle calculation, which the NumPy backend always uses: changing only the cutoff while using a different circle algorithm would not reproduce the same boundary membership. Legacy mode retains compiled moment evaluation and batch support, but its coordinate preparation is not the new GIL-free kernel. The flag applies to single images, singleton-Z volumes, and every item in a batch.
 
 For the featurizer, use `zernike_params={"legacy_boundary": True}` and/or `radial_zernikes_params={"legacy_boundary": True}`. Omitting the flag, or setting it to `False`, keeps the boundary-rounding fix. Legacy compatibility is to the previous numerical convention, not a promise of bit-identical floating-point results across backends, library versions, or ill-defined near-zero Zernike phases.
 
@@ -128,9 +128,14 @@ This normalization correction resolves conversion-path differences for these gri
 
 See the `get_correlation_costes` docstring for guidance on choosing a search
 mode and [#139](https://github.com/afermg/cp_measure/issues/139) for examples of
-how the results can differ. Runtime depends on the workload in both backends.
-In one example with the NumPy backend, `Accurate` took 3× as long as `Faster`
-for Costes alone but added only about 2% to total featurization time.
+how the results can differ. Runtime depends on the workload and on `scale_max`
+in both backends, because `Fast` and `Accurate` test up to one threshold per
+grid level. On one synthetic 1,080 px field with 300 cells (two channels with a
+median per-object Pearson of 0.75, float32 pixels, Apple M1 Pro), the Numba
+backend took 34 ms for `Faster`, 154 ms for `Fast` and 320 ms for `Accurate` at
+`scale_max=65535`, and 27, 49 and 149 ms at `scale_max=255`. The NumPy backend
+took 0.15, 3.3 and 13 s at `scale_max=65535`, and 0.12, 0.12 and 0.22 s at
+`scale_max=255`.
 
 ## Costes boundary results and downstream quality control
 
@@ -330,9 +335,9 @@ coefficient from approximately 1/3 to 1. It removes NumPy 1.x/2.x promotion
 ambiguities at the threshold and can avoid float32 product overflow or underflow
 without changing the genuinely undefined or zero-denominator conventions.
 
-## Granularity intermediate precision
+## Granularity precision option
 
-Granularity accepts the same keyword-only `precision` option. The default `"input"` preserves each backend's pre-#129 path, including existing NumPy/Numba float32 differences: Numba's path was already mixed-precision. This mode does **not** incorporate #125's proposed float32 cast-back or promise new cross-backend/CellProfiler parity.
+Granularity accepts the same keyword-only `precision` option. The default `"input"` keeps the input dtype through the background steps in both backends, as described under [Granularity intermediate precision](#granularity-intermediate-precision). It does not promise CellProfiler parity.
 
 With `precision="float64"`, both backends widen float16/float32 inputs before the first resampling, background morphology, interpolation or subtraction. This is not a final-output cast. The option also reaches the NumPy 3D fallback. Original dimensional dispatch, singleton-axis undefined spectra, and integer-pixel handling are unchanged. No new shape-validation policy is bundled here.
 
@@ -367,7 +372,7 @@ config = make_featurizer_config(
 )
 ```
 
-`make_featurizer_config` records an explicit `"input"` default in these dictionaries when the option is omitted, without modifying caller-owned dictionaries. Save the config alongside results, package/dependency versions, backend and input provenance. Existing manually constructed configs without this key still use input mode. No output columns or global accelerator settings are changed. Overlap remains direct-API-only; the option is independent of intensity's `legacy` percentile flag.
+`make_featurizer_config` records an explicit `"input"` default in these dictionaries when the option is omitted, without modifying caller-owned dictionaries. Save the config alongside results, package/dependency versions, backend and input provenance. Existing manually constructed configs without this key still use input mode. No output columns or global accelerator settings are changed. Overlap remains direct-API-only.
 
 ## Floating-point differences
 

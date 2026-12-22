@@ -1,4 +1,4 @@
-""" "
+"""
 Utilities reused in multiple measurements.
 """
 

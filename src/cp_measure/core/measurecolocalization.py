@@ -1048,7 +1048,10 @@ def get_correlation_costes(
     For ``fast_costes``, use ``"Faster"`` (default, bisection) for general-purpose
     featurization. Choose ``"Accurate"`` for the original Costes descending
     threshold search, or ``"Fast"`` for a descending search that skips some
-    candidate thresholds. The modes can produce different coefficients or
+    candidate thresholds. Both descending searches test up to one threshold per
+    grid level. In one measurement at ``scale_max=65535``, ``"Fast"`` took about
+    20 times and ``"Accurate"`` about 90 times as long as ``"Faster"`` (see the
+    measurement notes). The modes can produce different coefficients or
     differ in whether they return NaN. Set this option through the featurizer
     with ``correlation_costes_params={"fast_costes": "Accurate"}``, for example.
 
