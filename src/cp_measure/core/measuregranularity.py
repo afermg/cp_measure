@@ -366,7 +366,10 @@ def get_granularity(
     geometry = _resampling_geometry(
         orig_shape, subsample_size, image_sample_size, resampling
     )
-    if geometry is None:  # no meaningful spectrum (issue #90): NaN
+    # No meaningful spectrum (issue #90), or a non-finite pixel: background removal
+    # and reconstruction span the image, so no object is measurable (and
+    # skimage's reconstruction does not terminate on NaN).
+    if geometry is None or not numpy.isfinite(pixels).all():
         n_objects = int(orig_mask.max()) if orig_mask.size else 0
         return {
             f"Granularity_{i}": numpy.full(n_objects, numpy.nan)

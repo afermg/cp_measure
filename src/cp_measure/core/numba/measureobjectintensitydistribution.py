@@ -294,7 +294,10 @@ def _radial_measure(
     # A crop without background (an object filling its image-clipped box) gets
     # scipy's distance transform, whose result for that case differs.
     if fallback.any():
-        slices = scipy.ndimage.find_objects(labels)
+        # find_objects cannot index with bool labels; uint8 is a free view of them.
+        slices = scipy.ndimage.find_objects(
+            labels.view(numpy.uint8) if labels.dtype == bool else labels
+        )
         for k in numpy.flatnonzero(fallback):
             sl = tuple(
                 slice(max(s.start - 1, 0), min(s.stop + 1, dim))

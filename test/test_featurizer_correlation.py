@@ -170,6 +170,7 @@ def test_default_keeps_both_forward_coefficients_without_reverse_calls(monkeypat
         correlation_pearson=False,
         correlation_manders_fold=False,
         correlation_rwc=False,
+        correlation_costes_params={"scale_max": 255},  # float images need one
     )
     assert cfg["costes_pair_mode"] == "unordered"
     values, columns, _ = featurize(image, masks, cfg)

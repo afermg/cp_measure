@@ -59,10 +59,8 @@ def test_fused_kernel_undefined_and_missing_slots():
     for values in result:
         assert values[1] == 0  # missing label retains its slot
         assert np.isnan(values[0])  # zero denominators, not ZeroDivisionError
-    assert np.isnan(result[0][2])
-    assert np.isnan(result[1][2])
-    for values in result[2:]:
-        assert values[2] == 0  # NaN max means no combined-threshold pixels
+    for values in result:
+        assert np.isnan(values[2])  # a NaN pixel: undefined, not an empty selection
 
 
 @requires_numba

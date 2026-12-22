@@ -131,6 +131,12 @@ def test_map_images_matches_serial_and_preserves_order(n):
     assert map_images(lambda x: x * x, items) == [x * x for x in items]
 
 
+@pytest.mark.parametrize("max_workers", [0, -1])
+def test_map_images_rejects_fewer_than_one_worker(max_workers):
+    with pytest.raises(ValueError, match="max_workers"):
+        map_images(lambda x: x, [1, 2, 3], max_workers=max_workers)
+
+
 @pytest.mark.parametrize("pixels", [None, 8 * 512 * 512], ids=["serial", "threaded"])
 def test_map_images_raises_the_lowest_index_exception(pixels):
     """Several failing items surface the lowest-index one deterministically, not

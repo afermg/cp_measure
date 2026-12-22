@@ -352,9 +352,10 @@ def _granularity_2d_masks(
     geometry = _resampling_geometry(
         orig_pixels.shape, subsample_size, image_sample_size, resampling
     )
-    if geometry is None:
+    if geometry is None or not numpy.isfinite(orig_pixels).all():
         # Match the baseline's undefined-spectrum contract before resampling or
-        # padding an empty/single-sample axis (issue #90).
+        # padding an empty/single-sample axis (issue #90), and for a non-finite
+        # pixel, which background removal and reconstruction spread image-wide.
         return [
             {
                 f"Granularity_{g}": numpy.full(
@@ -499,7 +500,8 @@ def _granularity_3d(
     geometry = _resampling_geometry(
         orig_pixels.shape, subsample_size, image_sample_size, resampling
     )
-    if geometry is None:  # undefined spectrum, as the baseline (issue #90)
+    # Undefined spectrum, as the baseline (issue #90 and non-finite pixels).
+    if geometry is None or not numpy.isfinite(orig_pixels).all():
         n_objects = int(orig_mask.max()) if orig_mask.size else 0
         return {
             f"Granularity_{i}": numpy.full(n_objects, numpy.nan)

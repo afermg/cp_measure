@@ -149,7 +149,8 @@ def test_default_columns_follow_cellprofiler_defaults(accelerator, masks, is_3d)
 
 
 def test_float_default_requires_scale(image, masks):
-    with pytest.raises(ValueError, match="explicit scale_max"):
+    """Raised by the featurizer before it measures, naming the config key."""
+    with pytest.raises(ValueError, match="correlation_costes_params"):
         featurize(image, masks, make_featurizer_config(["DNA", "ER"]))
 
 
@@ -234,6 +235,20 @@ def test_invalid_config_raises(kwargs, match):
     kwargs = {"channels": ["DNA"], **ALL_OFF, **kwargs}
     with pytest.raises(ValueError, match=match):
         make_featurizer_config(**kwargs)
+
+
+@pytest.mark.parametrize("kwargs", [{"channels": "DNA"}, {"objects": "nuclei"}])
+def test_string_names_raise(kwargs):
+    """A string is a sequence of names: ``"DNA"`` would be three channels."""
+    with pytest.raises(TypeError, match="must be a list of names"):
+        make_featurizer_config(**kwargs)
+
+
+def test_config_does_not_alias_caller_params():
+    params = {"edge_measurements": False}
+    config = make_featurizer_config(["DNA"], intensity_params=params)
+    params["edge_measurements"] = True
+    assert config["intensity_params"] == {"edge_measurements": False}
 
 
 def test_disabled_features_in_supplied_config_raise(image, masks):
