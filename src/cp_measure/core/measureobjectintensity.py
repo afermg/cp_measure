@@ -157,7 +157,7 @@ def get_intensity(
         the full finite foreground in pixel dtype, rather than last raster tie.
     """
     # Labels and pixels must match in shape and rank; no implicit mask
-    # broadcasting over a 3D stack (mirrors the numba backend and the to_bzyx
+    # broadcasting over a 3D stack (mirrors the numba backend and the each_volume
     # contract, which also refuses to broadcast a lower-rank mask).
     if numpy.shape(masks) != numpy.shape(pixels):
         raise ValueError("labels and pixels must have matching shapes and rank")

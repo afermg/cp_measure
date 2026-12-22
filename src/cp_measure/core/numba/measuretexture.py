@@ -36,7 +36,7 @@ def get_texture(
     Each image is 2D ``(Y, X)`` or 3D ``(Z, Y, X)``, mask and pixels the same
     shape, as in the numpy backend. A batch is a list/tuple of such images or a
     4D ``(B, Z, Y, X)`` array, and yields one result dict per image — matching
-    the ``to_bzyx`` convention that 3D is a single volume, never a batch. Images
+    the ``each_volume`` convention that 3D is a single volume, never a batch. Images
     are measured as given rather than
     normalised to ``(Z, Y, X)`` first: the direction count follows
     ``pixels.ndim``, and normalising would make a 2D image indistinguishable from
@@ -59,7 +59,7 @@ def _texture_blocks(masks, pixels, scale=3, gray_levels=256, empty_pair_policy="
         raise ValueError("masks and pixels must both be batches, or both single images")
     if not masks_batched:
         return _texture_image(masks, pixels, scale, gray_levels, empty_value)
-    # A list/tuple batch must be equal-shape, as ``to_bzyx`` requires. Each image
+    # A list/tuple batch must be equal-shape, as ``each_volume`` requires. Each image
     # is quantized at its own dtype, as the NumPy backend does.
     if isinstance(masks, (list, tuple)):
         _reject_ragged([numpy.shape(m) for m in masks], "masks")

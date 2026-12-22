@@ -460,56 +460,11 @@ def _iter_label_pixels(
 
 
 def _object_pixels(pixels_1, pixels_2, mask):
-    """Both channels' pixels of one object. An integer mask would index rows."""
-    if mask.dtype != bool:
-        raise ValueError("single-object mask must be boolean")
+    """Both channels' pixels of one object. An integer mask, or a boolean mask of
+    lower rank than the images, would index rows."""
+    if mask.dtype != bool or not mask.shape == pixels_1.shape == pixels_2.shape:
+        raise ValueError("single-object mask must be boolean and match the images")
     return pixels_1[mask], pixels_2[mask]
-
-
-def get_correlation_pearson_ind(
-    pixels_1: NDArray[numpy.floating],
-    pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.bool_],
-) -> dict[str, float]:
-    fi, si = _object_pixels(pixels_1, pixels_2, mask)
-    corr, slope = _pearson_pair(fi, si)
-    return {F_CORRELATION_FORMAT: corr, F_SLOPE_FORMAT: slope}
-
-
-def get_correlation_manders_fold_ind(
-    pixels_1: NDArray[numpy.floating],
-    pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.bool_],
-    thr: int = 15,
-    *,
-    precision: Precision = "input",
-) -> dict[str, float]:
-    """Measure Manders fold coefficients for one mask.
-
-    See :func:`get_correlation_manders_fold` for the effect of ``precision``
-    on threshold comparisons.
-    """
-    fi, si = _object_pixels(pixels_1, pixels_2, mask)
-    M1, M2 = _manders_pair(fi, si, thr, precision=precision)
-    return {f"{F_MANDERS_FORMAT}_1": M1, f"{F_MANDERS_FORMAT}_2": M2}
-
-
-def get_correlation_rwc_ind(
-    pixels_1: NDArray[numpy.floating],
-    pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.bool_],
-    thr: int = 15,
-    *,
-    precision: Precision = "input",
-) -> dict[str, float]:
-    """Measure rank-weighted colocalization coefficients for one mask.
-
-    See :func:`get_correlation_rwc` for the effect of ``precision``
-    on threshold comparisons.
-    """
-    fi, si = _object_pixels(pixels_1, pixels_2, mask)
-    RWC1, RWC2 = _rwc_pair(fi, si, thr, precision=precision)
-    return {f"{F_RWC_FORMAT}_1": RWC1, f"{F_RWC_FORMAT}_2": RWC2}
 
 
 def get_correlation_costes_ind(
