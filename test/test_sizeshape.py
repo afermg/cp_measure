@@ -577,8 +577,8 @@ def test_empty_and_option_schemas_3d(sizeshape, advanced, new, count):
 
 def test_3d_convex_volume_matches_skimage(sizeshape):
     # Objects without a 3D hull (one voxel, a plate, a line, a tilted plate) have
-    # an undefined ConvexArea and Solidity, without a warning. The others, also
-    # those cut by the border, match skimage.
+    # an undefined ConvexArea and Solidity, without a division warning. The others,
+    # also those cut by the border, match skimage.
     masks = np.zeros((12, 20, 24), np.int32)
     masks[5, 5, 5] = 1
     masks[1, 2:8, 10:20] = 2
@@ -589,7 +589,7 @@ def test_3d_convex_volume_matches_skimage(sizeshape):
     masks[6:12, 14:20, 16:24] = 6
     masks[6:11, 2:8, 10:17][np.random.default_rng(1).random((5, 6, 7)) < 0.6] = 7
     got, caught = record_warnings(sizeshape, masks, None)
-    assert not [w for w in caught if issubclass(w[0], (UserWarning, RuntimeWarning))]
+    assert not [w for w in caught if issubclass(w[0], RuntimeWarning)]
     with pytest.warns(UserWarning):
         ref = skimage.measure.regionprops_table(
             masks, properties=["area_convex", "solidity"]

@@ -1,5 +1,4 @@
 import functools
-import warnings
 from typing import Callable, Optional
 
 from numpy.typing import NDArray
@@ -637,12 +636,10 @@ def get_sizeshape(
 
 def _convex_volume_3d(labels: NDArray[numpy.integer]) -> NDArray[numpy.floating]:
     """regionprops' ``area_convex`` of each object of a 3D label volume. For an object
-    without a 3D hull, skimage counts 0 voxels and warns. The warning is dropped."""
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", "Failed to get convex hull image")
-        return skimage.measure.regionprops_table(labels, properties=["area_convex"])[
-            "area_convex"
-        ]
+    without a 3D hull, skimage counts 0 voxels and warns."""
+    return skimage.measure.regionprops_table(labels, properties=["area_convex"])[
+        "area_convex"
+    ]
 
 
 def _get_sizeshape(
