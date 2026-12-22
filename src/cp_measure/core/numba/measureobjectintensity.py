@@ -45,6 +45,7 @@ from cp_measure.core.numba._intensity import (
     cancelling_sums,
     fill_intensity_2d,
     intensity_layout_2d,
+    segment_order_stats,
 )
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key, native
@@ -54,7 +55,6 @@ from cp_measure.primitives._segment_numba import (
     inner_boundary_3d,
     numpy_sum_chunk,
     segment_moments,
-    segment_quantiles,
     segment_resid_sumsq,
     segment_stats,
 )
@@ -304,8 +304,6 @@ def _intensity_volume(
         with numpy.errstate(invalid="ignore", divide="ignore"):
             integrated_intensity = sumI
             mean_intensity = sumI / cnt
-            ss = segment_resid_sumsq(values, seg0, nobjects, mean_intensity)
-            std_intensity = numpy.sqrt(ss / cnt)
             min_intensity = minI
             max_intensity = maxI
 
@@ -325,11 +323,14 @@ def _intensity_volume(
             )[cancelling]
 
         (
+            std_intensity,
             lower_quartile_intensity,
             median_intensity,
             upper_quartile_intensity,
             mad_intensity,
-        ) = segment_quantiles(values, seg0, count, nobjects)
+        ) = segment_order_stats(
+            values, seg0, count, minI, maxI, mean_intensity, nobjects
+        )
         # Objects without a finite pixel keep NumPy's zeros (not 0/0 or +-inf).
         empty = count == 0
         for values_ in (
