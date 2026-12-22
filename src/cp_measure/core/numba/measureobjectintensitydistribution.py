@@ -126,7 +126,7 @@ def get_radial_distribution(
     maximum_radius: int = 100,
     *,
     center_tie_break: str = "first",
-    accumulation_dtype: str = "float64",
+    precision: Precision = "float64",
     include_bin_number: bool = True,
 ):
     """Radial intensity distribution per object, with one-based BinNumber by default.
@@ -149,7 +149,7 @@ def get_radial_distribution(
             bin_count,
             maximum_radius,
             center_tie_break=center_tie_break,
-            accumulation_dtype=accumulation_dtype,
+            precision=precision,
             include_bin_number=include_bin_number,
         )
     )
@@ -163,13 +163,13 @@ def _radial_distribution_blocks(
     maximum_radius=100,
     *,
     center_tie_break="first",
-    accumulation_dtype="float64",
+    precision="float64",
     include_bin_number=True,
 ):
     """:func:`get_radial_distribution` before the dict step: each measured 2D
     result is ``(names, (features, objects) array)`` (the featurizer's form). The
     NumPy fallback and 3D volumes give dicts, as :func:`get_radial_distribution`."""
-    if center_tie_break != "first" or accumulation_dtype != "float64":
+    if center_tie_break != "first" or precision != "float64":
         return _numpy_radial_distribution(
             labels,
             pixels,
@@ -177,7 +177,7 @@ def _radial_distribution_blocks(
             bin_count=bin_count,
             maximum_radius=maximum_radius,
             center_tie_break=center_tie_break,
-            accumulation_dtype=accumulation_dtype,
+            precision=precision,
             include_bin_number=include_bin_number,
         )
     is_sequence = isinstance(labels, (list, tuple))

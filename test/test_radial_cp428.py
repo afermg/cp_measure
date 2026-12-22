@@ -16,7 +16,7 @@ FIXTURES = Path(__file__).parent / "data" / "radial_cp428"
 CASES = sorted(FIXTURES.glob("*_scaled.npz")) + sorted(FIXTURES.glob("*_unscaled.npz"))
 CP_OPTIONS = dict(
     center_tie_break="global_quicksort",
-    accumulation_dtype="input",
+    precision="input",
     include_bin_number=False,
 )
 

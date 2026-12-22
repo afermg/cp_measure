@@ -308,7 +308,7 @@ existing CellProfiler 4.2.8 results. See [#22](https://github.com/afermg/cp_meas
 and the `get_radial_distribution` docstrings for input and binning requirements.
 
 To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
-`center_tie_break="global_quicksort"`, `accumulation_dtype="input"` and
+`center_tie_break="global_quicksort"`, `precision="input"` and
 `include_bin_number=False` to `get_radial_distribution`, or set them in
 `radial_distribution_params` in `make_featurizer_config`. The first option
 changes only tied-center selection; the second preserves float32 accumulation
@@ -322,7 +322,7 @@ For the self-centered bins in **CellProfiler `f4f7a371`**, use the same
 full-field masks and image normalization, but pass these family options:
 
 ```python
-radial_distribution_params = dict(center_tie_break="scipy", accumulation_dtype="input")
+radial_distribution_params = dict(center_tie_break="scipy", precision="input")
 ```
 
 This revision calls `centriole.cpmorphology.maximum_position_of_labels`, which

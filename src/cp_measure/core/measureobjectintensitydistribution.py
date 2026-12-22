@@ -166,7 +166,7 @@ def get_radial_distribution(
     maximum_radius: int = 100,
     *,
     center_tie_break: str = "first",
-    accumulation_dtype: str = "float64",
+    precision: Precision = "float64",
     include_bin_number: bool = True,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
@@ -226,7 +226,7 @@ def get_radial_distribution(
         (including ``bin_count + 1`` for unscaled overflow), as float64. On by
         default, as in CellProfiler; pass False for CellProfiler 4.2.8's columns.
 
-    Use ``center_tie_break="global_quicksort"`` and ``accumulation_dtype="input"``
+    Use ``center_tie_break="global_quicksort"`` and ``precision="input"``
     together with the original masks and normalized float32 images to match
     CellProfiler 4.2.8 radial bins centered on the measured objects. Neither
     option changes radial Zernikes.
@@ -235,8 +235,7 @@ def get_radial_distribution(
         raise ValueError(
             "center_tie_break must be 'first', 'global_quicksort' or 'scipy'"
         )
-    if accumulation_dtype not in ("float64", "input"):
-        raise ValueError("accumulation_dtype must be 'float64' or 'input'")
+    validate_precision(precision)
     measured = as_2d_pair(labels, pixels)
     if measured is None:
         return {}

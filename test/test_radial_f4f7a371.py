@@ -31,7 +31,7 @@ def test_tied_centers_use_whole_field_list_index(accelerator):
         scaled=False,
         maximum_radius=1,
         center_tie_break="scipy",
-        accumulation_dtype="input",
+        precision="input",
         include_bin_number=False,
     )
     expected = [
@@ -82,7 +82,7 @@ def test_featurizer_exports_only_present_rows(accelerator):
         **{**ALL_OFF, "radial_distribution": True},
         radial_distribution_params=dict(
             center_tie_break="scipy",
-            accumulation_dtype="input",
+            precision="input",
             include_bin_number=True,
         ),
     )
