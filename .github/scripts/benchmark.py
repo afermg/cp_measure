@@ -124,10 +124,10 @@ def _time(fn, args) -> dict:
 
 
 def run(out_path: str, accelerator: str | None = None):
-    if accelerator:
-        import cp_measure
+    import cp_measure
 
-        cp_measure.set_accelerator(accelerator)
+    # Always explicit: with numba installed, the default backend is numba.
+    cp_measure.set_accelerator(accelerator)
     funcs = _functions()
     cells, results = [], {name: {} for name, _, _ in funcs}
     for size in MATRIX["sizes"]:

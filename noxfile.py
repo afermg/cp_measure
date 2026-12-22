@@ -8,20 +8,11 @@ nox.options.default_venv_backend = "uv"
 @nox.session(python=PYTHON_VERSIONS)
 def tests(session: nox.Session) -> None:
     """Run the test suite under each supported Python version."""
-    try:
-        session.install(
-            "pytest",
-            "pytest-cov",
-            "pytest-markdown-docs",
-            # Editable, so numba's cache in CI sees the checkout's fixed mtimes.
-            "-e",
-            ".[numba,test]",  # numba backend + centrosome, the tests' reference
-        )
-    except Exception:
-        session.skip(
-            f"Could not install dependencies for Python {session.python} "
-            "(likely missing binary wheels for C extensions — run via CI instead)"
-        )
+    session.install(
+        # Editable, so numba's cache in CI sees the checkout's fixed mtimes.
+        "-e",
+        ".[numba,test]",  # numba backend + centrosome, the tests' reference
+    )
     session.run("pytest", "test/", "-q", "--cov", "--cov-report=xml")
 
 

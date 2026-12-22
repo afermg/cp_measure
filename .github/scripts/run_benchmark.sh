@@ -18,15 +18,15 @@ BENCH="$HEAD_DIR/.github/scripts/benchmark.py"
 mkdir -p "$OUT"
 trap 'git worktree remove --force "$WORK/main" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
-# Detect whether this PR targets the numba backend: does it touch a numba implementation or the
-# dispatch registry? If so, install [numba] on both venvs and add a numba head-vs-main pass below.
+# Detect whether this PR targets the numba backend: does it touch a numba implementation, the shared
+# primitives, the dispatch registry or the featurizer? If so, install [numba] on both venvs and add a numba head-vs-main pass below.
 git fetch --no-tags origin main
 BASE="$(git merge-base HEAD origin/main || echo origin/main)"
 NUMBA=0
 # Capture the diff first, then grep the string: `git … | grep -q` under `pipefail` can report the
 # pipe's SIGPIPE (141) when grep exits early on a match, spuriously flipping detection to 0.
 CHANGED="$(git diff --name-only "$BASE" HEAD)"
-if grep -qE '^src/cp_measure/core/numba/|^src/cp_measure/bulk\.py$' <<< "$CHANGED"; then
+if grep -qE '^src/cp_measure/(core/numba|primitives)/|^src/cp_measure/(bulk|featurizer)\.py$' <<< "$CHANGED"; then
   NUMBA=1
 fi
 echo "numba-targeting PR: $NUMBA"
