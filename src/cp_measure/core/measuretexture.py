@@ -188,6 +188,8 @@ def _prep_levels(masks, pixels, scale, gray_levels):
     (4 in 2D, 13 in 3D)."""
     if scale < 1:
         raise ValueError(f"scale must be at least 1 pixel, got {scale}")
+    if not 2 <= gray_levels <= 256:  # the levels are stored as uint8
+        raise ValueError(f"gray_levels must be between 2 and 256, got {gray_levels}")
     if masks.shape != pixels.shape:
         raise ValueError(
             f"masks and pixels must have the same shape, got {masks.shape} "

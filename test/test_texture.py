@@ -126,13 +126,45 @@ def test_numba_matches_numpy(case):
     expected = get_core_measurements()["texture"](masks, pixels, **kwargs)
     cp_measure.set_accelerator("numba")
     got = get_core_measurements()["texture"](masks, pixels, **kwargs)
-    # Variance and Correlation use the centred form where mahotas uses
-    # dot(px, k**2) - ux**2, differing by ~1e-6 relative on low-contrast objects.
     # InfoMeas2 amplifies round-off near zero.
-    loose = ("Variance", "Correlation")
-    rtol = {k: 1e-5 if k.startswith(loose) else 1e-6 for k in expected}
-    atol = {k: 1e-7 if k.startswith("InfoMeas2") else 1e-8 for k in expected}
-    assert_results_equal(got, expected, rtol=rtol, atol=atol)
+    atol = {k: 1e-7 if k.startswith("InfoMeas2") else 1e-12 for k in expected}
+    assert_results_equal(got, expected, rtol=1e-9, atol=atol)
+
+
+@requires_numba
+@pytest.mark.parametrize("odd_pixels", [1, 10, 100])
+def test_numba_low_contrast_object_matches_numpy(odd_pixels):
+    """Correlation and SumVariance of an object that is one grey level off in a
+    few pixels: raw moments minus the squared mean lose up to 5e-4 of Correlation."""
+    masks = np.zeros((90, 90), np.int32)
+    masks[5:85, 5:85] = 1
+    pixels = np.full(masks.shape, 250, np.uint8)
+    pixels.ravel()[get_rng().choice(pixels.size, odd_pixels, replace=False)] = 249
+    expected = get_core_measurements()["texture"](masks, pixels)
+    cp_measure.set_accelerator("numba")
+    got = get_core_measurements()["texture"](masks, pixels)
+    for name in ("Correlation", "Variance", "SumVariance"):
+        np.testing.assert_allclose(
+            _feature(got, name), _feature(expected, name), rtol=1e-12, err_msg=name
+        )
+
+
+def test_batch_images_are_quantized_at_their_own_dtype(texture):
+    """A uint8 and a float image in one list measure as they do alone."""
+    masks, pixels = _scene()
+    as_uint8 = (pixels * 255).astype(np.uint8)
+    as_float = pixels.astype(np.float32)
+    got = texture([masks, masks], [as_uint8, as_float])
+    assert_results_equal(got[0], texture(masks, as_uint8))
+    assert_results_equal(got[1], texture(masks, as_float))
+
+
+@pytest.mark.parametrize("gray_levels", [1, 257])
+def test_gray_levels_outside_uint8_raise(texture, gray_levels):
+    """More than 256 levels would wrap around in the uint8 level image."""
+    masks, pixels = _scene()
+    with pytest.raises(ValueError, match="gray_levels must be between 2 and 256"):
+        texture(masks, pixels, gray_levels=gray_levels)
 
 
 def test_mask_and_pixels_shape_mismatch_raises(texture):

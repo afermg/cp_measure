@@ -65,14 +65,8 @@ TOLERANCE = {
         "Intensity_MAD": (0, 0),
         "Location_MaxIntensity": (0, 0),
     },
-    # Variance and Correlation use the centred form where mahotas uses the raw
-    # dot(px, k**2) - ux**2; InfoMeas2 amplifies round-off near zero.
-    "texture": {
-        "": (1e-6, 1e-8),
-        "Variance": (1e-5, 1e-8),
-        "Correlation": (1e-5, 1e-8),
-        "InfoMeas2": (1e-6, 1e-7),
-    },
+    # Both backends sum about the mean; InfoMeas2 amplifies round-off near zero.
+    "texture": {"": (1e-9, 1e-12), "InfoMeas2": (1e-9, 1e-7)},
     "granularity": {"": (1e-7, 1e-10)},
     "sizeshape": {"": (1e-7, 1e-12)},
     "feret": {"": (0, 0)},

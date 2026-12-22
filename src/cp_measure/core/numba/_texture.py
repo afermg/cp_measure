@@ -138,7 +138,6 @@ def _haralick_13(cmat, occ_i, occ_j, nocc, fm1, T, out, d):
     px_minus_y = np.zeros(fm1)  # P(|i-j|)
     asm = 0.0
     entropy = 0.0
-    ij_sum = 0.0  # sum_{i,j} i*j*p
     idm = 0.0
     for t in range(nocc):
         i = occ_i[t]
@@ -148,11 +147,10 @@ def _haralick_13(cmat, occ_i, occ_j, nocc, fm1, T, out, d):
         c = cmat[i, j]
         # c / T, never c * (1/T): the reciprocal is a ulp off for most T, which
         # leaves a uniform-intensity object with a tiny non-zero variance and so
-        # slips past the sx == 0 guard below (Correlation ~1e15 instead of 1).
+        # slips past the vx == 0 guard below (Correlation ~1e15 instead of 1).
         p = c / T
         asm += p * p
         entropy -= p * np.log2(p)
-        ij_sum += i * j * p
         idm += p / ((i - j) * (i - j) + 1)
         px[j] += p
         px_plus_y[i + j] += p
@@ -164,15 +162,22 @@ def _haralick_13(cmat, occ_i, occ_j, nocc, fm1, T, out, d):
         ux += k * px[k]
     for k in range(fm1):
         vx += (k - ux) * (k - ux) * px[k]
-    sx = np.sqrt(vx)
+    # Covariance and the sum variance are summed about their means: the raw
+    # moments minus the squared mean cancel on a low-contrast object (a 5e-4
+    # relative error in Correlation for one pixel a grey level off).
+    covariance = 0.0
+    for t in range(nocc):
+        i = occ_i[t]
+        j = occ_j[t]
+        if i != 0 and j != 0:
+            covariance += (i - ux) * (j - ux) * (cmat[i, j] / T)
 
     sum_avg = 0.0
     sum_var = 0.0
     for s in range(2 * fm1):
         sum_avg += s * px_plus_y[s]
     for s in range(2 * fm1):
-        sum_var += s * s * px_plus_y[s]
-    sum_var -= sum_avg * sum_avg
+        sum_var += (s - sum_avg) * (s - sum_avg) * px_plus_y[s]
 
     contrast = 0.0
     for dd in range(fm1):
@@ -206,7 +211,7 @@ def _haralick_13(cmat, occ_i, occ_j, nocc, fm1, T, out, d):
 
     out[d, 0] = asm
     out[d, 1] = contrast
-    out[d, 2] = 1.0 if sx == 0.0 else (ij_sum - ux * ux) / (sx * sx)
+    out[d, 2] = 1.0 if vx == 0.0 else covariance / vx
     out[d, 3] = vx
     out[d, 4] = idm
     out[d, 5] = sum_avg

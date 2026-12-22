@@ -59,9 +59,8 @@ def _texture_blocks(masks, pixels, scale=3, gray_levels=256, empty_pair_policy="
         raise ValueError("masks and pixels must both be batches, or both single images")
     if not masks_batched:
         return _texture_image(masks, pixels, scale, gray_levels, empty_value)
-    # A list/tuple batch must be equal-shape, as ``to_bzyx`` requires. Its images
-    # are measured as views at the batch's common dtype (what stacking gave), cast
-    # per image on its worker: stacking copied every image on the calling thread.
+    # A list/tuple batch must be equal-shape, as ``to_bzyx`` requires. Each image
+    # is quantized at its own dtype, as the NumPy backend does.
     if isinstance(masks, (list, tuple)):
         _reject_ragged([numpy.shape(m) for m in masks], "masks")
     if isinstance(pixels, (list, tuple)):
@@ -72,17 +71,11 @@ def _texture_blocks(masks, pixels, scale=3, gray_levels=256, empty_pair_policy="
         )
     if len(masks) == 0:
         raise ValueError("a batch must contain at least one image")
-    mask_dtype = numpy.result_type(*(numpy.asarray(m).dtype for m in masks))
-    pixel_dtype = numpy.result_type(*(numpy.asarray(p).dtype for p in pixels))
 
     def one(item):
         mask, image = item
         return _texture_image(
-            numpy.asarray(mask).astype(mask_dtype, copy=False),
-            numpy.asarray(image).astype(pixel_dtype, copy=False),
-            scale,
-            gray_levels,
-            empty_value,
+            numpy.asarray(mask), numpy.asarray(image), scale, gray_levels, empty_value
         )
 
     # Images are independent and the Haralick kernel releases the GIL, so
