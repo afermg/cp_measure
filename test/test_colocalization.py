@@ -160,8 +160,16 @@ def double_reference(first, second, metric, thr=15):
 # Thresholds and precision
 
 
-@pytest.mark.parametrize("metric", ["manders_fold", "overlap", "rwc"])
-@pytest.mark.parametrize("api", ["labels", "mask", pytest.param("numba", marks=requires_numba)])  # fmt: skip
+@pytest.mark.parametrize(
+    "metric, api",
+    [
+        pytest.param(metric, api, marks=requires_numba if api == "numba" else ())
+        for metric in ("manders_fold", "overlap", "rwc")
+        for api in ("labels", "mask", "numba")
+        # Only overlap has a single-mask function.
+        if api != "mask" or metric == "overlap"
+    ],
+)
 @pytest.mark.parametrize("precision", [None, "input", "float64"])
 def test_cellprofiler_float32_threshold_boundary(metric, api, precision):
     """CP 4.2.8 keeps float32 thresholds; precision="float64" departs from it on
@@ -541,21 +549,20 @@ def test_pearson_is_nan_when_a_variance_underflows(coloc):
     assert np.isnan(swapped["Correlation_Slope"][0])
 
 
-@pytest.mark.parametrize("name", NAMES)
-def test_single_object_functions_require_a_boolean_mask(name):
-    """An integer 0/1 mask would fancy-index rows and measure other pixels."""
-    rng = np.random.default_rng(0)
-    first, second = rng.random((2, 8, 8))
+def test_single_object_overlap_requires_a_boolean_mask_of_the_image_shape():
+    """An integer mask, or a boolean mask of lower rank, would index rows and
+    measure other pixels."""
+    first, second = get_rng(0).random((2, 8, 8))
     mask = np.zeros(first.shape, bool)
     mask[2:6, 2:6] = True
-    single = getattr(ref, f"get_correlation_{name}_ind")
-    got = single(first, second, mask)
-    expected = getattr(ref, f"get_correlation_{name}")(first, second, mask.astype(int))
+    got = ref.get_correlation_overlap_ind(first, second, mask)
+    expected = ref.get_correlation_overlap(first, second, mask.astype(int))
     assert {key: [value] for key, value in got.items()} == {
         key: values.tolist() for key, values in expected.items()
     }
-    with pytest.raises(ValueError, match="mask must be boolean"):
-        single(first, second, mask.astype(np.int64))
+    for bad in (mask.astype(np.int64), np.ones(8, bool)):
+        with pytest.raises(ValueError, match="mask must be boolean"):
+            ref.get_correlation_overlap_ind(first, second, bad)
 
 
 # Numba against NumPy
@@ -851,13 +858,9 @@ def stays_compiled_case(name, case):
 def test_numba_stays_in_the_kernel(monkeypatch, name, case):
     args, kwargs = stays_compiled_case(name, case)
     expected = getattr(ref, f"get_correlation_{name}")(*args, **kwargs)
-    forbid(
-        monkeypatch,
-        ref,
-        f"get_correlation_{name}",
-        f"get_correlation_{name}_ind",
-        "_rwc_object_set",
-    )
+    # Only overlap has a single-mask function to fall back to.
+    single = ["get_correlation_overlap_ind"] if name == "overlap" else []
+    forbid(monkeypatch, ref, f"get_correlation_{name}", "_rwc_object_set", *single)
     actual = numba_function(name)(*args, **kwargs)
     assert_results_equal(actual, expected, rtol=1e-12, atol=1e-12)
 

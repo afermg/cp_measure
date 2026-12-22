@@ -143,7 +143,7 @@ def get_intensity(
 
     Returns a feature dict for a single image, or a list of dicts for a batch
     (4D ``(B, Z, Y, X)`` array or a list/tuple of images). See
-    :func:`cp_measure.primitives.shapes.to_bzyx` for the accepted shapes.
+    :mod:`cp_measure.primitives.shapes` for the accepted shapes.
     Labels must be contiguous ``1..N`` and match the pixels in shape and rank.
     Quartiles, median and MAD follow CellProfiler's convention (see the NumPy
     backend). ``ieee_zero_mass=True`` divides weighted coordinate sums by zero at

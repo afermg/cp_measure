@@ -70,7 +70,7 @@ def _sanitize_arg(masks: NDArray | list | tuple) -> list[NDArray] | NDArray:
     """Relabel one image, or every image of a batch.
 
     A batch is a list/tuple of images or a 4D ``(B, Z, Y, X)`` array (3D is a
-    single volume — the convention :func:`cp_measure.primitives.shapes.to_bzyx`
+    single volume — the convention :func:`cp_measure.primitives.shapes.each_volume`
     uses). Each image is relabelled on its own, because results are per image:
     relabelling a batch as a whole would leave an image whose labels start above
     1, and the measurements index their output by label. Dense input is returned
