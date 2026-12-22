@@ -81,85 +81,67 @@ def _prep_kernel(flat):
 # skimage's `area_convex` is the pixel count inside the convex hull of each object's pixels,
 # where each pixel contributes its 4 edge-midpoints (±0.5 "diamond" offsets) and the count comes
 # from `grid_points_in_poly`. We replace the per-region hull construction (scipy QHull) with a
-# fused numba monotone-chain over each object's BOUNDARY pixels (hull(boundary) ==
-# hull(object); ~6-17x fewer points), and the raster with an exact integer scanline count that
+# fused numba monotone-chain over each object's first and last pixel per row (their hull is
+# the object's hull), and the raster with an exact integer scanline count that
 # keeps skimage's pixel-inclusion convention (inside, vertex or edge). Coordinates are scaled x2
 # so offsets are integers and the hull is exact.
 
 
 @numba.njit(cache=True, nogil=True)
-def _label_at(labels, r, c):
-    """``labels[r, c]``, or background (0) outside the image."""
-    height, width = labels.shape
-    if 0 <= r < height and 0 <= c < width:
-        return labels[r, c]
-    return 0
+def _row_extreme_points(labels, lut, n):
+    """Diamond hull points of each object's first and last pixel in every row, grouped
+    by object, plus each object's bbox.
 
-
-@numba.njit(cache=True, nogil=True)
-def _is_boundary(labels, r, c):
-    """Whether foreground pixel ``(r, c)`` has an 8-neighbour of a different label (or the
-    image edge)."""
-    lab = labels[r, c]
-    for d_row in range(-1, 2):
-        for d_col in range(-1, 2):
-            if _label_at(labels, r + d_row, c + d_col) != lab:
-                return True
-    return False
-
-
-@numba.njit(cache=True, nogil=True)
-def _boundary_points(labels, lut, n):
-    """Diamond hull points of every object's boundary pixels, grouped by object, plus each
-    object's bbox.
-
-    The convex hull of the boundary pixels equals the hull of the whole object (interior pixels
-    are never hull vertices), so this shrinks the hull input dramatically. Each boundary pixel
-    contributes its 4 edge-midpoints, x2-scaled to integers. Within an object, points are ordered
-    by offset (up, down, left, right) and then in raster order.
+    Every pixel of a row lies between that row's first and last pixel, and so do its
+    diamond points, so these points have the hull of the whole object. Each pixel
+    contributes its 4 edge-midpoints, x2-scaled to integers.
     """
     height, width = labels.shape
-    m = 0
-    for r in range(height):
-        for c in range(width):
-            if labels[r, c] > 0 and _is_boundary(labels, r, c):
-                m += 1
-    rows = numpy.empty(m, numpy.int64)
-    cols = numpy.empty(m, numpy.int64)
-    obj = numpy.empty(m, numpy.int64)
-    k = 0
-    for r in range(height):
-        for c in range(width):
-            if labels[r, c] > 0 and _is_boundary(labels, r, c):
-                rows[k] = r
-                cols[k] = c
-                obj[k] = lut[labels[r, c]]
-                k += 1
-    # per-object bbox (extremes are boundary pixels, so this equals the full-object bbox)
     rmin = numpy.full(n, 1 << 30, numpy.int64)
     cmin = numpy.full(n, 1 << 30, numpy.int64)
     rmax = numpy.full(n, -1, numpy.int64)
     cmax = numpy.full(n, -1, numpy.int64)
-    for i in range(m):
-        o = obj[i]
-        rmin[o] = min(rmin[o], rows[i])
-        cmin[o] = min(cmin[o], cols[i])
-        rmax[o] = max(rmax[o], rows[i])
-        cmax[o] = max(cmax[o], cols[i])
-    px = numpy.empty(4 * m, numpy.int64)
-    py = numpy.empty(4 * m, numpy.int64)
-    obj4 = numpy.empty(4 * m, numpy.int64)
-    for i in range(m):
-        r2 = rows[i] * 2
-        c2 = cols[i] * 2
-        px[i], py[i] = r2 - 1, c2
-        px[m + i], py[m + i] = r2 + 1, c2
-        px[2 * m + i], py[2 * m + i] = r2, c2 - 1
-        px[3 * m + i], py[3 * m + i] = r2, c2 + 1
-        for t in range(4):
-            obj4[t * m + i] = obj[i]
-    order, grp = _group_by_object(obj4, n)
-    return px[order], py[order], grp, rmin, cmin, rmax, cmax
+    for r in range(height):
+        for c in range(width):
+            if labels[r, c] > 0:
+                o = lut[labels[r, c]]
+                rmin[o] = min(rmin[o], r)
+                cmin[o] = min(cmin[o], c)
+                rmax[o] = max(rmax[o], r)
+                cmax[o] = max(cmax[o], c)
+    rows = numpy.zeros(n + 1, numpy.int64)  # CSR offsets of each object's rows
+    for o in range(n):
+        rows[o + 1] = rows[o] + rmax[o] - rmin[o] + 1
+    first = numpy.full(rows[n], -1, numpy.int64)
+    last = numpy.empty(rows[n], numpy.int64)
+    for r in range(height):
+        for c in range(width):
+            if labels[r, c] > 0:
+                o = lut[labels[r, c]]
+                slot = rows[o] + r - rmin[o]
+                if first[slot] < 0:
+                    first[slot] = c
+                last[slot] = c
+    px = numpy.empty(6 * rows[n], numpy.int64)
+    py = numpy.empty(6 * rows[n], numpy.int64)
+    grp = numpy.zeros(n + 1, numpy.int64)
+    k = 0
+    for o in range(n):
+        for slot in range(rows[o], rows[o + 1]):
+            if first[slot] < 0:
+                continue
+            r2 = 2 * (rmin[o] + slot - rows[o])
+            c_first, c_last = 2 * first[slot], 2 * last[slot]
+            # The inner left and right midpoints lie between these two.
+            px[k], py[k] = r2, c_first - 1
+            px[k + 1], py[k + 1] = r2, c_last + 1
+            k += 2
+            for c2 in (c_first, c_last):
+                px[k], py[k] = r2 - 1, c2
+                px[k + 1], py[k + 1] = r2 + 1, c2
+                k += 2
+        grp[o + 1] = k
+    return px[:k], py[:k], grp, rmin, cmin, rmax, cmax
 
 
 @numba.njit(cache=True, nogil=True)
@@ -172,7 +154,7 @@ def _hull_kernel(
 ) -> tuple[NDArray[numpy.float64], NDArray[numpy.float64], NDArray[numpy.int64]]:
     """Per-object convex hull (Andrew's monotone chain) over grouped integer points.
 
-    Points are the x2-scaled diamond-offset boundary points of each object, grouped by object via
+    Points are the x2-scaled diamond-offset row-extreme points of each object, grouped by object via
     ``offsets`` (CSR). Returns the hull vertices (divided back by 2) flat with per-object offsets.
     """
     total = px.shape[0]
@@ -256,31 +238,15 @@ def convex_area_2d(
 
 @numba.njit(cache=True, nogil=True)
 def _convex_area_kernel(labels, lut, n, offsets):
-    """Boundary points, hulls and their pixel counts for every object, in one GIL-free call."""
-    px, py, grp, rmin, cmin, rmax, cmax = _boundary_points(labels, lut, n)
+    """Row-extreme points, hulls and their pixel counts for every object, in one GIL-free
+    call."""
+    px, py, grp, rmin, cmin, rmax, cmax = _row_extreme_points(labels, lut, n)
     stride = 4 * max(labels.shape[0], labels.shape[1]) + 10
     hx, hy, hoff = _hull_kernel(px, py, grp, n, stride)
     counts = (
         offsets[1:] - offsets[:-1]
     )  # full per-object pixel counts (degenerate hulls)
     return _hull_areas(hx, hy, hoff, rmin, cmin, rmax, cmax, counts)
-
-
-@numba.njit(cache=True, nogil=True)
-def _group_by_object(obj, n):
-    """Stable counting sort by object: the order of ``argsort(obj, kind="stable")``,
-    plus the CSR offsets of each object's group."""
-    grp = numpy.zeros(n + 1, numpy.int64)
-    for o in obj:
-        grp[o + 1] += 1
-    for o in range(n):
-        grp[o + 1] += grp[o]
-    cursor = grp[:-1].copy()
-    order = numpy.empty(obj.size, numpy.int64)
-    for i in range(obj.size):
-        order[cursor[obj[i]]] = i
-        cursor[obj[i]] += 1
-    return order, grp
 
 
 @numba.njit(cache=True, nogil=True)
