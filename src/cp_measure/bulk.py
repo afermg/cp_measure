@@ -34,9 +34,8 @@ _CORRELATION: dict[str, Callable] = {
     "rwc": measurecolocalization.get_correlation_rwc,
 }
 
-# Default (None accelerator) registries. Optional backends (cp_measure.jax,
-# cp_measure.numba, "fastest") will be wired into _dispatch when their sibling
-# packages exist; until then, selecting them raises NotImplementedError.
+# _REGISTRIES holds the NumPy functions. _numba_registries builds the numba ones on
+# demand, so numba is imported only when that backend is selected.
 _REGISTRIES: dict[str, dict[str, Callable]] = {
     "core": _CORE,
     "correlation": _CORRELATION,
@@ -51,16 +50,7 @@ _2D_ONLY = tuple(name for name in _CORE if name not in _3D_FEATURES)
 
 
 def _numba_registries() -> dict[str, dict[str, Callable]]:
-    """Registries for the 'numba' accelerator.
-
-    Composes the numba implementations (``intensity``, ``texture``, ``feret``,
-    ``granularity``, ``zernike``, ``radial_zernikes``, ``radial_distribution``,
-    ``sizeshape``, ``pearson``, ``manders_fold``, ``rwc``, ``costes``) with the numpy implementations
-    of every other feature — a
-    single global "numba" selection still yields a full, working feature set,
-    accelerated where a numba backend exists. This is explicit per-function
-    composition, NOT an error-driven fallback.
-    """
+    """Return every family's numba function, in the order of the NumPy registries."""
     from cp_measure.core.numba.measurecolocalization import (
         get_correlation_costes as _numba_costes,
         get_correlation_manders_fold as _numba_manders_fold,
@@ -86,50 +76,31 @@ def _numba_registries() -> dict[str, dict[str, Callable]]:
 
     return {
         "core": {
-            **_CORE,
-            "intensity": _numba_intensity,
-            "texture": _numba_texture,
-            "feret": _numba_feret,
-            "sizeshape": _numba_sizeshape,
-            "granularity": _numba_granularity,
-            "zernike": _numba_zernike,
-            "radial_zernikes": _numba_radial_zernikes,
             "radial_distribution": _numba_radial_distribution,
+            "radial_zernikes": _numba_radial_zernikes,
+            "intensity": _numba_intensity,
+            "sizeshape": _numba_sizeshape,
+            "zernike": _numba_zernike,
+            "feret": _numba_feret,
+            "texture": _numba_texture,
+            "granularity": _numba_granularity,
         },
         "correlation": {
-            **_CORRELATION,
+            "costes": _numba_costes,
             "pearson": _numba_pearson,
             "manders_fold": _numba_manders_fold,
             "rwc": _numba_rwc,
-            "costes": _numba_costes,
         },
     }
 
 
 def _dispatch(name: str) -> dict[str, Callable]:
+    """Return the selected backend's ``"core"`` or ``"correlation"`` registry."""
     from cp_measure import _ACCELERATOR
 
-    if _ACCELERATOR is None:
-        return _REGISTRIES[name]
-    if _ACCELERATOR == "jax":
-        raise NotImplementedError(
-            f"'jax' accelerator not yet wired for {name} measurements"
-        )
     if _ACCELERATOR == "numba":
-        from cp_measure._detect import HAS_NUMBA
-
-        if not HAS_NUMBA:
-            raise RuntimeError(
-                "accelerator 'numba' selected but numba is not installed; "
-                "you can install it via `pip install cp_measure[numba]`"
-            )
         return _numba_registries()[name]
-    if _ACCELERATOR == "fastest":
-        raise NotImplementedError("'fastest' logic not yet implemented")
-    raise ValueError(
-        f"invalid accelerator {_ACCELERATOR!r}; "
-        "set via cp_measure.set_accelerator(None | 'jax' | 'numba' | 'fastest')"
-    )
+    return _REGISTRIES[name]
 
 
 def _maybe_sanitize(funcs: dict[str, Callable], sanitize: bool) -> dict[str, Callable]:
@@ -150,13 +121,19 @@ def get_core_measurements(*, sanitize: bool = True) -> dict[str, Callable]:
 
 
 def get_core_measurements_3d(*, sanitize: bool = True) -> dict[str, Callable]:
-    """Return only measurements that support 3D input (see ``sanitize`` above)."""
-    core = {k: _dispatch("core")[k] for k in _3D_FEATURES}
-    return _maybe_sanitize(core, sanitize)
+    """Return the core measurement functions that support 3D input.
+
+    ``sanitize`` works as in :func:`get_core_measurements`.
+    """
+    core = _dispatch("core")
+    return _maybe_sanitize({name: core[name] for name in _3D_FEATURES}, sanitize)
 
 
-def get_correlation_measurements(sanitize: bool = True) -> dict[str, Callable]:
-    """Correlation/colocalization measurement functions (see ``sanitize`` above)."""
+def get_correlation_measurements(*, sanitize: bool = True) -> dict[str, Callable]:
+    """Return the correlation and colocalization measurement functions.
+
+    ``sanitize`` works as in :func:`get_core_measurements`.
+    """
     return _maybe_sanitize(_dispatch("correlation"), sanitize)
 
 

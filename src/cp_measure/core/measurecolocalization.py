@@ -1,4 +1,4 @@
-"""
+r"""
 MeasureColocalization
 =====================
 
@@ -91,10 +91,6 @@ import scipy.stats
 from cp_measure._precision import Precision, promote_float_pixels, validate_precision
 from cp_measure.primitives.shapes import each_volume, per_image_pair_batch
 
-M_IMAGES = "Across entire image"
-M_OBJECTS = "Within objects"
-M_IMAGES_AND_OBJECTS = "Both"
-
 M_FAST = "Fast"
 M_FASTER = "Faster"
 M_ACCURATE = "Accurate"
@@ -102,42 +98,14 @@ M_ACCURATE = "Accurate"
 NEGATIVE_LABELS = "Costes labels must be nonnegative"
 OUTSIDE_UNIT = "Costes expects normalized pixels in [0, 1]; check scale_max"
 
-"""Feature name format for the correlation measurement"""
-# Modified Correlation-Pearson
+# CellProfiler calls the Pearson feature Correlation_Correlation.
 F_CORRELATION_FORMAT = "Correlation_Pearson"
-
-"""Feature name format for the slope measurement"""
 F_SLOPE_FORMAT = "Correlation_Slope"
-
-"""Feature name format for the overlap coefficient measurement"""
 F_OVERLAP_FORMAT = "Correlation_Overlap"
-
-"""Feature name format for the Manders Coefficient measurement"""
 F_K_FORMAT = "Correlation_K"
-
-"""Feature name format for the Manders Coefficient measurement"""
-F_KS_FORMAT = "Correlation_KS"
-
-"""Feature name format for the Manders Coefficient measurement"""
 F_MANDERS_FORMAT = "Correlation_Manders"
-
-"""Feature name format for the RWC Coefficient measurement"""
 F_RWC_FORMAT = "Correlation_RWC"
-
-"""Feature name format for the Costes Coefficient measurement"""
 F_COSTES_FORMAT = "Correlation_Costes"
-
-
-"""
-thr : int or float, optional
-    Set threshold as percentage of maximum intensity for the images (default 15).
-    You may choose to measure colocalization metrics only for those pixels above
-    a certain threshold. Select the threshold as a percentage of the maximum intensity
-    of the above image [0-99].
-    This value is used by the Overlap, Manders, and Rank Weighted Colocalization
-    measurements.
-
-"""
 
 
 # ---------------------------------------------------------------------------
@@ -479,19 +447,6 @@ def _iter_label_pixels(
 # ---------------------------------------------------------------------------
 
 
-def extract_pixels(
-    pixels_1: NDArray[numpy.floating],
-    pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
-) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray]:
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
-    labels = mask.astype(numpy.uint32)[mask]
-    labels.setflags(write=False)
-    lrange = numpy.arange(labels.max(), dtype=numpy.int32) + 1
-    return fi, si, labels, lrange
-
-
 def get_correlation_pearson_ind(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
@@ -824,23 +779,6 @@ def _bisection_search(
     thr_fi_c = (valid - 1) / scale_max
     thr_si_c = (a * thr_fi_c) + b
     return float(thr_fi_c), float(thr_si_c), None
-
-
-# MODIFIED: This reproduces the behaviour of the block at
-#  https://github.com/cellprofiler/CellProfiler/blob/450abdc2eaa0332cb6d1d4aaed4bf0a4b843368d/src/subpackages/core/cellprofiler_core/image/abstract_image/file/_file_image.py#L396-L405
-def infer_scale(data: numpy.ndarray) -> int:
-    if data.dtype in [numpy.int8, numpy.uint8]:
-        scale = 255
-    elif data.dtype in [numpy.int16, numpy.uint16]:
-        scale = 65535
-    elif data.dtype == numpy.int32:
-        scale = 2**32 - 1
-    elif data.dtype == numpy.uint32:
-        scale = 2**32
-    else:
-        scale = 1
-
-    return scale
 
 
 # ---------------------------------------------------------------------------

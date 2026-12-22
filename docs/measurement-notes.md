@@ -294,7 +294,7 @@ existing CellProfiler results. See [#22](https://github.com/afermg/cp_measure/is
 and the `get_radial_distribution` docstrings for input and binning requirements.
 
 To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
-`center_tie_break="global_quicksort"` and `accumulation_dtype="input"` to
+`center_tie_break="global_quicksort"` and `precision="input"` to
 `get_radial_distribution`, or set both in `radial_distribution_params` in
 `make_featurizer_config`. The first option changes only tied-center selection;
 the second preserves float32 accumulation for float32 images. Use the original

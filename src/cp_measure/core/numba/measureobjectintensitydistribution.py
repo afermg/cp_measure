@@ -26,6 +26,7 @@ import numpy
 import scipy.ndimage
 from numpy.typing import NDArray
 
+from cp_measure._precision import Precision
 from cp_measure.core.measureobjectintensitydistribution import (
     MF_FRAC_AT_D,
     MF_MEAN_FRAC,
@@ -123,7 +124,7 @@ def get_radial_distribution(
     maximum_radius: int = 100,
     *,
     center_tie_break: str = "first",
-    accumulation_dtype: str = "float64",
+    precision: Precision = "float64",
 ):
     """Radial intensity distribution (FracAtD / MeanFrac / RadialCV) per object.
 
@@ -134,7 +135,7 @@ def get_radial_distribution(
     ``bin_count`` must be a non-negative integer. Intensities are accumulated in
     float64. For unscaled bins with zero or NaN radius, nonempty measured entries
     use the NumPy reference and inherit its result or exception.
-    ``center_tie_break="global_quicksort"`` or ``accumulation_dtype="input"``
+    ``center_tie_break="global_quicksort"`` or ``precision="input"``
     uses the full-field NumPy implementation. Use both to match CellProfiler
     4.2.8; see the NumPy docstring for input and center selection details.
     """
@@ -146,7 +147,7 @@ def get_radial_distribution(
             bin_count,
             maximum_radius,
             center_tie_break=center_tie_break,
-            accumulation_dtype=accumulation_dtype,
+            precision=precision,
         )
     )
 
@@ -159,12 +160,12 @@ def _radial_distribution_blocks(
     maximum_radius=100,
     *,
     center_tie_break="first",
-    accumulation_dtype="float64",
+    precision="float64",
 ):
     """:func:`get_radial_distribution` before the dict step: each measured 2D
     result is ``(names, (features, objects) array)`` (the featurizer's form). The
     NumPy fallback and 3D volumes give dicts, as :func:`get_radial_distribution`."""
-    if center_tie_break != "first" or accumulation_dtype != "float64":
+    if center_tie_break != "first" or precision != "float64":
         return _numpy_radial_distribution(
             labels,
             pixels,
@@ -172,7 +173,7 @@ def _radial_distribution_blocks(
             bin_count=bin_count,
             maximum_radius=maximum_radius,
             center_tie_break=center_tie_break,
-            accumulation_dtype=accumulation_dtype,
+            precision=precision,
         )
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and numpy.ndim(labels) == 3 and labels.shape[0] != 1:

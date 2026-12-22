@@ -862,7 +862,7 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _Fused | None:
     if not _numba_measures(funcs, "core"):
         return None
     shape, radial = config["zernike_params"], config["radial_zernikes_params"]
-    if set(shape) - {"zernike_numbers", "legacy_boundary"} or set(radial) - {
+    if set(shape) - {"zernike_degree", "legacy_boundary"} or set(radial) - {
         "zernike_degree",
         "legacy_boundary",
     }:
@@ -872,8 +872,8 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _Fused | None:
     degree, legacy = radial["zernike_degree"], radial["legacy_boundary"]
     # Same type too: a float degree must fail in shape Zernike as it does alone.
     if (
-        type(shape["zernike_numbers"]) is not type(degree)
-        or shape["zernike_numbers"] != degree
+        type(shape["zernike_degree"]) is not type(degree)
+        or shape["zernike_degree"] != degree
         or shape["legacy_boundary"] != legacy
     ):
         return None

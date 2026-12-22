@@ -1,4 +1,4 @@
-""" "
+"""
 Utilities reused in multiple measurements.
 """
 
@@ -21,17 +21,6 @@ def _ensure_np_array(value):
     return numpy.array([value]) if numpy.isscalar(value) else numpy.array(value)
 
 
-def _ensure_np_scalar(value):
-    return value if numpy.isscalar(value) else numpy.array(value).squeeze()
-
-
-def get_test_pixels_mask():
-    pixels = numpy.random.randint(100, size=64**2).reshape((64, 64))
-    mask = numpy.zeros_like(pixels, dtype=bool)
-    mask[2:-3, 2:-3] = True
-    return pixels, mask
-
-
 def masks_to_ijv(masks: numpy.ndarray) -> numpy.ndarray:
     """
     input: 2d integer label array
@@ -41,18 +30,6 @@ def masks_to_ijv(masks: numpy.ndarray) -> numpy.ndarray:
     v = masks[i, j]
     order = numpy.argsort(v, kind="stable")
     return numpy.column_stack((i[order], j[order], v[order])).astype(int, copy=False)
-
-
-def labels_to_binmasks(masks: numpy.ndarray) -> numpy.ndarray:
-    """
-    Convert a label matrix to a boolean masks.
-
-    Returns a list of binary masks.
-    """
-    labels = numpy.arange(
-        1, int(masks.max()) + 1
-    )  # contiguous 1..N (see cp_measure._sanitize)
-    return masks == labels.reshape((-1,) + (1,) * masks.ndim)
 
 
 def get_zernike_indexes(limit: int = 10) -> NDArray[numpy.intc]:
@@ -100,7 +77,6 @@ _UNIT_DISK_EDGE = 1.0 + 1e-9
 
 def _zernike_coords(
     masks: NDArray[numpy.integer],
-    enclosing_circle=_hull.minimum_enclosing_circle,
 ) -> tuple[
     NDArray[numpy.integer],
     NDArray[numpy.bool_],
@@ -113,16 +89,15 @@ def _zernike_coords(
     Returns ``(seg, keep, ym, xm, radii)``: the 0-based object index of each foreground
     pixel, the foreground mask, the pixels' row/column offsets from their object's
     enclosing-circle centre divided by its radius, and the ``(n,)`` radii. No full
-    ``(H, W)`` coordinate grid is materialised. Shared by the numpy and numba backends;
-    ``enclosing_circle(masks, labels) -> (centers, radii)`` defaults to
-    CellProfiler's (:func:`cp_measure._hull.minimum_enclosing_circle`); the numba
-    backend passes its own.
+    ``(H, W)`` coordinate grid is materialised. The enclosing circle is CellProfiler's
+    (:func:`cp_measure._hull.minimum_enclosing_circle`). The numba backend calls
+    ``_zernike_coords`` only for ``legacy_boundary=True``.
     """
     # Contiguous 1..N contract: segment index is label - 1, so the label->index lookup is a
     # plain arange. masks.max() raises on a size-0 array, so guard it.
     n = 0 if masks.size == 0 else int(masks.max())
     lut = numpy.arange(-1, n)  # lut[0] = -1 (background); lut[label] = label - 1
-    centers, radii = enclosing_circle(masks, numpy.arange(1, n + 1))
+    centers, radii = _hull.minimum_enclosing_circle(masks, numpy.arange(1, n + 1))
     radii = numpy.asarray(radii, dtype=float)
     if n == 0:  # before the lut gather, which needs integer labels
         empty = numpy.zeros(0)

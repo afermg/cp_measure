@@ -337,6 +337,41 @@ def test_numba_accepts_numpy_keyword_names(family):
 
 
 @requires_numba
+@pytest.mark.parametrize("family", CORE)
+def test_numba_signature_matches_numpy(family):
+    """Both backends take the same parameters, in the same order, kinds and defaults."""
+
+    def params(fn):
+        return [(p.name, p.kind, p.default) for p in signature(fn).parameters.values()]
+
+    set_accelerator("numba")
+    numba_params = params(get_core_measurements(sanitize=False)[family])
+    numpy_params = params(NUMPY_FUNCTIONS[family])
+    if family == "granularity":
+        # Numba keeps ``masks`` as a deprecated alias of ``mask``. The alias comes
+        # last and gives ``mask`` and ``pixels`` a ``None`` default.
+        assert numba_params.pop()[0] == "masks"
+        for i in (0, 1):
+            numba_params[i] = (*numba_params[i][:2], numpy_params[i][2])
+    assert numba_params == numpy_params
+
+
+@pytest.mark.parametrize(
+    ("family", "old_name", "value"),
+    [
+        ("radial_distribution", "accumulation_dtype", "input"),
+        ("zernike", "zernike_numbers", 4),
+    ],
+)
+def test_renamed_keyword_is_rejected(accelerator, family, old_name, value):
+    """A keyword renamed in 0.5.0 fails like any unknown keyword."""
+    masks, pixels, _ = scene(0)
+    measure = get_core_measurements()[family]
+    with pytest.raises(TypeError, match=old_name):
+        measure(masks, pixels, **{old_name: value})
+
+
+@requires_numba
 def test_numba_granularity_masks_keyword_is_deprecated():
     masks, pixels, _ = scene(0)
     set_accelerator("numba")
@@ -379,10 +414,15 @@ def test_default_backend_is_numba_when_installed():
 
 
 def test_numba_selected_but_absent_raises(monkeypatch):
-    monkeypatch.setattr(cp_measure._detect, "HAS_NUMBA", False)
-    set_accelerator("numba")
+    monkeypatch.setattr(cp_measure, "HAS_NUMBA", False)
     with pytest.raises(RuntimeError, match="numba is not installed"):
-        get_core_measurements()
+        set_accelerator("numba")
+
+
+@pytest.mark.parametrize("backend", ["jax", "fastest"])
+def test_unimplemented_accelerators_are_rejected(backend):
+    with pytest.raises(ValueError, match="unknown accelerator"):
+        set_accelerator(backend)
 
 
 # Objects of 5, 6, 1, 2 and 3 pixels (odd and even counts, ties) and the
