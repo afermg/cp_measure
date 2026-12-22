@@ -380,8 +380,7 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
             c22, c11, c12, varies2[k], varies1[k]
         )
         if not (np.isfinite(tff) and np.isfinite(tss)):
-            # A NaN or +inf pixel: undefined, not the zero of an empty selection.
-            m1[k] = m2[k] = np.nan
+            m1[k] = m2[k] = np.nan  # as in coloc_per_object
             if compute_rwc:
                 rwc1[k] = rwc2[k] = np.nan
         elif n_comb > 0:

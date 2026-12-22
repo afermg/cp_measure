@@ -67,20 +67,16 @@ def spatial_moments_2d(
     (``moments-p-q`` etc.); ``normalized`` is NaN where ``p + q < 2`` (skimage convention).
     """
     # Contiguous 1..N (see cp_measure._sanitize): find_objects index i is label i + 1.
-    boxes = list(enumerate(scipy.ndimage.find_objects(labels), 1))
+    boxes = scipy.ndimage.find_objects(labels)
     if not boxes:
         empty = numpy.zeros((0, _ORDER, _ORDER))
         return empty, empty, empty, numpy.zeros((0, 7))
-    heights = numpy.array([box[0].stop - box[0].start for _, box in boxes])
-    widths = numpy.array([box[1].stop - box[1].start for _, box in boxes])
+    sizes = numpy.array([[side.stop - side.start for side in box] for box in boxes])
     raw = numpy.empty((len(boxes), _ORDER, _ORDER))
     central = numpy.empty_like(raw)
-    for chunk in _stack_chunks(heights, widths):
+    for chunk in _stack_chunks(*sizes.T):
         raw[chunk], central[chunk] = _stacked_moments(
-            labels,
-            [boxes[i] for i in chunk],
-            heights[chunk].max(),
-            widths[chunk].max(),
+            labels, boxes, chunk, *sizes[chunk].max(0)
         )
     return raw, central, *normalized_and_hu(central)
 
@@ -88,11 +84,9 @@ def spatial_moments_2d(
 def _stack_chunks(
     heights: NDArray[numpy.integer], widths: NDArray[numpy.integer]
 ) -> list[NDArray[numpy.intp]]:
-    """Object indices in groups, each measured as one padded mask stack: one group
-    for an image whose stack holds at most ``_STACK_ELEMENTS``. Otherwise largest
-    boxes first, closing a group before it passes that size or is more than half
-    padding, so one large object does not pad every small one to its size. A box
-    above the budget is measured alone."""
+    """Object indices in groups, each measured as one padded mask stack. One group
+    if it holds at most ``_STACK_ELEMENTS``; otherwise largest boxes first, closing
+    a group before it passes that size or is more than half padding."""
     count = len(heights)
     if count * heights.max() * widths.max() <= _STACK_ELEMENTS:
         return [numpy.arange(count)]
@@ -115,13 +109,13 @@ def _stack_chunks(
     return chunks
 
 
-def _stacked_moments(labels, boxes, height, width):
-    """``(raw, central)`` moments of the objects in ``boxes``, as ``(label, slices)``."""
+def _stacked_moments(labels, boxes, chunk, height, width):
+    """``(raw, central)`` moments of the objects ``chunk`` (indices into ``boxes``)."""
     # Stack each object's bounding-box mask into (n, H, W), padded to the largest box;
     # moments are taken in each object's local (bounding-box) frame, exactly as regionprops.
-    masks = numpy.zeros((len(boxes), height, width))
-    for i, (label, sl) in enumerate(boxes):
-        box = labels[sl] == label
+    masks = numpy.zeros((len(chunk), height, width))
+    for i, k in enumerate(chunk):
+        box = labels[boxes[k]] == k + 1
         masks[i, : box.shape[0], : box.shape[1]] = box
 
     rows = numpy.arange(height, dtype=float)

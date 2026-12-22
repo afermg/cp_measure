@@ -163,8 +163,7 @@ def _haralick_13(cmat, occ_i, occ_j, nocc, fm1, T, out, d):
     for k in range(fm1):
         vx += (k - ux) * (k - ux) * px[k]
     # Covariance and the sum variance are summed about their means: the raw
-    # moments minus the squared mean cancel on a low-contrast object (a 5e-4
-    # relative error in Correlation for one pixel a grey level off).
+    # moments minus the squared mean cancel on a low-contrast object.
     covariance = 0.0
     for t in range(nocc):
         i = occ_i[t]

@@ -13,6 +13,7 @@ from conftest import (
     assert_results_equal,
     featurizer_config,
     forbid,
+    get_rng,
     requires_numba,
 )
 
@@ -493,7 +494,7 @@ def test_values_are_float64_arrays(coloc, name, objects):
 
 def _generate_spoiled_objects(value):
     """Two channels and two objects; ``value`` replaces one pixel of object 1."""
-    first, second = np.random.default_rng(3).random((2, 8, 8))
+    first, second = get_rng(3).random((2, 8, 8))
     masks = np.repeat([1, 2], 4)[:, None].repeat(8, 1).astype(np.int32)
     spoiled = first.copy()
     spoiled[0, 0] = value
@@ -531,16 +532,13 @@ def test_non_finite_pixel_is_undefined_in_the_featurizer(accelerator, value):
 def test_pearson_is_nan_when_a_variance_underflows(coloc):
     """A channel that varies below float64 resolution has zero variance: r is
     undefined, not the 1.0 of an infinity clipped into range."""
-    first = np.random.default_rng(0).random((8, 8))
+    first = get_rng(0).random((8, 8))
     masks = np.ones(first.shape, np.int32)
     got = coloc.get_correlation_pearson(first, first * 1e-170, masks)
     assert np.isnan(got["Correlation_Pearson"][0])
     assert got["Correlation_Slope"][0] == pytest.approx(1e-170)
-    assert np.isnan(
-        coloc.get_correlation_pearson(first * 1e-170, first, masks)[
-            "Correlation_Slope"
-        ][0]
-    )
+    swapped = coloc.get_correlation_pearson(first * 1e-170, first, masks)
+    assert np.isnan(swapped["Correlation_Slope"][0])
 
 
 @pytest.mark.parametrize("name", NAMES)

@@ -145,12 +145,6 @@ def _percentage_threshold(
     return (thr / 100) * values.max(keepdims=True)
 
 
-def _thresholds_defined(tff, tss) -> bool:
-    """False for an object with a NaN or +inf pixel: its thresholds, and so its
-    thresholded coefficients, are undefined (not the zero of an empty selection)."""
-    return bool(numpy.isfinite(tff) and numpy.isfinite(tss))
-
-
 def _manders_pair(
     fi: NDArray[numpy.floating],
     si: NDArray[numpy.floating],
@@ -161,7 +155,8 @@ def _manders_pair(
     fi, si = promote_float_pixels(fi, precision), promote_float_pixels(si, precision)
     tff = _percentage_threshold(fi, thr, precision)
     tss = _percentage_threshold(si, thr, precision)
-    if not _thresholds_defined(tff, tss):
+    # A NaN or +inf pixel: undefined, not the zero of an empty selection.
+    if not (numpy.isfinite(tff) and numpy.isfinite(tss)):
         return numpy.nan, numpy.nan
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():
@@ -186,7 +181,7 @@ def _overlap_pair(
     fi, si = promote_float_pixels(fi, precision), promote_float_pixels(si, precision)
     tff = _percentage_threshold(fi, thr, precision)
     tss = _percentage_threshold(si, thr, precision)
-    if not _thresholds_defined(tff, tss):
+    if not (numpy.isfinite(tff) and numpy.isfinite(tss)):  # as in _manders_pair
         return numpy.nan, numpy.nan, numpy.nan
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():
@@ -243,7 +238,7 @@ def _rwc_pair(
 
     tff = _percentage_threshold(fi, thr, precision)
     tss = _percentage_threshold(si, thr, precision)
-    if not _thresholds_defined(tff, tss):
+    if not (numpy.isfinite(tff) and numpy.isfinite(tss)):  # as in _manders_pair
         return numpy.nan, numpy.nan
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():

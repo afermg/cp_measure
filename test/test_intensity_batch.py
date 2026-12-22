@@ -212,9 +212,8 @@ def test_negative_labels_in_a_volume_are_background():
     masks, pix = _batch([3])
     mask, image = np.repeat(masks[0][None], 4, 0), np.repeat(pix[0][None], 4, 0)
     expected = get_intensity(mask, image)
-    mask = mask.copy()
+    assert expected["Intensity_IntegratedIntensityEdge"].size
     mask[0, 0, :2] = -1
-    assert not expected["Intensity_IntegratedIntensityEdge"].size == 0
     got = get_intensity(mask, image)
     for key in expected:
         np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
