@@ -56,7 +56,7 @@ By default the registries relabel non-contiguous IDs for you. With `sanitize=Fal
 | `rwc`                 | MeasureColocalization              | Rank-weighted colocalization                                              | `thr`, `rank_scope`                                             |
 | `neighbors`           | MeasureObjectNeighbors             | Neighbor counts and distances between objects                             | `distance_method`, `distance`                                   |
 
-`granularity` and every colocalization family except `pearson` also take `precision`. `"float64"` widens float16 and float32 pixels before the calculation. `"input"` does not, and it is the default except for `costes`.
+`granularity` and every colocalization family except `pearson` also take `precision`. `"float64"` widens float16 and float32 pixels before the calculation. `"input"` uses the backend’s usual arithmetic and is the default except for `costes`. For the Numba float16 exception, see [Granularity intermediate precision](https://github.com/afermg/cp_measure/blob/main/docs/measurement-notes.md#granularity-intermediate-precision).
 
 ## 2D and 3D
 

@@ -337,7 +337,7 @@ without changing the genuinely undefined or zero-denominator conventions.
 
 ## Granularity precision option
 
-Granularity accepts the same keyword-only `precision` option. The default `"input"` keeps the input dtype through the background steps in both backends, as described under [Granularity intermediate precision](#granularity-intermediate-precision). It does not promise CellProfiler parity.
+Granularity accepts the same keyword-only `precision` option. The default `"input"` uses each backend’s usual arithmetic. For 2D float16 input, Numba widens to float64 at `subsample_size=1`; image subsampling requires `precision="float64"`. See [Granularity intermediate precision](#granularity-intermediate-precision). This setting does not promise CellProfiler parity.
 
 With `precision="float64"`, both backends widen float16/float32 inputs before the first resampling, background morphology, interpolation or subtraction. This is not a final-output cast. The option also reaches the NumPy 3D fallback. Original dimensional dispatch, singleton-axis undefined spectra, and integer-pixel handling are unchanged. No new shape-validation policy is bundled here.
 
