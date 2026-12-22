@@ -1,6 +1,6 @@
 # Differences from CellProfiler
 
-Our comparison target is [CellProfiler main at `f4f7a371`](https://github.com/CellProfiler/CellProfiler/commit/f4f7a37159ba22f52ce7347253445c92a6a8814e), not the moving `main` branch. Use that exact revision when reproducing a difference. The [reproducibility repository](https://github.com/broadinstitute/cp_measure-reproducibility) tracks reference data, environments and measured agreement.
+Our comparison target is [CellProfiler main at `f4f7a371`](https://github.com/CellProfiler/CellProfiler/commit/f4f7a37159ba22f52ce7347253445c92a6a8814e), not the moving `main` branch. Use that exact revision when reproducing a difference.
 
 You need the page only when you compare or combine cp_measure output with CellProfiler output, e.g. JUMP profiles. If all your profiles come from cp_measure, keep the defaults and scale your images as described in [Inputs](#inputs). Don't mix columns from the two tools in one profile.
 
