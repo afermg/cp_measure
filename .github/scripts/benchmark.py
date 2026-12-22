@@ -126,7 +126,7 @@ def _time(fn, args) -> dict:
 def run(out_path: str, accelerator: str | None = None):
     import cp_measure
 
-    # Always explicit: with numba installed, the default backend is numba.
+    # Always set the backend, because numba is the default when it is installed.
     cp_measure.set_accelerator(accelerator)
     funcs = _functions()
     cells, results = [], {name: {} for name, _, _ in funcs}

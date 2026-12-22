@@ -78,8 +78,8 @@ warn_unused_ignores = true
 files = ["src/cp_measure/core"]
 
 [tool.uv]
-# scverse-doc needs markdown-it-py >= 4 and pytest-markdown-docs needs < 4, so
-# the two extras are resolved separately and cannot be installed together.
+# scverse-doc needs markdown-it-py >= 4 and pytest-markdown-docs needs < 4.
+# The two extras are therefore resolved separately and cannot be installed together.
 conflicts = [[{extra = "docs"}, {extra = "test"}]]
 
 [dependency-groups]

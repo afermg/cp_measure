@@ -17,7 +17,7 @@ On `11cfe75` all eight 3D core/correlation families already use some compiled wo
 | RWC          | Per-object ranks over voxels, not per plane; default object scope.                                                                                                                                                   |     7.92 |     1.94 |  7.22 |     90 / 195 |
 | Costes       | Compiled default Faster object-scope search (#62, #163); float64 precision, scale 255. Other modes/settings are not measured.                                                                                        |    17.58 |     5.99 | 19.21 |     90 / 261 |
 
-Radial distribution, radial Zernikes, shape Zernikes and Feret have **no multi-slice measurement**. Their 2D/singleton-plane kernels and batch throughput are not 3D evidence. Size/shape also switches to planar semantics for Z=1. Multimask measurements use a separate, accelerator-independent registry (neighbors supports volumes); excluded from these backend comparisons.
+Radial distribution, radial Zernikes, shape Zernikes and Feret have **no multi-slice measurement**. Their 2D/singleton-plane kernels and batch throughput are not 3D evidence. Size/shape also switches to planar semantics for Z=1. Multimask measurements use a separate, accelerator-independent registry (neighbors supports volumes). The backend comparisons exclude them.
 
 ## Target: intensity inner edges
 

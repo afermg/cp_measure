@@ -83,7 +83,7 @@ jobs:
       - name: Build docs
         run: nox -s docs
       - name: Use the checked-out demo file
-        # Keeps the examples from downloading it.
+        # Copy the checked-out demo file so the examples do not download it.
         run: mkdir -p ~/.cache/cp_measure && cp docs/_static/cpm_demo_v1.npz ~/.cache/cp_measure/
       - name: Run code examples
         run: nox -s examples

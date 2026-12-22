@@ -114,7 +114,7 @@ existing scope difference is not changed by this patch.
 `radial_cp428/` holds outputs of the MeasureObjectIntensityDistribution module of
 CellProfiler 4.2.8 for seven small cases (`border`, `empty`, `negative`,
 `nonfinite`, `single_pixel`, `tied_disconnected` and `zero`), each with scaled
-and unscaled bins. Every `.npz` file stores the labels, the pixels,
+and unscaled bins. Every case `.npz` file stores the labels, the pixels,
 CellProfiler's distance map and object centers, and its `RadialDistribution_*`
 values. `sorts.npz` stores arrays with tied values and the order the reference
 NumPy sorted them in. `provenance.json` records the Python and package versions

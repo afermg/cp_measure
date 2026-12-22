@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import numpy
 
-# Pinned to the commit that added the file, so a release keeps working if the file moves.
+# The URL points to the commit that added the file, so a release keeps working if the file moves.
 _DEMO_URL = "https://raw.githubusercontent.com/afermg/cp_measure/67786828bf2387b19d44cf75b5e33a1fa7a67f07/docs/_static/cpm_demo_v1.npz"
 _DEMO_TIMEOUT = 30  # seconds without a response before the download fails
 

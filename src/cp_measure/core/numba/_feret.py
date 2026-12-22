@@ -7,8 +7,8 @@ smallest and largest gap between opposite sides of that hull.
 
 Replaces :func:`cp_measure.core.measureobjectsizeshape.get_feret` when the Numba
 accelerator is selected. The NumPy implementation builds the hulls with
-:func:`cp_measure._hull.convex_hulls`. This implementation uses only boundary pixels:
-removing interior pixels cannot change the convex hull.
+:func:`cp_measure._hull.convex_hulls`. The numba implementation uses only boundary
+pixels, because removing interior pixels cannot change the convex hull.
 
 The Numba kernel marks pixels touching a different label or the image edge,
 then emits their ``(row, column, label)`` coordinates in label order and row-major

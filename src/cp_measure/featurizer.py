@@ -125,7 +125,7 @@ def _check_unique(columns: list[str]) -> None:
 def _batch_results(
     results: list, size: int, *, expected_rows: int | None = None
 ) -> list[tuple]:
-    """Group results without copying their arrays; reject incomplete rows."""
+    """Group results without copying their arrays, and reject incomplete rows."""
     if size < 1:
         raise ValueError("batch size must be positive")
     if expected_rows is not None and len(results) != size * expected_rows:
@@ -569,7 +569,8 @@ def featurize(
         With ``is_3d=True``, all five axes are required. Batch size and spatial
         dimensions must match the image exactly; no axes are broadcast.
     config : dict, optional
-        As :func:`make_featurizer_config`; defaults to ``make_featurizer_config()``.
+        A configuration as built by :func:`make_featurizer_config`, which is also
+        the default.
     is_3d : bool, default False
         Declare 3-D input (adds the ``Z`` axis). Rank is validated against this.
     image_ids : list, optional

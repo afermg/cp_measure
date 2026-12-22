@@ -5,11 +5,11 @@ skimage operations the numpy baseline uses. ``nogil`` lets the batch path run im
 on a thread pool (:func:`cp_measure.primitives.parallel.map_images`); every kernel
 allocates its own outputs and only reads its inputs, so concurrent calls are safe.
 
-- :func:`_disk_reduce` — greyscale disk min/max via
+- :func:`_disk_reduce`: greyscale disk min/max via
   a **row-decomposed van-Herk/Gil-Werman (VHG)** sliding 1-D min/max over the
   ``2r+1`` disk rows (``O(r·HW)``), matching ``skimage.morphology.erosion/dilation``
   with a ``disk(radius)`` footprint (used once for background opening).
-- :func:`_plus_reduce` — 5-tap (disk(1)/cross)
+- :func:`_plus_reduce`: 5-tap (disk(1)/cross)
   min/max, matching ``skimage`` with a ``disk(1)`` footprint (the per-iteration
   erosion + the dilation used inside reconstruction).
 - :func:`reconstruction_by_dilation_2d` — morphological reconstruction by dilation
@@ -221,8 +221,8 @@ def bilinear_resample_2d(image, rows, cols, factor_y, factor_x, divide, clamp=Fa
 @njit(cache=True, nogil=True)
 def _disk_opening(image, radius):
     """Greyscale opening by ``disk(radius)`` in ``image``'s dtype, as a
-    :func:`_disk_reduce` minimum then maximum cast back (exactly: the
-    extrema are input values)."""
+    :func:`_disk_reduce` minimum then maximum cast back, which is exact because
+    the extrema are input values."""
     H, W = image.shape
     out = np.empty((H, W), image.dtype)
     if radius <= 0:
@@ -690,8 +690,8 @@ def _pad_edge_3d(a, r):
 @njit(cache=True, nogil=True)
 def _ball_opening(image, radius):
     """Greyscale opening by ``ball(radius)`` in ``image``'s dtype, as a
-    :func:`_ball_reduce` minimum then maximum cast back (exactly: the
-    extrema are input values)."""
+    :func:`_ball_reduce` minimum then maximum cast back, which is exact because
+    the extrema are input values."""
     out = np.empty(image.shape, image.dtype)
     if radius <= 0:
         out[:] = image

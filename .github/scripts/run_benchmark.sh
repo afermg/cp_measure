@@ -18,8 +18,8 @@ BENCH="$HEAD_DIR/.github/scripts/benchmark.py"
 mkdir -p "$OUT"
 trap 'git worktree remove --force "$WORK/main" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
-# Detect whether this PR targets the numba backend: does it touch a numba implementation, the shared
-# primitives, the dispatch registry or the featurizer? If so, install [numba] on both venvs and add a numba head-vs-main pass below.
+# A PR targets the numba backend if it touches a numba implementation, the shared primitives,
+# the dispatch registry or the featurizer. If so, install [numba] on both venvs and add a numba head-vs-main pass below.
 git fetch --no-tags origin main
 BASE="$(git merge-base HEAD origin/main || echo origin/main)"
 NUMBA=0

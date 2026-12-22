@@ -2,8 +2,8 @@
 
 One pass-set over the per-object value blocks produced by
 :func:`cp_measure.primitives._segment_numba.flatten_pairs_grouped` yields these
-colocalization features — Pearson correlation + slope, Manders M1/M2,
-Overlap + K1/K2, and (optionally) the rank-weighted RWC1/RWC2 — for all objects.
+colocalization features for all objects: Pearson correlation + slope, Manders
+M1/M2, Overlap + K1/K2, and (optionally) the rank-weighted RWC1/RWC2.
 
 The math is the per-object reduction of
 :mod:`cp_measure.core.measurecolocalization`, where each reference ``_ind`` call
