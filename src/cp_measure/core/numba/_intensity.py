@@ -13,8 +13,8 @@ MAD come from a histogram of the object's values: only the bins that hold the ra
 read are sorted.
 
 Column order matches ``_intensity_volume``'s ``measurement_names`` (16 base, then 5
-edge). 3D volumes stay on the serial path, which takes its quartiles, median and MAD
-from the same histogram (:func:`segment_order_stats`).
+edge). Volumes with several slices are measured by ``_intensity_volume``, which takes
+its quartiles, median and MAD from the same histogram (:func:`segment_order_stats`).
 """
 
 import numpy as np

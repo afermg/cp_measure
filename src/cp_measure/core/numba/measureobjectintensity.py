@@ -1,10 +1,11 @@
 """Numba-backed MeasureObjectIntensity.
 
 Drop-in for :func:`cp_measure.core.measureobjectintensity.get_intensity`,
-producing the identical dict of features for 2D and 3D input. 2D images use the kernel
-in :mod:`cp_measure.core.numba._intensity`: one row-run layout per mask, shared by the
-images measured with it, and quartiles read from a histogram of each object's values.
-3D volumes use the flat segment kernels of :mod:`cp_measure.primitives`. The max
+producing the identical dict of features for 2D and 3D input. Single planes (2D images
+and volumes with one Z slice) use the kernel in :mod:`cp_measure.core.numba._intensity`:
+one row-run layout per mask, shared by the images measured with it, and quartiles read
+from a histogram of each object's values. Volumes with several slices use the flat
+segment kernels of :mod:`cp_measure.primitives` and the same histogram. The max
 position uses a deterministic ``>=``-last rule that is bit-identical to
 ``scipy.ndimage.maximum_position`` on real (tie-free) data; only exact-value ties can
 differ (scipy's tie pick is quicksort-dependent and not stable across numpy versions).
@@ -230,7 +231,8 @@ def _intensity_volume(
     ieee_zero_mass: bool = False,
     indexed_maximum: bool = False,
 ) -> dict[str, NDArray[numpy.floating]]:
-    """Intensity features for one ``(Z, Y, X)`` volume (a 2D image is ``Z == 1``).
+    """Intensity features for one ``(Z, Y, X)`` volume. The 2D kernel gives the
+    same values for a single plane.
 
     ``masks`` is a labeled array where 0 is background and its shape matches
     ``pixels``.
