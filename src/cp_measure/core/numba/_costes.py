@@ -614,6 +614,14 @@ def _linear(g1, g2, lo, hi, a, b, scale, accurate, defer):
             if r <= 0:
                 break
             cur = _next_candidate(cur, r, accurate, i_step)
+            if a > 0:
+                # The count, and with it r and the step, stay until cur drops below
+                # the largest entry key it includes: those candidates only step.
+                floor = tab[1][cnt - 1]
+                while cur > i_step and cur >= floor:
+                    thr_fi_c = cur
+                    thr_si_c = a * cur + b
+                    cur = _next_candidate(cur, r, accurate, i_step)
     return thr_fi_c, thr_si_c, SEARCHED
 
 
