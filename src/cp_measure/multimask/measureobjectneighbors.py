@@ -1,5 +1,6 @@
 """Measure adjacency and centroid distances for labeled objects."""
 
+import itertools
 from typing import Literal
 
 import numpy
@@ -168,21 +169,22 @@ def _disk(radius: float) -> NDArray:
 
 
 def _outline(labels: NDArray) -> NDArray:
-    """Labels on object outlines, as ``centrosome.outline.outline``: pixels with an
-    8-neighbor of another value along the first two axes, and every pixel on the
-    edges of those axes. Other pixels are 0."""
+    """Labels on object outlines, i.e. pixels with a neighbor of another value (8
+    neighbors in 2D, 26 in 3D) and every pixel on a face of the array. Other pixels
+    are 0. In 2D this is ``centrosome.outline.outline``, which in 3D compares
+    along the first two axes only."""
     different = numpy.zeros(labels.shape, bool)
-    for a, b in (
-        ((slice(1, None),), (slice(None, -1),)),
-        ((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
-        ((slice(1, None), slice(1, None)), (slice(None, -1), slice(None, -1))),
-        ((slice(1, None), slice(None, -1)), (slice(None, -1), slice(1, None))),
-    ):
+    offsets = list(itertools.product((-1, 0, 1), repeat=labels.ndim))
+    # The second half of the offsets mirrors the first, so it covers every pair.
+    for offset in offsets[len(offsets) // 2 + 1 :]:
+        a = tuple(slice(max(step, 0), min(step, 0) or None) for step in offset)
+        b = tuple(slice(max(-step, 0), min(-step, 0) or None) for step in offset)
         changed = labels[a] != labels[b]
         different[a] |= changed
         different[b] |= changed
-    different[0] = different[-1] = True
-    different[:, 0] = different[:, -1] = True
+    for axis in range(labels.ndim):
+        faces = numpy.moveaxis(different, axis, 0)
+        faces[0] = faces[-1] = True
     return numpy.where(different, labels, 0).astype(labels.dtype)
 
 

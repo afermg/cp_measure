@@ -198,6 +198,21 @@ def test_neighbors_3d_touching_is_reciprocal(axis):
     )
 
 
+@pytest.mark.parametrize("axis", range(3))
+def test_neighbors_3d_percent_touching_is_the_same_along_every_axis(axis):
+    # Two 8x8x8 cubes fill the volume and meet along ``axis``. Each has an outline
+    # of 8**3 - 6**3 voxels, of which the 8 * 8 that face the other cube touch it.
+    shape = [8, 8, 8]
+    shape[axis] = 16
+    masks = numpy.ones(shape, dtype=int)
+    numpy.moveaxis(masks, axis, 0)[8:] = 2
+    result = measureobjectneighbors(masks, masks, distance_method=D_ADJACENT)
+
+    numpy.testing.assert_allclose(
+        result["Neighbors_PercentTouching_Adjacent"], [100 * 64 / (8**3 - 6**3)] * 2
+    )
+
+
 SEEDS = range(2)
 
 
@@ -219,7 +234,7 @@ def test_color_labels_matches_centrosome(seed):
 
 
 def test_neighbor_helpers_match_centrosome():
-    """Outlines (2D and 3D), disks and centroids equal centrosome's."""
+    """2D outlines, disks and centroids equal centrosome's."""
     import centrosome.cpmorphology
     from centrosome.outline import outline
     from scipy.ndimage import gaussian_filter
@@ -230,7 +245,8 @@ def test_neighbor_helpers_match_centrosome():
     rng = numpy.random.default_rng(0)
     for shape in [(60, 70), (8, 30, 40)]:
         masks = label(gaussian_filter(rng.random(shape), 2) > 0.5).astype(numpy.uint16)
-        numpy.testing.assert_array_equal(_outline(masks), outline(masks))
+        if masks.ndim == 2:  # centrosome's 3D outline skips the last axis
+            numpy.testing.assert_array_equal(_outline(masks), outline(masks))
         numpy.testing.assert_array_equal(
             _centers(masks), centrosome.cpmorphology.centers_of_labels(masks).T
         )
