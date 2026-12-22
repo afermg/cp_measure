@@ -176,9 +176,11 @@ def _intensity_blocks(
     # empty rejection) and yields per-image (Z, Y, X) views, the same normalizer the
     # other numba families use, instead of a hand-rolled copy of that logic.
     items, unwrap = each_volume(masks, pixels)
-    # A 2D mask's layout depends only on the mask, so items that view one mask (the
-    # featurizer passes one mask per channel) share it; layouts are built on threads.
-    keys = [memory_key(m[0]) if ndim == 2 else None for m, _, ndim in items]
+    # A single plane (2D, or a volume with one Z slice) takes the 2D kernel, whose
+    # output for it equals the volume path's. Its layout depends only on the mask, so
+    # items that view one mask (the featurizer passes one mask per channel) share it;
+    # layouts are built on threads.
+    keys = [memory_key(m[0]) if m.shape[0] == 1 else None for m, _, _ in items]
     flat = {key: m[0] for key, (m, _, _) in zip(keys, items) if key is not None}
     layouts = dict(
         zip(
@@ -192,8 +194,8 @@ def _intensity_blocks(
     )
 
     def one(i):
-        mask_zyx, pixels_zyx, spatial_ndim = items[i]
-        if spatial_ndim == 2:
+        mask_zyx, pixels_zyx, _ = items[i]
+        if keys[i] is not None:
             return _intensity_2d(
                 layouts[keys[i]],
                 mask_zyx[0],
