@@ -123,8 +123,13 @@ def _pearson_pair(
     with numpy.errstate(invalid="ignore", divide="ignore"):
         moments = numpy.cov(fi, si)
         variance, covariance = moments[0]
-        corr = numpy.clip(
-            covariance / numpy.sqrt(variance) / numpy.sqrt(moments[1, 1]), -1, 1
+        # A variance can underflow to zero for a channel that is not constant.
+        corr = (
+            numpy.clip(
+                covariance / numpy.sqrt(variance) / numpy.sqrt(moments[1, 1]), -1, 1
+            )
+            if variance and moments[1, 1]
+            else numpy.nan
         )
         slope = covariance / variance if variance else numpy.nan
     return float(corr), float(slope)
@@ -140,6 +145,12 @@ def _percentage_threshold(
     return (thr / 100) * values.max(keepdims=True)
 
 
+def _thresholds_defined(tff, tss) -> bool:
+    """False for an object with a NaN or +inf pixel: its thresholds, and so its
+    thresholded coefficients, are undefined (not the zero of an empty selection)."""
+    return bool(numpy.isfinite(tff) and numpy.isfinite(tss))
+
+
 def _manders_pair(
     fi: NDArray[numpy.floating],
     si: NDArray[numpy.floating],
@@ -150,6 +161,8 @@ def _manders_pair(
     fi, si = promote_float_pixels(fi, precision), promote_float_pixels(si, precision)
     tff = _percentage_threshold(fi, thr, precision)
     tss = _percentage_threshold(si, thr, precision)
+    if not _thresholds_defined(tff, tss):
+        return numpy.nan, numpy.nan
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():
         return 0.0, 0.0
@@ -173,6 +186,8 @@ def _overlap_pair(
     fi, si = promote_float_pixels(fi, precision), promote_float_pixels(si, precision)
     tff = _percentage_threshold(fi, thr, precision)
     tss = _percentage_threshold(si, thr, precision)
+    if not _thresholds_defined(tff, tss):
+        return numpy.nan, numpy.nan, numpy.nan
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():
         return 0.0, 0.0, 0.0
@@ -228,6 +243,8 @@ def _rwc_pair(
 
     tff = _percentage_threshold(fi, thr, precision)
     tss = _percentage_threshold(si, thr, precision)
+    if not _thresholds_defined(tff, tss):
+        return numpy.nan, numpy.nan
     combined = (fi >= tff) & (si >= tss)
     if not combined.any():
         return 0.0, 0.0
@@ -447,13 +464,19 @@ def _iter_label_pixels(
 # ---------------------------------------------------------------------------
 
 
+def _object_pixels(pixels_1, pixels_2, mask):
+    """Both channels' pixels of one object. An integer mask would index rows."""
+    if mask.dtype != bool:
+        raise ValueError("single-object mask must be boolean")
+    return pixels_1[mask], pixels_2[mask]
+
+
 def get_correlation_pearson_ind(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
+    mask: NDArray[numpy.bool_],
 ) -> dict[str, float]:
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
+    fi, si = _object_pixels(pixels_1, pixels_2, mask)
     corr, slope = _pearson_pair(fi, si)
     return {F_CORRELATION_FORMAT: corr, F_SLOPE_FORMAT: slope}
 
@@ -461,7 +484,7 @@ def get_correlation_pearson_ind(
 def get_correlation_manders_fold_ind(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
+    mask: NDArray[numpy.bool_],
     thr: int = 15,
     *,
     precision: Precision = "input",
@@ -471,8 +494,7 @@ def get_correlation_manders_fold_ind(
     See :func:`get_correlation_manders_fold` for the effect of ``precision``
     on threshold comparisons.
     """
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
+    fi, si = _object_pixels(pixels_1, pixels_2, mask)
     M1, M2 = _manders_pair(fi, si, thr, precision=precision)
     return {f"{F_MANDERS_FORMAT}_1": M1, f"{F_MANDERS_FORMAT}_2": M2}
 
@@ -480,7 +502,7 @@ def get_correlation_manders_fold_ind(
 def get_correlation_rwc_ind(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
+    mask: NDArray[numpy.bool_],
     thr: int = 15,
     *,
     precision: Precision = "input",
@@ -490,8 +512,7 @@ def get_correlation_rwc_ind(
     See :func:`get_correlation_rwc` for the effect of ``precision``
     on threshold comparisons.
     """
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
+    fi, si = _object_pixels(pixels_1, pixels_2, mask)
     RWC1, RWC2 = _rwc_pair(fi, si, thr, precision=precision)
     return {f"{F_RWC_FORMAT}_1": RWC1, f"{F_RWC_FORMAT}_2": RWC2}
 
@@ -525,7 +546,7 @@ def get_correlation_costes_ind(
 def get_correlation_overlap_ind(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
+    mask: NDArray[numpy.bool_],
     thr: int = 15,
     *,
     precision: Precision = "input",
@@ -535,8 +556,7 @@ def get_correlation_overlap_ind(
     See :func:`get_correlation_overlap` for the effect of ``precision``
     on threshold comparisons.
     """
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
+    fi, si = _object_pixels(pixels_1, pixels_2, mask)
     overlap, K1, K2 = _overlap_pair(fi, si, thr, precision=precision)
     return {
         F_OVERLAP_FORMAT: overlap,

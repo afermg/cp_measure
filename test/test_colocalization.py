@@ -491,6 +491,75 @@ def test_values_are_float64_arrays(coloc, name, objects):
             assert values.dtype == np.float64 and values.shape == (objects,)
 
 
+def _two_objects_one_spoiled(value):
+    """Two channels and two objects; ``value`` replaces one pixel of object 1."""
+    first, second = np.random.default_rng(3).random((2, 8, 8))
+    masks = np.repeat([1, 2], 4)[:, None].repeat(8, 1).astype(np.int32)
+    spoiled = first.copy()
+    spoiled[0, 0] = value
+    return first, spoiled, second, masks
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+@pytest.mark.parametrize("name", ["manders_fold", "rwc", "overlap"])
+def test_non_finite_pixel_is_undefined_not_zero(coloc, name, value):
+    """A NaN or +inf pixel leaves the object's thresholds undefined. Zero is the
+    value of an object without jointly selected pixels, so it would read as "no
+    colocalization". Other objects are unaffected."""
+    first, spoiled, second, masks = _two_objects_one_spoiled(value)
+    function = getattr(coloc, f"get_correlation_{name}")
+    clean = function(first, second, masks)
+    got = function(spoiled, second, masks)
+    for key in clean:
+        assert np.isnan(got[key][0]), key
+        assert got[key][1] == clean[key][1], key
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_non_finite_pixel_is_undefined_in_the_featurizer(accelerator, value):
+    _, spoiled, second, masks = _two_objects_one_spoiled(value)
+    config = featurizer_config(
+        ["a", "b"], "correlation_manders_fold", "correlation_rwc"
+    )
+    data, columns, _ = featurize(
+        np.stack([spoiled, second])[None], masks[None, None], config
+    )
+    assert len(columns) == 4
+    assert np.isnan(data[0]).all() and np.isfinite(data[1]).all()
+
+
+def test_pearson_is_nan_when_a_variance_underflows(coloc):
+    """A channel that varies below float64 resolution has zero variance: r is
+    undefined, not the 1.0 of an infinity clipped into range."""
+    first = np.random.default_rng(0).random((8, 8))
+    masks = np.ones(first.shape, np.int32)
+    got = coloc.get_correlation_pearson(first, first * 1e-170, masks)
+    assert np.isnan(got["Correlation_Pearson"][0])
+    assert got["Correlation_Slope"][0] == pytest.approx(1e-170)
+    assert np.isnan(
+        coloc.get_correlation_pearson(first * 1e-170, first, masks)[
+            "Correlation_Slope"
+        ][0]
+    )
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_single_object_functions_require_a_boolean_mask(name):
+    """An integer 0/1 mask would fancy-index rows and measure other pixels."""
+    rng = np.random.default_rng(0)
+    first, second = rng.random((2, 8, 8))
+    mask = np.zeros(first.shape, bool)
+    mask[2:6, 2:6] = True
+    single = getattr(ref, f"get_correlation_{name}_ind")
+    got = single(first, second, mask)
+    expected = getattr(ref, f"get_correlation_{name}")(first, second, mask.astype(int))
+    assert {key: [value] for key, value in got.items()} == {
+        key: values.tolist() for key, values in expected.items()
+    }
+    with pytest.raises(ValueError, match="mask must be boolean"):
+        single(first, second, mask.astype(np.int64))
+
+
 # Numba against NumPy
 
 

@@ -253,7 +253,12 @@ def coloc_per_object(
                     sum_siw_c += v2 * w
         corr[k], slope[k] = _pearson_from_moments(c11, c22, c12, varies1, varies2)
 
-        if n_comb > 0:
+        if not (np.isfinite(tff) and np.isfinite(tss)):
+            # A NaN or +inf pixel: undefined, not the zero of an empty selection.
+            m1[k] = m2[k] = overlap[k] = k1[k] = k2[k] = np.nan
+            if compute_rwc:
+                rwc1[k] = rwc2[k] = np.nan
+        elif n_comb > 0:
             m1[k] = sum_fi_c / tot_fi
             m2[k] = sum_si_c / tot_si
             # Match the reference without multiplying the squared sums: that
@@ -374,7 +379,12 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
         corr_rev[k], slope_rev[k] = _pearson_from_moments(
             c22, c11, c12, varies2[k], varies1[k]
         )
-        if n_comb > 0:
+        if not (np.isfinite(tff) and np.isfinite(tss)):
+            # A NaN or +inf pixel: undefined, not the zero of an empty selection.
+            m1[k] = m2[k] = np.nan
+            if compute_rwc:
+                rwc1[k] = rwc2[k] = np.nan
+        elif n_comb > 0:
             m1[k] = sum_fi_c / above1[k]
             m2[k] = sum_si_c / above2[k]
             if compute_rwc:
