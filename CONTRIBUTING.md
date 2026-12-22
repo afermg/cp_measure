@@ -58,7 +58,7 @@ We welcome various types of contributions:
    pytest --markdown-docs --ignore=docs/_build --ignore=docs/conf.py README.md docs/
    ```
 
-   The `docs` extra cannot be installed together with the `test` extra, so `nox -s docs` builds the docs in an environment of its own.
+   The `docs` extra cannot be installed together with the `test` extra, so `nox -s docs` builds the docs in an environment of its own. The docs build needs Python 3.12 or later and the session uses 3.14, while the package itself runs on Python 3.11.
 
 ### Code Quality Standards
 
