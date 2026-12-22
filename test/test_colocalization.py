@@ -491,7 +491,7 @@ def test_values_are_float64_arrays(coloc, name, objects):
             assert values.dtype == np.float64 and values.shape == (objects,)
 
 
-def _two_objects_one_spoiled(value):
+def _generate_spoiled_objects(value):
     """Two channels and two objects; ``value`` replaces one pixel of object 1."""
     first, second = np.random.default_rng(3).random((2, 8, 8))
     masks = np.repeat([1, 2], 4)[:, None].repeat(8, 1).astype(np.int32)
@@ -506,7 +506,7 @@ def test_non_finite_pixel_is_undefined_not_zero(coloc, name, value):
     """A NaN or +inf pixel leaves the object's thresholds undefined. Zero is the
     value of an object without jointly selected pixels, so it would read as "no
     colocalization". Other objects are unaffected."""
-    first, spoiled, second, masks = _two_objects_one_spoiled(value)
+    first, spoiled, second, masks = _generate_spoiled_objects(value)
     function = getattr(coloc, f"get_correlation_{name}")
     clean = function(first, second, masks)
     got = function(spoiled, second, masks)
@@ -517,7 +517,7 @@ def test_non_finite_pixel_is_undefined_not_zero(coloc, name, value):
 
 @pytest.mark.parametrize("value", [np.nan, np.inf])
 def test_non_finite_pixel_is_undefined_in_the_featurizer(accelerator, value):
-    _, spoiled, second, masks = _two_objects_one_spoiled(value)
+    _, spoiled, second, masks = _generate_spoiled_objects(value)
     config = featurizer_config(
         ["a", "b"], "correlation_manders_fold", "correlation_rwc"
     )
