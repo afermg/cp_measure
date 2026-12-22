@@ -420,7 +420,7 @@ def zernike_moments_per_object(
     can change rounding and boundary membership.
     """
     lut, nterms, m_arr = coeffs
-    # native-endian, contiguous intp: one compiled signature (as _enclosing_circle)
+    # native-endian, contiguous intp: one compiled signature
     labels = np.ascontiguousarray(labels, dtype=np.intp)
     if legacy_boundary:
         seg, keep, ym, xm, radii = _zernike_coords(labels)
@@ -687,8 +687,3 @@ def enclosing_circles(labels, n):
         centers[lab - 1, 1] = cy
         radii[lab - 1] = rad
     return centers, radii
-
-
-def _enclosing_circle(masks, labels):
-    """:func:`cp_measure._hull.minimum_enclosing_circle` signature."""
-    return enclosing_circles(np.ascontiguousarray(masks, dtype=np.intp), len(labels))

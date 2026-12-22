@@ -1,17 +1,7 @@
-import functools
+"""
+MeasureObjectIntensityDistribution
+==================================
 
-import numpy
-import numpy.ma
-import scipy.ndimage
-import scipy.sparse
-from skimage.graph import MCP_Geometric
-
-from cp_measure._hull import _color_labels
-from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch, feature_dict
-from cp_measure.utils import _zernike_scores, get_zernike_indexes
-from numpy.typing import NDArray
-
-""""
 ============ ============ ===============
 Supports 2D? Supports 3D? Respects masks?
 ============ ============ ===============
@@ -41,16 +31,23 @@ Measurements made by this module
 
 """
 
-Z_NONE = "None"
-Z_MAGNITUDES = "Magnitudes only"
-Z_MAGNITUDES_AND_PHASE = "Magnitudes and phase"
-Z_ALL = [Z_NONE, Z_MAGNITUDES, Z_MAGNITUDES_AND_PHASE]
+import functools
+
+import numpy
+import numpy.ma
+import scipy.ndimage
+import scipy.sparse
+from skimage.graph import MCP_Geometric
+
+from cp_measure._hull import _color_labels
+from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch, feature_dict
+from cp_measure.utils import _zernike_scores, get_zernike_indexes
+from numpy.typing import NDArray
 
 M_CATEGORY = "RadialDistribution"
 F_FRAC_AT_D = "FracAtD"
 F_MEAN_FRAC = "MeanFrac"
 F_RADIAL_CV = "RadialCV"
-F_ALL = [F_FRAC_AT_D, F_MEAN_FRAC, F_RADIAL_CV]
 
 FF_SCALE = "%dof%d"
 FF_OVERFLOW = "Overflow"
@@ -62,34 +59,6 @@ MF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_GENERIC))
 OF_FRAC_AT_D = "_".join((M_CATEGORY, F_FRAC_AT_D, FF_OVERFLOW))
 OF_MEAN_FRAC = "_".join((M_CATEGORY, F_MEAN_FRAC, FF_OVERFLOW))
 OF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_OVERFLOW))
-
-"""# of settings aside from groups"""
-SETTINGS_STATIC_COUNT = 3
-"""# of settings in image group"""
-SETTINGS_IMAGE_GROUP_COUNT = 1
-"""# of settings in object group"""
-SETTINGS_OBJECT_GROUP_COUNT = 3
-"""# of settings in bin group, v1"""
-SETTINGS_BIN_GROUP_COUNT_V1 = 1
-"""# of settings in bin group, v2"""
-SETTINGS_BIN_GROUP_COUNT_V2 = 3
-SETTINGS_BIN_GROUP_COUNT = 3
-"""# of settings in heatmap group, v4"""
-SETTINGS_HEATMAP_GROUP_COUNT_V4 = 7
-SETTINGS_HEATMAP_GROUP_COUNT = 7
-"""Offset of center choice in object group"""
-SETTINGS_CENTER_CHOICE_OFFSET = 1
-
-A_FRAC_AT_D = "Fraction at Distance"
-A_MEAN_FRAC = "Mean Fraction"
-A_RADIAL_CV = "Radial CV"
-MEASUREMENT_CHOICES = [A_FRAC_AT_D, A_MEAN_FRAC, A_RADIAL_CV]
-
-MEASUREMENT_ALIASES = {
-    A_FRAC_AT_D: MF_FRAC_AT_D,
-    A_MEAN_FRAC: MF_MEAN_FRAC,
-    A_RADIAL_CV: MF_RADIAL_CV,
-}
 
 
 # The 8 neighbors, in skimage's default order; passing them skips MCP's setup.

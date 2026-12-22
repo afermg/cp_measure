@@ -4,7 +4,7 @@ from typing import Literal
 
 import numpy
 from numpy.typing import NDArray
-from scipy import ndimage, signal, sparse
+from scipy import ndimage, signal
 from skimage.morphology import ball
 
 from cp_measure._sanitize import sanitize_masks
@@ -242,74 +242,3 @@ def get_measurement_name(feature: str, distance_method: str, distance: int = 5):
     elif distance_method == D_ADJACENT:
         scale = S_ADJACENT
     return "_".join((C_NEIGHBORS, feature, scale))
-
-
-def find_label_overlaps(parent_labels: numpy.ndarray, child_labels: numpy.ndarray):
-    """
-    Produces a matrix in which each row is a parent and each column is a child.
-
-
-    Ported and modified from https://github.com/cellprofiler/CellProfiler/blob/main/src/subpackages/library/cellprofiler_library/functions/segmentation.py#L654
-    """
-
-    parent_count = numpy.max(parent_labels)
-    child_count = numpy.max(child_labels)
-
-    #
-    # Only look at points that are labeled in parent and child
-    #
-    not_zero = (parent_labels > 0) & (child_labels > 0)
-    not_zero_count = numpy.sum(not_zero)
-
-    #
-    # each row (axis = 0) is a parent
-    # each column (axis = 1) is a child
-    #
-    return sparse.coo_matrix(
-        (
-            numpy.ones((not_zero_count,)),
-            (parent_labels[not_zero], child_labels[not_zero]),
-        ),
-        shape=(parent_count + 1, child_count + 1),
-    )
-
-
-def relate_histogram(histogram: numpy.ndarray) -> tuple[numpy.ndarray, numpy.ndarray]:
-    """Return child counts and parents of children given a histogram
-
-    histogram - histogram from histogram_from_ijv or histogram_from_labels
-    """
-    parent_count = histogram.shape[0] - 1
-
-    parents_of_children = numpy.asarray(histogram.argmax(axis=0))
-    if len(parents_of_children.shape) == 2:
-        parents_of_children = numpy.squeeze(parents_of_children, axis=0)
-    #
-    # Create a histogram of # of children per parent
-    children_per_parent = numpy.histogram(
-        parents_of_children[1:], numpy.arange(parent_count + 2)
-    )[0][1:]
-
-    #
-    # Make sure to remove the background elements at index 0
-    #
-    return children_per_parent, parents_of_children[1:]
-
-
-def relate_labels(
-    parent_labels: numpy.ndarray, child_labels: numpy.ndarray
-) -> tuple[numpy.ndarray, numpy.ndarray]:
-    """
-    relate the object numbers in one label to those in another
-
-    parent_labels - 2d label matrix of parent labels
-
-    child_labels - 2d label matrix of child labels
-
-    Returns two 1-d arrays. The first gives the number of children within
-    each parent. The second gives the mapping of each child to its parent's
-    object number.
-
-    Ported from https://github.com/cellprofiler/CellProfiler/blob/main/src/subpackages/core/cellprofiler_core/object/_objects.py#L283
-    """
-    return relate_histogram(find_label_overlaps(parent_labels, child_labels))

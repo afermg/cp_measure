@@ -92,32 +92,6 @@ LOC_MAX_X = "MaxIntensity_X"
 LOC_MAX_Y = "MaxIntensity_Y"
 LOC_MAX_Z = "MaxIntensity_Z"
 
-ALL_MEASUREMENTS = [
-    INTEGRATED_INTENSITY,
-    MEAN_INTENSITY,
-    STD_INTENSITY,
-    MIN_INTENSITY,
-    MAX_INTENSITY,
-    INTEGRATED_INTENSITY_EDGE,
-    MEAN_INTENSITY_EDGE,
-    STD_INTENSITY_EDGE,
-    MIN_INTENSITY_EDGE,
-    MAX_INTENSITY_EDGE,
-    MASS_DISPLACEMENT,
-    LOWER_QUARTILE_INTENSITY,
-    MEDIAN_INTENSITY,
-    MAD_INTENSITY,
-    UPPER_QUARTILE_INTENSITY,
-]
-ALL_LOCATION_MEASUREMENTS = [
-    LOC_CMI_X,
-    LOC_CMI_Y,
-    LOC_CMI_Z,
-    LOC_MAX_X,
-    LOC_MAX_Y,
-    LOC_MAX_Z,
-]
-
 
 def _interp(sorted_arr: numpy.ndarray, n: int, frac: float) -> float:
     """CellProfiler's quantile of a sorted segment: linear interpolation at
