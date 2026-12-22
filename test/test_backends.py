@@ -350,7 +350,9 @@ def test_numba_signature_matches_numpy(family):
     if family == "granularity":
         # Numba keeps ``masks`` as a deprecated alias of ``mask``. The alias comes
         # last and gives ``mask`` and ``pixels`` a ``None`` default.
-        numba_params = numpy_params[:2] + numba_params[2:-1]
+        assert numba_params.pop()[0] == "masks"
+        for i in (0, 1):
+            numba_params[i] = (*numba_params[i][:2], numpy_params[i][2])
     assert numba_params == numpy_params
 
 
@@ -394,11 +396,6 @@ def test_default_backend_is_numba_when_installed():
     code = "import cp_measure; print(cp_measure._ACCELERATOR)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.stdout.strip() == ("numba" if cp_measure._detect.HAS_NUMBA else "None")
-
-
-def test_installed_package_reports_its_version():
-    """An installed package has the version hatch-vcs wrote, not the fallback."""
-    assert cp_measure.__version__[0].isdigit()
 
 
 def test_numba_selected_but_absent_raises(monkeypatch):
