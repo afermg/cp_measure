@@ -9,7 +9,6 @@ Volumes use the NumPy backend, except for the convex volume (and so solidity), w
 :func:`convex_volume_3d` counts with skimage's rule in a numba kernel.
 """
 
-import warnings
 from typing import NamedTuple, cast
 
 import numba
@@ -892,19 +891,10 @@ def _count_in_hulls(lo, hi, equations, offsets, tolerance):
     return out
 
 
-def _hull_failed(err: Exception) -> None:
-    """skimage's warning when it cannot build a hull (it then counts 0 voxels)."""
-    warnings.warn(
-        "Failed to get convex hull image. Returning empty image, see error message "
-        f"below:\n{err}",
-        UserWarning,
-        stacklevel=3,
-    )
-
-
 def convex_volume_3d(labels: NDArray[numpy.integer]) -> NDArray[numpy.floating]:
     """Per-object ``area_convex`` of a 3D label volume (labels ``1..n``), the voxel count
-    of skimage's ``convex_hull_image`` on each object's bbox image, as regionprops."""
+    of skimage's ``convex_hull_image`` on each object's bbox image, as regionprops.
+    An object without a 3D hull (flat, a line, a voxel) counts 0, without a warning."""
     labels = _as_int64(labels)
     n = int(labels.max()) if labels.size else 0
     lo, hi, points, counts = _row_extremes_3d(labels, n)
@@ -918,21 +908,12 @@ def convex_volume_3d(labels: NDArray[numpy.integer]) -> NDArray[numpy.floating]:
         # QHull runs without the GIL; only these few calls per object hold it.
         try:
             first = ConvexHull(points[counts[o] : counts[o + 1]])
-        except QhullError:
-            # Degenerate (flat, a line, a voxel): skimage's hull of all the voxels fails
-            # with the error and warning below.
-            box = tuple(slice(a, b) for a, b in zip(lo[o], hi[o]))
-            try:
-                ConvexHull(numpy.transpose(numpy.nonzero(labels[box] == o + 1)))
-            except QhullError as err:
-                _hull_failed(err)
-            continue
-        coords = first.points[first.vertices]
-        coords = unique_rows((coords[:, numpy.newaxis, :] + _DIAMOND_3D).reshape(-1, 3))
-        try:
+            coords = first.points[first.vertices]
+            coords = unique_rows(
+                (coords[:, numpy.newaxis, :] + _DIAMOND_3D).reshape(-1, 3)
+            )
             hull = ConvexHull(coords)
-        except QhullError as err:
-            _hull_failed(err)
+        except QhullError:
             continue
         equations.append(hull.equations)
         offsets[o + 1] += len(hull.equations)
@@ -1050,7 +1031,8 @@ def get_sizeshape(
     go unchanged to NumPy. Pixel shapes are validated even though no
     intensity-weighted measurements are requested. A batch (list/tuple or 4D
     array) returns one dict per image, measured on threads; ``max_workers`` caps
-    the pool (default: the CPUs this process may use).
+    the pool (default: the CPUs this process may use). ``border_surface_policy``
+    is as in the NumPy function.
     """
     options = (calculate_advanced, new_features, spacing, border_surface_policy)
     if is_batch(masks):

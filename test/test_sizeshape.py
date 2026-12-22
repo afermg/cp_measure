@@ -9,7 +9,7 @@ from math import prod, sqrt
 import numpy as np
 import pytest
 import skimage.measure
-from conftest import assert_results_equal, requires_numba
+from conftest import assert_results_equal, record_warnings, requires_numba
 
 import cp_measure
 from cp_measure.bulk import get_core_measurements
@@ -576,23 +576,24 @@ def test_empty_and_option_schemas_3d(sizeshape, advanced, new, count):
 
 
 def test_3d_convex_volume_matches_skimage(sizeshape):
-    # Degenerate hulls (one voxel, a plate, a line) get ConvexArea 0 and an
-    # infinite Solidity, as in skimage; also objects cut by the border.
+    # Objects without a 3D hull (one voxel, a plate, a line, a tilted plate) have
+    # an undefined ConvexArea and Solidity, without a warning. The others, also
+    # those cut by the border, match skimage.
     masks = np.zeros((12, 20, 24), np.int32)
     masks[5, 5, 5] = 1
     masks[1, 2:8, 10:20] = 2
     masks[3:11, 12, 3] = 3
-    masks[0:4, 15:20, 0:6] = 4
-    masks[6:12, 14:20, 16:24] = 5
-    masks[6:11, 2:8, 10:17][np.random.default_rng(1).random((5, 6, 7)) < 0.6] = 6
-    with pytest.warns(UserWarning, match="Failed to get convex hull image") as record:
-        with np.errstate(divide="ignore"):
-            got = sizeshape(masks, None)
-    assert len([w for w in record if w.category is UserWarning]) == 3
+    for step in range(4):
+        masks[3:6, 14 + step, 8 + step] = 4
+    masks[0:4, 15:20, 0:6] = 5
+    masks[6:12, 14:20, 16:24] = 6
+    masks[6:11, 2:8, 10:17][np.random.default_rng(1).random((5, 6, 7)) < 0.6] = 7
+    got, caught = record_warnings(sizeshape, masks, None)
+    assert not [w for w in caught if issubclass(w[0], (UserWarning, RuntimeWarning))]
     with pytest.warns(UserWarning):
         ref = skimage.measure.regionprops_table(
             masks, properties=["area_convex", "solidity"]
         )
-    np.testing.assert_array_equal(got["ConvexArea"], ref["area_convex"])
-    np.testing.assert_array_equal(got["Solidity"], ref["solidity"])
-    assert np.isinf(got["Solidity"][:3]).all()
+    for key, reference in (("ConvexArea", "area_convex"), ("Solidity", "solidity")):
+        assert np.isnan(got[key][:4]).all(), key
+        np.testing.assert_array_equal(got[key][4:], ref[reference][4:], err_msg=key)

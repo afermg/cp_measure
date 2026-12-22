@@ -1,4 +1,5 @@
 import functools
+import warnings
 from typing import Callable, Optional
 
 from numpy.typing import NDArray
@@ -622,13 +623,26 @@ def get_sizeshape(
 
     The 3D ``SurfaceArea`` is the area of a closed surface, so it does not depend
     on where the object lies in the volume. ``border_surface_policy="open"``
-    restores CellProfiler's surface, which has no faces where the object touches
-    a face of the volume. With ``"open"``, an object that fills the volume
-    raises ``ValueError``, as in CellProfiler.
+    restores CellProfiler's surface, which is open where the object touches a
+    face of the volume. With ``"open"``, an object that fills the volume raises
+    ``ValueError``, as in CellProfiler.
+
+    In 3D, ``ConvexArea`` and ``Solidity`` are NaN for an object without a 3D
+    convex hull, i.e. a flat object, a line or a single voxel.
     """
     return _get_sizeshape(
         masks, pixels, calculate_advanced, new_features, spacing, border_surface_policy
     )
+
+
+def _convex_volume_3d(labels: NDArray[numpy.integer]) -> NDArray[numpy.floating]:
+    """regionprops' ``area_convex`` of each object of a 3D label volume. For an object
+    without a 3D hull, skimage counts 0 voxels and warns. The warning is dropped."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "Failed to get convex hull image")
+        return skimage.measure.regionprops_table(labels, properties=["area_convex"])[
+            "area_convex"
+        ]
 
 
 def _get_sizeshape(
@@ -638,10 +652,10 @@ def _get_sizeshape(
     new_features: bool,
     spacing: Optional[tuple[float, ...]],
     border_surface_policy: str = "closed",
-    convex_volume: Optional[Callable[[NDArray], NDArray[numpy.floating]]] = None,
+    convex_volume: Callable[[NDArray], NDArray[numpy.floating]] = _convex_volume_3d,
 ) -> dict[str, NDArray[numpy.floating]]:
-    """:func:`get_sizeshape` for one image. ``convex_volume(labels)``, when given,
-    replaces regionprops' 3D ``area_convex`` (and the ``solidity`` derived from it)."""
+    """:func:`get_sizeshape` for one image. ``convex_volume(labels)`` gives each 3D
+    object's ``area_convex``, and 0 for an object without a 3D hull."""
     if border_surface_policy not in ("closed", "open"):
         raise ValueError("border_surface_policy must be 'closed' or 'open'")
     masks, pixels = _single_slice_inputs(masks, pixels)
@@ -650,7 +664,6 @@ def _get_sizeshape(
         "image",
         "area",
         "area_bbox",
-        "area_convex",
         "equivalent_diameter_area",
         "bbox",
         "centroid",
@@ -667,26 +680,21 @@ def _get_sizeshape(
         # / Hu moments, the inertia tensor, AND the axis lengths / eccentricity / orientation are
         # all derived from the `spatial_moments_2d` central moments below (option B), so
         # regionprops never runs its per-region moment einsum.
-        desired_properties += ["perimeter", "solidity"]
+        desired_properties += ["area_convex", "perimeter", "solidity"]
         if new_features:
             desired_properties += ["perimeter_crofton"]
     else:
         # 3D: axis lengths still come from regionprops (3D moments are out of scope here).
         desired_properties += ["axis_major_length", "axis_minor_length"]
-        if not (new_features or calculate_advanced):
-            # No column uses the 3D hull, which is the slowest property by far.
-            desired_properties.remove("area_convex")
-        if calculate_advanced:
-            desired_properties += ["solidity"]
-            # These advanced props were not in CP4 for 3D images
-            if new_features:
-                desired_properties += [
-                    "inertia_tensor",
-                    "inertia_tensor_eigvals",
-                    "moments",
-                    "moments_central",
-                    "moments_normalized",
-                ]
+        # These advanced props were not in CP4 for 3D images
+        if calculate_advanced and new_features:
+            desired_properties += [
+                "inertia_tensor",
+                "inertia_tensor_eigvals",
+                "moments",
+                "moments_central",
+                "moments_normalized",
+            ]
 
     labels = masks
     nobjects = int(masks.max())  # contiguous 1..N (see cp_measure._sanitize)
@@ -767,16 +775,16 @@ def _get_sizeshape(
             }
 
     else:
-        replaced = ("area_convex", "solidity") if convex_volume is not None else ()
         props = skimage.measure.regionprops_table(
-            labels,
-            pixels,
-            properties=[p for p in desired_properties if p not in replaced],
+            labels, pixels, properties=desired_properties
         )
-        if convex_volume is not None and "area_convex" in desired_properties:
-            props["area_convex"] = convex_volume(labels)
-            if "solidity" in desired_properties:
-                props["solidity"] = props["area"] / props["area_convex"]
+        # The hull is the slowest 3D property by far, so it is built only when a
+        # column uses it.
+        if new_features or calculate_advanced:
+            convex = convex_volume(labels)
+            # A flat object, a line and a single voxel have no 3D hull. Their
+            # convex volume and solidity are undefined, not 0 and infinite.
+            convex = numpy.where(convex > 0, convex, numpy.nan)
 
         # SurfaceArea
         distinct_labels = numpy.unique(labels[labels > 0])
@@ -826,7 +834,7 @@ def _get_sizeshape(
         }
         if calculate_advanced:
             results |= {
-                F_SOLIDITY: props["solidity"],
+                F_SOLIDITY: props["area"] / convex,
             }
             if new_features:
                 results |= {
@@ -1038,7 +1046,7 @@ def _get_sizeshape(
         if new_features:
             results |= {
                 F_FILLED_VOLUME: props["area_filled"],
-                F_CONVEX_VOLUME: props["area_convex"],
+                F_CONVEX_VOLUME: convex,
             }
 
     return results
