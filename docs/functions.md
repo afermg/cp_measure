@@ -48,7 +48,7 @@ By default the registries relabel non-contiguous IDs for you. With `sanitize=Fal
 | `granularity`         | MeasureGranularity                 | Size spectrum from repeated morphological openings                        | `subsample_size`, `element_size`, `granular_spectrum_length`    |
 | `radial_distribution` | MeasureObjectIntensityDistribution | Intensity in rings from the object centre to its edge                     | `bin_count`, `maximum_radius`                                   |
 | `radial_zernikes`     | MeasureObjectIntensityDistribution | Zernike moments of the intensity                                          | `zernike_degree`                                                |
-| `zernike`             | MeasureObjectSizeShape             | Zernike moments of the object shape                                       | `zernike_numbers`                                               |
+| `zernike`             | MeasureObjectSizeShape             | Zernike moments of the object shape                                       | `zernike_degree`                                                |
 | `feret`               | MeasureObjectSizeShape             | Minimum and maximum Feret diameters                                       |                                                                 |
 | `pearson`             | MeasureColocalization              | Pearson correlation and slope between two channels                        |                                                                 |
 | `costes`              | MeasureColocalization              | Manders coefficients above automatically fitted Costes thresholds         | `scale_max` (needed for float images), `fast_costes`            |

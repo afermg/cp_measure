@@ -1,13 +1,9 @@
 """Measurements between two label images: neighbors, as CellProfiler computes them."""
 
 import centrosome.cpmorphology
-import centrosome.fastemd
-import centrosome.filter
-import centrosome.propagate
 import numpy
 import pytest
 import scipy.ndimage
-import scipy.optimize
 import skimage.measure
 from skimage.draw import disk
 from skimage.segmentation import expand_labels

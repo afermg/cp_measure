@@ -452,6 +452,19 @@ def test_moments_against_exact_voxel_sums(sizeshape):
             )
 
 
+def test_3d_moment_columns_keep_their_order(sizeshape):
+    keys = [k for k in sizeshape(_objects(), None) if "Moment_" in k or "Inertia" in k]
+    assert len(keys) == 204
+    assert keys[:2] == ["SpatialMoment_0_0_0", "SpatialMoment_0_0_1"]
+    assert keys[63:65] == ["SpatialMoment_3_3_3", "CentralMoment_0_0_0"]
+    assert keys[-4:] == [
+        "InertiaTensor_2_2",
+        "InertiaTensorEigenvalues_0",
+        "InertiaTensorEigenvalues_1",
+        "InertiaTensorEigenvalues_2",
+    ]
+
+
 def test_translation_layout_labels_and_immutability(sizeshape):
     # Sparse, reversed IDs: output order is label order, not raster order.
     masks = _objects()

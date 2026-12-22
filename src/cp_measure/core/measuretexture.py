@@ -1,5 +1,4 @@
-__doc__ = """\
-MeasureTexture
+__doc__ = r"""MeasureTexture
 ==============
 
 **MeasureTexture** measures the degree and nature of textures within
@@ -91,7 +90,7 @@ n_02... for each scale *n*. In 2D, the directions and correspondence vectors *(y
 for each measurement are given below:
 
 - _00 = horizontal -, 0 degrees   (0, 1)
-- _01 = diagonal \\\\, 135 degrees or NW-SE   (1, 1)
+- _01 = diagonal \\, 135 degrees or NW-SE   (1, 1)
 - _02 = vertical \|, 90 degrees   (1, 0)
 - _03 = diagonal /, 45 degrees or NE-SW  (1, -1)
 
@@ -319,8 +318,6 @@ def get_texture(
             features[:, :, index] = haralick(prop.image_intensity, distance=scale)
         except NoPairsError:
             features[:, :, index] = empty_value
-        except ValueError:
-            features[:, :, index] = numpy.nan
 
     # MODIFIED: Reconstructed name:
     # Texture_{X}_{scale}_{direction_id}_{graylevels}

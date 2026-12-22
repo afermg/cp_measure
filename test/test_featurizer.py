@@ -586,7 +586,7 @@ def test_numpy_backend_works_when_numba_cannot_import(monkeypatch):
 
 
 MISMATCHED_ZERNIKES = [
-    {"zernike_params": {"zernike_numbers": 5}},
+    {"zernike_params": {"zernike_degree": 5}},
     {"zernike_params": {"legacy_boundary": True}},
 ]
 
@@ -630,7 +630,7 @@ def test_fused_numba_zernikes_equal_separate_calls(options):
         options in MISMATCHED_ZERNIKES
     )
     # A float degree too, so shape Zernike raises as it does alone.
-    float_degree = {**config, "zernike_params": {"zernike_numbers": 9.0}}
+    float_degree = {**config, "zernike_params": {"zernike_degree": 9.0}}
     assert featurizer._fused_zernike(float_degree, funcs) is None
     for family in ("zernike", "radial_zernikes"):
         _, (alone, alone_columns, alone_rows) = run(family)

@@ -1,4 +1,5 @@
 import functools
+import itertools
 from typing import Callable, Optional
 
 from numpy.typing import NDArray
@@ -16,8 +17,7 @@ from cp_measure.primitives.shapes import as_2d, batch_dispatch, feature_dict
 from cp_measure._hull import convex_hulls
 from cp_measure.utils import _zernike_scores, get_zernike_indexes
 
-__doc__ = """\
-MeasureObjectSizeShape
+__doc__ = r"""MeasureObjectSizeShape
 ======================
 
 **MeasureObjectSizeShape** measures several area and shape features
@@ -167,12 +167,6 @@ References
 .. _(link): https://ieeexplore.ieee.org/abstract/document/1057692
 """
 
-"""The category of the per-object measurements made by this module"""
-AREA_SHAPE = "AreaShape"
-
-"""Calculate Zernike features for N,M where N=0 through ZERNIKE_N"""
-ZERNIKE_N = 9
-
 F_AREA = "Area"
 F_PERIMETER = "Perimeter"
 F_PERIMETER_CROFTON = "PerimeterCrofton"
@@ -202,383 +196,12 @@ F_MAJOR_AXIS_LENGTH = "MajorAxisLength"
 F_MINOR_AXIS_LENGTH = "MinorAxisLength"
 F_ORIENTATION = "Orientation"
 F_COMPACTNESS = "Compactness"
-F_INERTIA = "InertiaTensor"
 F_MAXIMUM_RADIUS = "MaximumRadius"
 F_MEDIAN_RADIUS = "MedianRadius"
 F_MEAN_RADIUS = "MeanRadius"
 F_MIN_FERET_DIAMETER = "MinFeretDiameter"
 F_MAX_FERET_DIAMETER = "MaxFeretDiameter"
-
-F_CENTRAL_MOMENT_0_0 = "CentralMoment_0_0"
-F_CENTRAL_MOMENT_0_1 = "CentralMoment_0_1"
-F_CENTRAL_MOMENT_0_2 = "CentralMoment_0_2"
-F_CENTRAL_MOMENT_0_3 = "CentralMoment_0_3"
-F_CENTRAL_MOMENT_1_0 = "CentralMoment_1_0"
-F_CENTRAL_MOMENT_1_1 = "CentralMoment_1_1"
-F_CENTRAL_MOMENT_1_2 = "CentralMoment_1_2"
-F_CENTRAL_MOMENT_1_3 = "CentralMoment_1_3"
-F_CENTRAL_MOMENT_2_0 = "CentralMoment_2_0"
-F_CENTRAL_MOMENT_2_1 = "CentralMoment_2_1"
-F_CENTRAL_MOMENT_2_2 = "CentralMoment_2_2"
-F_CENTRAL_MOMENT_2_3 = "CentralMoment_2_3"
 F_EQUIVALENT_DIAMETER = "EquivalentDiameter"
-F_HU_MOMENT_0 = "HuMoment_0"
-F_HU_MOMENT_1 = "HuMoment_1"
-F_HU_MOMENT_2 = "HuMoment_2"
-F_HU_MOMENT_3 = "HuMoment_3"
-F_HU_MOMENT_4 = "HuMoment_4"
-F_HU_MOMENT_5 = "HuMoment_5"
-F_HU_MOMENT_6 = "HuMoment_6"
-F_INERTIA_TENSOR_0_0 = "InertiaTensor_0_0"
-F_INERTIA_TENSOR_0_1 = "InertiaTensor_0_1"
-F_INERTIA_TENSOR_0_2 = "InertiaTensor_0_2"
-F_INERTIA_TENSOR_1_0 = "InertiaTensor_1_0"
-F_INERTIA_TENSOR_1_1 = "InertiaTensor_1_1"
-F_INERTIA_TENSOR_1_2 = "InertiaTensor_1_2"
-F_INERTIA_TENSOR_2_0 = "InertiaTensor_2_0"
-F_INERTIA_TENSOR_2_1 = "InertiaTensor_2_1"
-F_INERTIA_TENSOR_2_2 = "InertiaTensor_2_2"
-F_INERTIA_TENSOR_EIGENVALUES_0 = "InertiaTensorEigenvalues_0"
-F_INERTIA_TENSOR_EIGENVALUES_1 = "InertiaTensorEigenvalues_1"
-F_INERTIA_TENSOR_EIGENVALUES_2 = "InertiaTensorEigenvalues_2"
-F_NORMALIZED_MOMENT_0_0 = "NormalizedMoment_0_0"
-F_NORMALIZED_MOMENT_0_1 = "NormalizedMoment_0_1"
-F_NORMALIZED_MOMENT_0_2 = "NormalizedMoment_0_2"
-F_NORMALIZED_MOMENT_0_3 = "NormalizedMoment_0_3"
-F_NORMALIZED_MOMENT_1_0 = "NormalizedMoment_1_0"
-F_NORMALIZED_MOMENT_1_1 = "NormalizedMoment_1_1"
-F_NORMALIZED_MOMENT_1_2 = "NormalizedMoment_1_2"
-F_NORMALIZED_MOMENT_1_3 = "NormalizedMoment_1_3"
-F_NORMALIZED_MOMENT_2_0 = "NormalizedMoment_2_0"
-F_NORMALIZED_MOMENT_2_1 = "NormalizedMoment_2_1"
-F_NORMALIZED_MOMENT_2_2 = "NormalizedMoment_2_2"
-F_NORMALIZED_MOMENT_2_3 = "NormalizedMoment_2_3"
-F_NORMALIZED_MOMENT_3_0 = "NormalizedMoment_3_0"
-F_NORMALIZED_MOMENT_3_1 = "NormalizedMoment_3_1"
-F_NORMALIZED_MOMENT_3_2 = "NormalizedMoment_3_2"
-F_NORMALIZED_MOMENT_3_3 = "NormalizedMoment_3_3"
-F_SPATIAL_MOMENT_0_0 = "SpatialMoment_0_0"
-F_SPATIAL_MOMENT_0_1 = "SpatialMoment_0_1"
-F_SPATIAL_MOMENT_0_2 = "SpatialMoment_0_2"
-F_SPATIAL_MOMENT_0_3 = "SpatialMoment_0_3"
-F_SPATIAL_MOMENT_1_0 = "SpatialMoment_1_0"
-F_SPATIAL_MOMENT_1_1 = "SpatialMoment_1_1"
-F_SPATIAL_MOMENT_1_2 = "SpatialMoment_1_2"
-F_SPATIAL_MOMENT_1_3 = "SpatialMoment_1_3"
-F_SPATIAL_MOMENT_2_0 = "SpatialMoment_2_0"
-F_SPATIAL_MOMENT_2_1 = "SpatialMoment_2_1"
-F_SPATIAL_MOMENT_2_2 = "SpatialMoment_2_2"
-F_SPATIAL_MOMENT_2_3 = "SpatialMoment_2_3"
-
-F_SPATIAL_MOMENT_0_0_0 = "SpatialMoment_0_0_0"
-F_SPATIAL_MOMENT_0_0_1 = "SpatialMoment_0_0_1"
-F_SPATIAL_MOMENT_0_0_2 = "SpatialMoment_0_0_2"
-F_SPATIAL_MOMENT_0_0_3 = "SpatialMoment_0_0_3"
-F_SPATIAL_MOMENT_0_1_0 = "SpatialMoment_0_1_0"
-F_SPATIAL_MOMENT_0_1_1 = "SpatialMoment_0_1_1"
-F_SPATIAL_MOMENT_0_1_2 = "SpatialMoment_0_1_2"
-F_SPATIAL_MOMENT_0_1_3 = "SpatialMoment_0_1_3"
-F_SPATIAL_MOMENT_0_2_0 = "SpatialMoment_0_2_0"
-F_SPATIAL_MOMENT_0_2_1 = "SpatialMoment_0_2_1"
-F_SPATIAL_MOMENT_0_2_2 = "SpatialMoment_0_2_2"
-F_SPATIAL_MOMENT_0_2_3 = "SpatialMoment_0_2_3"
-F_SPATIAL_MOMENT_0_3_0 = "SpatialMoment_0_3_0"
-F_SPATIAL_MOMENT_0_3_1 = "SpatialMoment_0_3_1"
-F_SPATIAL_MOMENT_0_3_2 = "SpatialMoment_0_3_2"
-F_SPATIAL_MOMENT_0_3_3 = "SpatialMoment_0_3_3"
-F_SPATIAL_MOMENT_1_0_0 = "SpatialMoment_1_0_0"
-F_SPATIAL_MOMENT_1_0_1 = "SpatialMoment_1_0_1"
-F_SPATIAL_MOMENT_1_0_2 = "SpatialMoment_1_0_2"
-F_SPATIAL_MOMENT_1_0_3 = "SpatialMoment_1_0_3"
-F_SPATIAL_MOMENT_1_1_0 = "SpatialMoment_1_1_0"
-F_SPATIAL_MOMENT_1_1_1 = "SpatialMoment_1_1_1"
-F_SPATIAL_MOMENT_1_1_2 = "SpatialMoment_1_1_2"
-F_SPATIAL_MOMENT_1_1_3 = "SpatialMoment_1_1_3"
-F_SPATIAL_MOMENT_1_2_0 = "SpatialMoment_1_2_0"
-F_SPATIAL_MOMENT_1_2_1 = "SpatialMoment_1_2_1"
-F_SPATIAL_MOMENT_1_2_2 = "SpatialMoment_1_2_2"
-F_SPATIAL_MOMENT_1_2_3 = "SpatialMoment_1_2_3"
-F_SPATIAL_MOMENT_1_3_0 = "SpatialMoment_1_3_0"
-F_SPATIAL_MOMENT_1_3_1 = "SpatialMoment_1_3_1"
-F_SPATIAL_MOMENT_1_3_2 = "SpatialMoment_1_3_2"
-F_SPATIAL_MOMENT_1_3_3 = "SpatialMoment_1_3_3"
-F_SPATIAL_MOMENT_2_0_0 = "SpatialMoment_2_0_0"
-F_SPATIAL_MOMENT_2_0_1 = "SpatialMoment_2_0_1"
-F_SPATIAL_MOMENT_2_0_2 = "SpatialMoment_2_0_2"
-F_SPATIAL_MOMENT_2_0_3 = "SpatialMoment_2_0_3"
-F_SPATIAL_MOMENT_2_1_0 = "SpatialMoment_2_1_0"
-F_SPATIAL_MOMENT_2_1_1 = "SpatialMoment_2_1_1"
-F_SPATIAL_MOMENT_2_1_2 = "SpatialMoment_2_1_2"
-F_SPATIAL_MOMENT_2_1_3 = "SpatialMoment_2_1_3"
-F_SPATIAL_MOMENT_2_2_0 = "SpatialMoment_2_2_0"
-F_SPATIAL_MOMENT_2_2_1 = "SpatialMoment_2_2_1"
-F_SPATIAL_MOMENT_2_2_2 = "SpatialMoment_2_2_2"
-F_SPATIAL_MOMENT_2_2_3 = "SpatialMoment_2_2_3"
-F_SPATIAL_MOMENT_2_3_0 = "SpatialMoment_2_3_0"
-F_SPATIAL_MOMENT_2_3_1 = "SpatialMoment_2_3_1"
-F_SPATIAL_MOMENT_2_3_2 = "SpatialMoment_2_3_2"
-F_SPATIAL_MOMENT_2_3_3 = "SpatialMoment_2_3_3"
-F_SPATIAL_MOMENT_3_0_0 = "SpatialMoment_3_0_0"
-F_SPATIAL_MOMENT_3_0_1 = "SpatialMoment_3_0_1"
-F_SPATIAL_MOMENT_3_0_2 = "SpatialMoment_3_0_2"
-F_SPATIAL_MOMENT_3_0_3 = "SpatialMoment_3_0_3"
-F_SPATIAL_MOMENT_3_1_0 = "SpatialMoment_3_1_0"
-F_SPATIAL_MOMENT_3_1_1 = "SpatialMoment_3_1_1"
-F_SPATIAL_MOMENT_3_1_2 = "SpatialMoment_3_1_2"
-F_SPATIAL_MOMENT_3_1_3 = "SpatialMoment_3_1_3"
-F_SPATIAL_MOMENT_3_2_0 = "SpatialMoment_3_2_0"
-F_SPATIAL_MOMENT_3_2_1 = "SpatialMoment_3_2_1"
-F_SPATIAL_MOMENT_3_2_2 = "SpatialMoment_3_2_2"
-F_SPATIAL_MOMENT_3_2_3 = "SpatialMoment_3_2_3"
-F_SPATIAL_MOMENT_3_3_0 = "SpatialMoment_3_3_0"
-F_SPATIAL_MOMENT_3_3_1 = "SpatialMoment_3_3_1"
-F_SPATIAL_MOMENT_3_3_2 = "SpatialMoment_3_3_2"
-F_SPATIAL_MOMENT_3_3_3 = "SpatialMoment_3_3_3"
-
-F_NORMALIZED_MOMENT_0_0_0 = "NormalizedMoment_0_0_0"
-F_NORMALIZED_MOMENT_0_0_1 = "NormalizedMoment_0_0_1"
-F_NORMALIZED_MOMENT_0_0_2 = "NormalizedMoment_0_0_2"
-F_NORMALIZED_MOMENT_0_0_3 = "NormalizedMoment_0_0_3"
-F_NORMALIZED_MOMENT_0_1_0 = "NormalizedMoment_0_1_0"
-F_NORMALIZED_MOMENT_0_1_1 = "NormalizedMoment_0_1_1"
-F_NORMALIZED_MOMENT_0_1_2 = "NormalizedMoment_0_1_2"
-F_NORMALIZED_MOMENT_0_1_3 = "NormalizedMoment_0_1_3"
-F_NORMALIZED_MOMENT_0_2_0 = "NormalizedMoment_0_2_0"
-F_NORMALIZED_MOMENT_0_2_1 = "NormalizedMoment_0_2_1"
-F_NORMALIZED_MOMENT_0_2_2 = "NormalizedMoment_0_2_2"
-F_NORMALIZED_MOMENT_0_2_3 = "NormalizedMoment_0_2_3"
-F_NORMALIZED_MOMENT_0_3_0 = "NormalizedMoment_0_3_0"
-F_NORMALIZED_MOMENT_0_3_1 = "NormalizedMoment_0_3_1"
-F_NORMALIZED_MOMENT_0_3_2 = "NormalizedMoment_0_3_2"
-F_NORMALIZED_MOMENT_0_3_3 = "NormalizedMoment_0_3_3"
-F_NORMALIZED_MOMENT_1_0_0 = "NormalizedMoment_1_0_0"
-F_NORMALIZED_MOMENT_1_0_1 = "NormalizedMoment_1_0_1"
-F_NORMALIZED_MOMENT_1_0_2 = "NormalizedMoment_1_0_2"
-F_NORMALIZED_MOMENT_1_0_3 = "NormalizedMoment_1_0_3"
-F_NORMALIZED_MOMENT_1_1_0 = "NormalizedMoment_1_1_0"
-F_NORMALIZED_MOMENT_1_1_1 = "NormalizedMoment_1_1_1"
-F_NORMALIZED_MOMENT_1_1_2 = "NormalizedMoment_1_1_2"
-F_NORMALIZED_MOMENT_1_1_3 = "NormalizedMoment_1_1_3"
-F_NORMALIZED_MOMENT_1_2_0 = "NormalizedMoment_1_2_0"
-F_NORMALIZED_MOMENT_1_2_1 = "NormalizedMoment_1_2_1"
-F_NORMALIZED_MOMENT_1_2_2 = "NormalizedMoment_1_2_2"
-F_NORMALIZED_MOMENT_1_2_3 = "NormalizedMoment_1_2_3"
-F_NORMALIZED_MOMENT_1_3_0 = "NormalizedMoment_1_3_0"
-F_NORMALIZED_MOMENT_1_3_1 = "NormalizedMoment_1_3_1"
-F_NORMALIZED_MOMENT_1_3_2 = "NormalizedMoment_1_3_2"
-F_NORMALIZED_MOMENT_1_3_3 = "NormalizedMoment_1_3_3"
-F_NORMALIZED_MOMENT_2_0_0 = "NormalizedMoment_2_0_0"
-F_NORMALIZED_MOMENT_2_0_1 = "NormalizedMoment_2_0_1"
-F_NORMALIZED_MOMENT_2_0_2 = "NormalizedMoment_2_0_2"
-F_NORMALIZED_MOMENT_2_0_3 = "NormalizedMoment_2_0_3"
-F_NORMALIZED_MOMENT_2_1_0 = "NormalizedMoment_2_1_0"
-F_NORMALIZED_MOMENT_2_1_1 = "NormalizedMoment_2_1_1"
-F_NORMALIZED_MOMENT_2_1_2 = "NormalizedMoment_2_1_2"
-F_NORMALIZED_MOMENT_2_1_3 = "NormalizedMoment_2_1_3"
-F_NORMALIZED_MOMENT_2_2_0 = "NormalizedMoment_2_2_0"
-F_NORMALIZED_MOMENT_2_2_1 = "NormalizedMoment_2_2_1"
-F_NORMALIZED_MOMENT_2_2_2 = "NormalizedMoment_2_2_2"
-F_NORMALIZED_MOMENT_2_2_3 = "NormalizedMoment_2_2_3"
-F_NORMALIZED_MOMENT_2_3_0 = "NormalizedMoment_2_3_0"
-F_NORMALIZED_MOMENT_2_3_1 = "NormalizedMoment_2_3_1"
-F_NORMALIZED_MOMENT_2_3_2 = "NormalizedMoment_2_3_2"
-F_NORMALIZED_MOMENT_2_3_3 = "NormalizedMoment_2_3_3"
-F_NORMALIZED_MOMENT_3_0_0 = "NormalizedMoment_3_0_0"
-F_NORMALIZED_MOMENT_3_0_1 = "NormalizedMoment_3_0_1"
-F_NORMALIZED_MOMENT_3_0_2 = "NormalizedMoment_3_0_2"
-F_NORMALIZED_MOMENT_3_0_3 = "NormalizedMoment_3_0_3"
-F_NORMALIZED_MOMENT_3_1_0 = "NormalizedMoment_3_1_0"
-F_NORMALIZED_MOMENT_3_1_1 = "NormalizedMoment_3_1_1"
-F_NORMALIZED_MOMENT_3_1_2 = "NormalizedMoment_3_1_2"
-F_NORMALIZED_MOMENT_3_1_3 = "NormalizedMoment_3_1_3"
-F_NORMALIZED_MOMENT_3_2_0 = "NormalizedMoment_3_2_0"
-F_NORMALIZED_MOMENT_3_2_1 = "NormalizedMoment_3_2_1"
-F_NORMALIZED_MOMENT_3_2_2 = "NormalizedMoment_3_2_2"
-F_NORMALIZED_MOMENT_3_2_3 = "NormalizedMoment_3_2_3"
-F_NORMALIZED_MOMENT_3_3_0 = "NormalizedMoment_3_3_0"
-F_NORMALIZED_MOMENT_3_3_1 = "NormalizedMoment_3_3_1"
-F_NORMALIZED_MOMENT_3_3_2 = "NormalizedMoment_3_3_2"
-F_NORMALIZED_MOMENT_3_3_3 = "NormalizedMoment_3_3_3"
-
-F_CENTRAL_MOMENT_0_0_0 = "CentralMoment_0_0_0"
-F_CENTRAL_MOMENT_0_0_1 = "CentralMoment_0_0_1"
-F_CENTRAL_MOMENT_0_0_2 = "CentralMoment_0_0_2"
-F_CENTRAL_MOMENT_0_0_3 = "CentralMoment_0_0_3"
-F_CENTRAL_MOMENT_0_1_0 = "CentralMoment_0_1_0"
-F_CENTRAL_MOMENT_0_1_1 = "CentralMoment_0_1_1"
-F_CENTRAL_MOMENT_0_1_2 = "CentralMoment_0_1_2"
-F_CENTRAL_MOMENT_0_1_3 = "CentralMoment_0_1_3"
-F_CENTRAL_MOMENT_0_2_0 = "CentralMoment_0_2_0"
-F_CENTRAL_MOMENT_0_2_1 = "CentralMoment_0_2_1"
-F_CENTRAL_MOMENT_0_2_2 = "CentralMoment_0_2_2"
-F_CENTRAL_MOMENT_0_2_3 = "CentralMoment_0_2_3"
-F_CENTRAL_MOMENT_0_3_0 = "CentralMoment_0_3_0"
-F_CENTRAL_MOMENT_0_3_1 = "CentralMoment_0_3_1"
-F_CENTRAL_MOMENT_0_3_2 = "CentralMoment_0_3_2"
-F_CENTRAL_MOMENT_0_3_3 = "CentralMoment_0_3_3"
-F_CENTRAL_MOMENT_1_0_0 = "CentralMoment_1_0_0"
-F_CENTRAL_MOMENT_1_0_1 = "CentralMoment_1_0_1"
-F_CENTRAL_MOMENT_1_0_2 = "CentralMoment_1_0_2"
-F_CENTRAL_MOMENT_1_0_3 = "CentralMoment_1_0_3"
-F_CENTRAL_MOMENT_1_1_0 = "CentralMoment_1_1_0"
-F_CENTRAL_MOMENT_1_1_1 = "CentralMoment_1_1_1"
-F_CENTRAL_MOMENT_1_1_2 = "CentralMoment_1_1_2"
-F_CENTRAL_MOMENT_1_1_3 = "CentralMoment_1_1_3"
-F_CENTRAL_MOMENT_1_2_0 = "CentralMoment_1_2_0"
-F_CENTRAL_MOMENT_1_2_1 = "CentralMoment_1_2_1"
-F_CENTRAL_MOMENT_1_2_2 = "CentralMoment_1_2_2"
-F_CENTRAL_MOMENT_1_2_3 = "CentralMoment_1_2_3"
-F_CENTRAL_MOMENT_1_3_0 = "CentralMoment_1_3_0"
-F_CENTRAL_MOMENT_1_3_1 = "CentralMoment_1_3_1"
-F_CENTRAL_MOMENT_1_3_2 = "CentralMoment_1_3_2"
-F_CENTRAL_MOMENT_1_3_3 = "CentralMoment_1_3_3"
-F_CENTRAL_MOMENT_2_0_0 = "CentralMoment_2_0_0"
-F_CENTRAL_MOMENT_2_0_1 = "CentralMoment_2_0_1"
-F_CENTRAL_MOMENT_2_0_2 = "CentralMoment_2_0_2"
-F_CENTRAL_MOMENT_2_0_3 = "CentralMoment_2_0_3"
-F_CENTRAL_MOMENT_2_1_0 = "CentralMoment_2_1_0"
-F_CENTRAL_MOMENT_2_1_1 = "CentralMoment_2_1_1"
-F_CENTRAL_MOMENT_2_1_2 = "CentralMoment_2_1_2"
-F_CENTRAL_MOMENT_2_1_3 = "CentralMoment_2_1_3"
-F_CENTRAL_MOMENT_2_2_0 = "CentralMoment_2_2_0"
-F_CENTRAL_MOMENT_2_2_1 = "CentralMoment_2_2_1"
-F_CENTRAL_MOMENT_2_2_2 = "CentralMoment_2_2_2"
-F_CENTRAL_MOMENT_2_2_3 = "CentralMoment_2_2_3"
-F_CENTRAL_MOMENT_2_3_0 = "CentralMoment_2_3_0"
-F_CENTRAL_MOMENT_2_3_1 = "CentralMoment_2_3_1"
-F_CENTRAL_MOMENT_2_3_2 = "CentralMoment_2_3_2"
-F_CENTRAL_MOMENT_2_3_3 = "CentralMoment_2_3_3"
-F_CENTRAL_MOMENT_3_0_0 = "CentralMoment_3_0_0"
-F_CENTRAL_MOMENT_3_0_1 = "CentralMoment_3_0_1"
-F_CENTRAL_MOMENT_3_0_2 = "CentralMoment_3_0_2"
-F_CENTRAL_MOMENT_3_0_3 = "CentralMoment_3_0_3"
-F_CENTRAL_MOMENT_3_1_0 = "CentralMoment_3_1_0"
-F_CENTRAL_MOMENT_3_1_1 = "CentralMoment_3_1_1"
-F_CENTRAL_MOMENT_3_1_2 = "CentralMoment_3_1_2"
-F_CENTRAL_MOMENT_3_1_3 = "CentralMoment_3_1_3"
-F_CENTRAL_MOMENT_3_2_0 = "CentralMoment_3_2_0"
-F_CENTRAL_MOMENT_3_2_1 = "CentralMoment_3_2_1"
-F_CENTRAL_MOMENT_3_2_2 = "CentralMoment_3_2_2"
-F_CENTRAL_MOMENT_3_2_3 = "CentralMoment_3_2_3"
-F_CENTRAL_MOMENT_3_3_0 = "CentralMoment_3_3_0"
-F_CENTRAL_MOMENT_3_3_1 = "CentralMoment_3_3_1"
-F_CENTRAL_MOMENT_3_3_2 = "CentralMoment_3_3_2"
-F_CENTRAL_MOMENT_3_3_3 = "CentralMoment_3_3_3"
-
-"""The non-Zernike features"""
-F_STD_2D = [
-    F_AREA,
-    F_PERIMETER,
-    F_MAXIMUM_RADIUS,
-    F_MEAN_RADIUS,
-    F_MEDIAN_RADIUS,
-    F_MIN_FERET_DIAMETER,
-    F_MAX_FERET_DIAMETER,
-    F_ORIENTATION,
-    F_ECCENTRICITY,
-    F_FORM_FACTOR,
-    F_SOLIDITY,
-    F_CONVEX_AREA,
-    F_COMPACTNESS,
-    F_BBOX_AREA,
-]
-F_STD_3D = [
-    F_VOLUME,
-    F_SURFACE_AREA,
-    F_CENTER_Z,
-    F_BBOX_VOLUME,
-    F_MIN_Z,
-    F_MAX_Z,
-]
-F_ADV_2D = [
-    F_SPATIAL_MOMENT_0_0,
-    F_SPATIAL_MOMENT_0_1,
-    F_SPATIAL_MOMENT_0_2,
-    F_SPATIAL_MOMENT_0_3,
-    F_SPATIAL_MOMENT_1_0,
-    F_SPATIAL_MOMENT_1_1,
-    F_SPATIAL_MOMENT_1_2,
-    F_SPATIAL_MOMENT_1_3,
-    F_SPATIAL_MOMENT_2_0,
-    F_SPATIAL_MOMENT_2_1,
-    F_SPATIAL_MOMENT_2_2,
-    F_SPATIAL_MOMENT_2_3,
-    F_CENTRAL_MOMENT_0_0,
-    F_CENTRAL_MOMENT_0_1,
-    F_CENTRAL_MOMENT_0_2,
-    F_CENTRAL_MOMENT_0_3,
-    F_CENTRAL_MOMENT_1_0,
-    F_CENTRAL_MOMENT_1_1,
-    F_CENTRAL_MOMENT_1_2,
-    F_CENTRAL_MOMENT_1_3,
-    F_CENTRAL_MOMENT_2_0,
-    F_CENTRAL_MOMENT_2_1,
-    F_CENTRAL_MOMENT_2_2,
-    F_CENTRAL_MOMENT_2_3,
-    F_NORMALIZED_MOMENT_0_0,
-    F_NORMALIZED_MOMENT_0_1,
-    F_NORMALIZED_MOMENT_0_2,
-    F_NORMALIZED_MOMENT_0_3,
-    F_NORMALIZED_MOMENT_1_0,
-    F_NORMALIZED_MOMENT_1_1,
-    F_NORMALIZED_MOMENT_1_2,
-    F_NORMALIZED_MOMENT_1_3,
-    F_NORMALIZED_MOMENT_2_0,
-    F_NORMALIZED_MOMENT_2_1,
-    F_NORMALIZED_MOMENT_2_2,
-    F_NORMALIZED_MOMENT_2_3,
-    F_NORMALIZED_MOMENT_3_0,
-    F_NORMALIZED_MOMENT_3_1,
-    F_NORMALIZED_MOMENT_3_2,
-    F_NORMALIZED_MOMENT_3_3,
-    F_HU_MOMENT_0,
-    F_HU_MOMENT_1,
-    F_HU_MOMENT_2,
-    F_HU_MOMENT_3,
-    F_HU_MOMENT_4,
-    F_HU_MOMENT_5,
-    F_HU_MOMENT_6,
-    F_INERTIA_TENSOR_0_0,
-    F_INERTIA_TENSOR_0_1,
-    F_INERTIA_TENSOR_1_0,
-    F_INERTIA_TENSOR_1_1,
-    F_INERTIA_TENSOR_EIGENVALUES_0,
-    F_INERTIA_TENSOR_EIGENVALUES_1,
-]
-F_ADV_3D = [F_SOLIDITY]
-F_STANDARD = [
-    F_EXTENT,
-    F_EULER_NUMBER,
-    F_EQUIVALENT_DIAMETER,
-    F_MAJOR_AXIS_LENGTH,
-    F_MINOR_AXIS_LENGTH,
-    F_CENTER_X,
-    F_CENTER_Y,
-    F_MIN_X,
-    F_MIN_Y,
-    F_MAX_X,
-    F_MAX_Y,
-]
-
-"""
-calculate_advanced : bool, optional
-    If True calculate additional statistics for object moments 
-    and intertia tensors in **2D mode**. These features should not require much 
-    additional time to calculate, but do add many additional columns to the 
-    resulting output files.
-
-    For 3D images this setting enables the Solidity measurement, which can be 
-    time-consuming to calculate.
-    
-calculate_zernikes : bool, optional
-    If True calculate the Zernike shape features. Because the first 10 
-    Zernike polynomials (from order 0 to order 9) are calculated, this operation 
-    can be time consuming if the image contains a lot of objects. Set as False
-    if you are measuring 3D objects with this module.
-    
-new_features : bool, optional
-   If true calculate additional features not present in CellProfiler4 (e.g., perimeter_crofton).
-"""
 
 
 def _single_slice_inputs(
@@ -608,6 +231,7 @@ def get_sizeshape(
     spacing: Optional[tuple[float, ...]] = None,
     *,
     border_surface_policy: str = "closed",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Compute the size/shape measurements for multiple object masks.
 
@@ -619,6 +243,7 @@ def get_sizeshape(
     As for explicit 2D inputs, measurements are in pixels; ``spacing`` applies
     only to the 3D surface-area calculation. A batch (list/tuple or 4D array)
     returns one dict per image.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
 
     The 3D ``SurfaceArea`` is the area of a closed surface, so it does not depend
     on where the object lies in the volume. ``border_surface_policy="open"``
@@ -754,10 +379,7 @@ def _get_sizeshape(
         }
 
         if new_features:
-            results |= {
-                F_CONVEX_AREA: props["area_convex"],
-                F_FILLED_AREA: props["area_filled"],
-            }
+            results[F_FILLED_AREA] = props["area_filled"]
 
         if calculate_advanced:
             # Spatial / central / normalized / Hu moments and the inertia tensor all come from the
@@ -766,10 +388,7 @@ def _get_sizeshape(
             results |= moment_feature_dict(raw, central, normalized, hu, inertia)
 
         if new_features:
-            results |= {
-                F_PERIMETER_CROFTON: props["perimeter_crofton"],
-                F_FILLED_AREA: props["area_filled"],
-            }
+            results[F_PERIMETER_CROFTON] = props["perimeter_crofton"]
 
     else:
         props = skimage.measure.regionprops_table(
@@ -834,212 +453,21 @@ def _get_sizeshape(
                 F_SOLIDITY: props["area"] / convex,
             }
             if new_features:
-                results |= {
-                    F_SPATIAL_MOMENT_0_0_0: props["moments-0-0-0"],
-                    F_SPATIAL_MOMENT_0_0_1: props["moments-0-0-1"],
-                    F_SPATIAL_MOMENT_0_0_2: props["moments-0-0-2"],
-                    F_SPATIAL_MOMENT_0_0_3: props["moments-0-0-3"],
-                    F_SPATIAL_MOMENT_0_1_0: props["moments-0-1-0"],
-                    F_SPATIAL_MOMENT_0_1_1: props["moments-0-1-1"],
-                    F_SPATIAL_MOMENT_0_1_2: props["moments-0-1-2"],
-                    F_SPATIAL_MOMENT_0_1_3: props["moments-0-1-3"],
-                    F_SPATIAL_MOMENT_0_2_0: props["moments-0-2-0"],
-                    F_SPATIAL_MOMENT_0_2_1: props["moments-0-2-1"],
-                    F_SPATIAL_MOMENT_0_2_2: props["moments-0-2-2"],
-                    F_SPATIAL_MOMENT_0_2_3: props["moments-0-2-3"],
-                    F_SPATIAL_MOMENT_0_3_0: props["moments-0-3-0"],
-                    F_SPATIAL_MOMENT_0_3_1: props["moments-0-3-1"],
-                    F_SPATIAL_MOMENT_0_3_2: props["moments-0-3-2"],
-                    F_SPATIAL_MOMENT_0_3_3: props["moments-0-3-3"],
-                    F_SPATIAL_MOMENT_1_0_0: props["moments-1-0-0"],
-                    F_SPATIAL_MOMENT_1_0_1: props["moments-1-0-1"],
-                    F_SPATIAL_MOMENT_1_0_2: props["moments-1-0-2"],
-                    F_SPATIAL_MOMENT_1_0_3: props["moments-1-0-3"],
-                    F_SPATIAL_MOMENT_1_1_0: props["moments-1-1-0"],
-                    F_SPATIAL_MOMENT_1_1_1: props["moments-1-1-1"],
-                    F_SPATIAL_MOMENT_1_1_2: props["moments-1-1-2"],
-                    F_SPATIAL_MOMENT_1_1_3: props["moments-1-1-3"],
-                    F_SPATIAL_MOMENT_1_2_0: props["moments-1-2-0"],
-                    F_SPATIAL_MOMENT_1_2_1: props["moments-1-2-1"],
-                    F_SPATIAL_MOMENT_1_2_2: props["moments-1-2-2"],
-                    F_SPATIAL_MOMENT_1_2_3: props["moments-1-2-3"],
-                    F_SPATIAL_MOMENT_1_3_0: props["moments-1-3-0"],
-                    F_SPATIAL_MOMENT_1_3_1: props["moments-1-3-1"],
-                    F_SPATIAL_MOMENT_1_3_2: props["moments-1-3-2"],
-                    F_SPATIAL_MOMENT_1_3_3: props["moments-1-3-3"],
-                    F_SPATIAL_MOMENT_2_0_0: props["moments-2-0-0"],
-                    F_SPATIAL_MOMENT_2_0_1: props["moments-2-0-1"],
-                    F_SPATIAL_MOMENT_2_0_2: props["moments-2-0-2"],
-                    F_SPATIAL_MOMENT_2_0_3: props["moments-2-0-3"],
-                    F_SPATIAL_MOMENT_2_1_0: props["moments-2-1-0"],
-                    F_SPATIAL_MOMENT_2_1_1: props["moments-2-1-1"],
-                    F_SPATIAL_MOMENT_2_1_2: props["moments-2-1-2"],
-                    F_SPATIAL_MOMENT_2_1_3: props["moments-2-1-3"],
-                    F_SPATIAL_MOMENT_2_2_0: props["moments-2-2-0"],
-                    F_SPATIAL_MOMENT_2_2_1: props["moments-2-2-1"],
-                    F_SPATIAL_MOMENT_2_2_2: props["moments-2-2-2"],
-                    F_SPATIAL_MOMENT_2_2_3: props["moments-2-2-3"],
-                    F_SPATIAL_MOMENT_2_3_0: props["moments-2-3-0"],
-                    F_SPATIAL_MOMENT_2_3_1: props["moments-2-3-1"],
-                    F_SPATIAL_MOMENT_2_3_2: props["moments-2-3-2"],
-                    F_SPATIAL_MOMENT_2_3_3: props["moments-2-3-3"],
-                    F_SPATIAL_MOMENT_3_0_0: props["moments-3-0-0"],
-                    F_SPATIAL_MOMENT_3_0_1: props["moments-3-0-1"],
-                    F_SPATIAL_MOMENT_3_0_2: props["moments-3-0-2"],
-                    F_SPATIAL_MOMENT_3_0_3: props["moments-3-0-3"],
-                    F_SPATIAL_MOMENT_3_1_0: props["moments-3-1-0"],
-                    F_SPATIAL_MOMENT_3_1_1: props["moments-3-1-1"],
-                    F_SPATIAL_MOMENT_3_1_2: props["moments-3-1-2"],
-                    F_SPATIAL_MOMENT_3_1_3: props["moments-3-1-3"],
-                    F_SPATIAL_MOMENT_3_2_0: props["moments-3-2-0"],
-                    F_SPATIAL_MOMENT_3_2_1: props["moments-3-2-1"],
-                    F_SPATIAL_MOMENT_3_2_2: props["moments-3-2-2"],
-                    F_SPATIAL_MOMENT_3_2_3: props["moments-3-2-3"],
-                    F_SPATIAL_MOMENT_3_3_0: props["moments-3-3-0"],
-                    F_SPATIAL_MOMENT_3_3_1: props["moments-3-3-1"],
-                    F_SPATIAL_MOMENT_3_3_2: props["moments-3-3-2"],
-                    F_SPATIAL_MOMENT_3_3_3: props["moments-3-3-3"],
-                    F_CENTRAL_MOMENT_0_0_0: props["moments_central-0-0-0"],
-                    F_CENTRAL_MOMENT_0_0_1: props["moments_central-0-0-1"],
-                    F_CENTRAL_MOMENT_0_0_2: props["moments_central-0-0-2"],
-                    F_CENTRAL_MOMENT_0_0_3: props["moments_central-0-0-3"],
-                    F_CENTRAL_MOMENT_0_1_0: props["moments_central-0-1-0"],
-                    F_CENTRAL_MOMENT_0_1_1: props["moments_central-0-1-1"],
-                    F_CENTRAL_MOMENT_0_1_2: props["moments_central-0-1-2"],
-                    F_CENTRAL_MOMENT_0_1_3: props["moments_central-0-1-3"],
-                    F_CENTRAL_MOMENT_0_2_0: props["moments_central-0-2-0"],
-                    F_CENTRAL_MOMENT_0_2_1: props["moments_central-0-2-1"],
-                    F_CENTRAL_MOMENT_0_2_2: props["moments_central-0-2-2"],
-                    F_CENTRAL_MOMENT_0_2_3: props["moments_central-0-2-3"],
-                    F_CENTRAL_MOMENT_0_3_0: props["moments_central-0-3-0"],
-                    F_CENTRAL_MOMENT_0_3_1: props["moments_central-0-3-1"],
-                    F_CENTRAL_MOMENT_0_3_2: props["moments_central-0-3-2"],
-                    F_CENTRAL_MOMENT_0_3_3: props["moments_central-0-3-3"],
-                    F_CENTRAL_MOMENT_1_0_0: props["moments_central-1-0-0"],
-                    F_CENTRAL_MOMENT_1_0_1: props["moments_central-1-0-1"],
-                    F_CENTRAL_MOMENT_1_0_2: props["moments_central-1-0-2"],
-                    F_CENTRAL_MOMENT_1_0_3: props["moments_central-1-0-3"],
-                    F_CENTRAL_MOMENT_1_1_0: props["moments_central-1-1-0"],
-                    F_CENTRAL_MOMENT_1_1_1: props["moments_central-1-1-1"],
-                    F_CENTRAL_MOMENT_1_1_2: props["moments_central-1-1-2"],
-                    F_CENTRAL_MOMENT_1_1_3: props["moments_central-1-1-3"],
-                    F_CENTRAL_MOMENT_1_2_0: props["moments_central-1-2-0"],
-                    F_CENTRAL_MOMENT_1_2_1: props["moments_central-1-2-1"],
-                    F_CENTRAL_MOMENT_1_2_2: props["moments_central-1-2-2"],
-                    F_CENTRAL_MOMENT_1_2_3: props["moments_central-1-2-3"],
-                    F_CENTRAL_MOMENT_1_3_0: props["moments_central-1-3-0"],
-                    F_CENTRAL_MOMENT_1_3_1: props["moments_central-1-3-1"],
-                    F_CENTRAL_MOMENT_1_3_2: props["moments_central-1-3-2"],
-                    F_CENTRAL_MOMENT_1_3_3: props["moments_central-1-3-3"],
-                    F_CENTRAL_MOMENT_2_0_0: props["moments_central-2-0-0"],
-                    F_CENTRAL_MOMENT_2_0_1: props["moments_central-2-0-1"],
-                    F_CENTRAL_MOMENT_2_0_2: props["moments_central-2-0-2"],
-                    F_CENTRAL_MOMENT_2_0_3: props["moments_central-2-0-3"],
-                    F_CENTRAL_MOMENT_2_1_0: props["moments_central-2-1-0"],
-                    F_CENTRAL_MOMENT_2_1_1: props["moments_central-2-1-1"],
-                    F_CENTRAL_MOMENT_2_1_2: props["moments_central-2-1-2"],
-                    F_CENTRAL_MOMENT_2_1_3: props["moments_central-2-1-3"],
-                    F_CENTRAL_MOMENT_2_2_0: props["moments_central-2-2-0"],
-                    F_CENTRAL_MOMENT_2_2_1: props["moments_central-2-2-1"],
-                    F_CENTRAL_MOMENT_2_2_2: props["moments_central-2-2-2"],
-                    F_CENTRAL_MOMENT_2_2_3: props["moments_central-2-2-3"],
-                    F_CENTRAL_MOMENT_2_3_0: props["moments_central-2-3-0"],
-                    F_CENTRAL_MOMENT_2_3_1: props["moments_central-2-3-1"],
-                    F_CENTRAL_MOMENT_2_3_2: props["moments_central-2-3-2"],
-                    F_CENTRAL_MOMENT_2_3_3: props["moments_central-2-3-3"],
-                    F_CENTRAL_MOMENT_3_0_0: props["moments_central-3-0-0"],
-                    F_CENTRAL_MOMENT_3_0_1: props["moments_central-3-0-1"],
-                    F_CENTRAL_MOMENT_3_0_2: props["moments_central-3-0-2"],
-                    F_CENTRAL_MOMENT_3_0_3: props["moments_central-3-0-3"],
-                    F_CENTRAL_MOMENT_3_1_0: props["moments_central-3-1-0"],
-                    F_CENTRAL_MOMENT_3_1_1: props["moments_central-3-1-1"],
-                    F_CENTRAL_MOMENT_3_1_2: props["moments_central-3-1-2"],
-                    F_CENTRAL_MOMENT_3_1_3: props["moments_central-3-1-3"],
-                    F_CENTRAL_MOMENT_3_2_0: props["moments_central-3-2-0"],
-                    F_CENTRAL_MOMENT_3_2_1: props["moments_central-3-2-1"],
-                    F_CENTRAL_MOMENT_3_2_2: props["moments_central-3-2-2"],
-                    F_CENTRAL_MOMENT_3_2_3: props["moments_central-3-2-3"],
-                    F_CENTRAL_MOMENT_3_3_0: props["moments_central-3-3-0"],
-                    F_CENTRAL_MOMENT_3_3_1: props["moments_central-3-3-1"],
-                    F_CENTRAL_MOMENT_3_3_2: props["moments_central-3-3-2"],
-                    F_CENTRAL_MOMENT_3_3_3: props["moments_central-3-3-3"],
-                    F_NORMALIZED_MOMENT_0_0_0: props["moments_normalized-0-0-0"],
-                    F_NORMALIZED_MOMENT_0_0_1: props["moments_normalized-0-0-1"],
-                    F_NORMALIZED_MOMENT_0_0_2: props["moments_normalized-0-0-2"],
-                    F_NORMALIZED_MOMENT_0_0_3: props["moments_normalized-0-0-3"],
-                    F_NORMALIZED_MOMENT_0_1_0: props["moments_normalized-0-1-0"],
-                    F_NORMALIZED_MOMENT_0_1_1: props["moments_normalized-0-1-1"],
-                    F_NORMALIZED_MOMENT_0_1_2: props["moments_normalized-0-1-2"],
-                    F_NORMALIZED_MOMENT_0_1_3: props["moments_normalized-0-1-3"],
-                    F_NORMALIZED_MOMENT_0_2_0: props["moments_normalized-0-2-0"],
-                    F_NORMALIZED_MOMENT_0_2_1: props["moments_normalized-0-2-1"],
-                    F_NORMALIZED_MOMENT_0_2_2: props["moments_normalized-0-2-2"],
-                    F_NORMALIZED_MOMENT_0_2_3: props["moments_normalized-0-2-3"],
-                    F_NORMALIZED_MOMENT_0_3_0: props["moments_normalized-0-3-0"],
-                    F_NORMALIZED_MOMENT_0_3_1: props["moments_normalized-0-3-1"],
-                    F_NORMALIZED_MOMENT_0_3_2: props["moments_normalized-0-3-2"],
-                    F_NORMALIZED_MOMENT_0_3_3: props["moments_normalized-0-3-3"],
-                    F_NORMALIZED_MOMENT_1_0_0: props["moments_normalized-1-0-0"],
-                    F_NORMALIZED_MOMENT_1_0_1: props["moments_normalized-1-0-1"],
-                    F_NORMALIZED_MOMENT_1_0_2: props["moments_normalized-1-0-2"],
-                    F_NORMALIZED_MOMENT_1_0_3: props["moments_normalized-1-0-3"],
-                    F_NORMALIZED_MOMENT_1_1_0: props["moments_normalized-1-1-0"],
-                    F_NORMALIZED_MOMENT_1_1_1: props["moments_normalized-1-1-1"],
-                    F_NORMALIZED_MOMENT_1_1_2: props["moments_normalized-1-1-2"],
-                    F_NORMALIZED_MOMENT_1_1_3: props["moments_normalized-1-1-3"],
-                    F_NORMALIZED_MOMENT_1_2_0: props["moments_normalized-1-2-0"],
-                    F_NORMALIZED_MOMENT_1_2_1: props["moments_normalized-1-2-1"],
-                    F_NORMALIZED_MOMENT_1_2_2: props["moments_normalized-1-2-2"],
-                    F_NORMALIZED_MOMENT_1_2_3: props["moments_normalized-1-2-3"],
-                    F_NORMALIZED_MOMENT_1_3_0: props["moments_normalized-1-3-0"],
-                    F_NORMALIZED_MOMENT_1_3_1: props["moments_normalized-1-3-1"],
-                    F_NORMALIZED_MOMENT_1_3_2: props["moments_normalized-1-3-2"],
-                    F_NORMALIZED_MOMENT_1_3_3: props["moments_normalized-1-3-3"],
-                    F_NORMALIZED_MOMENT_2_0_0: props["moments_normalized-2-0-0"],
-                    F_NORMALIZED_MOMENT_2_0_1: props["moments_normalized-2-0-1"],
-                    F_NORMALIZED_MOMENT_2_0_2: props["moments_normalized-2-0-2"],
-                    F_NORMALIZED_MOMENT_2_0_3: props["moments_normalized-2-0-3"],
-                    F_NORMALIZED_MOMENT_2_1_0: props["moments_normalized-2-1-0"],
-                    F_NORMALIZED_MOMENT_2_1_1: props["moments_normalized-2-1-1"],
-                    F_NORMALIZED_MOMENT_2_1_2: props["moments_normalized-2-1-2"],
-                    F_NORMALIZED_MOMENT_2_1_3: props["moments_normalized-2-1-3"],
-                    F_NORMALIZED_MOMENT_2_2_0: props["moments_normalized-2-2-0"],
-                    F_NORMALIZED_MOMENT_2_2_1: props["moments_normalized-2-2-1"],
-                    F_NORMALIZED_MOMENT_2_2_2: props["moments_normalized-2-2-2"],
-                    F_NORMALIZED_MOMENT_2_2_3: props["moments_normalized-2-2-3"],
-                    F_NORMALIZED_MOMENT_2_3_0: props["moments_normalized-2-3-0"],
-                    F_NORMALIZED_MOMENT_2_3_1: props["moments_normalized-2-3-1"],
-                    F_NORMALIZED_MOMENT_2_3_2: props["moments_normalized-2-3-2"],
-                    F_NORMALIZED_MOMENT_2_3_3: props["moments_normalized-2-3-3"],
-                    F_NORMALIZED_MOMENT_3_0_0: props["moments_normalized-3-0-0"],
-                    F_NORMALIZED_MOMENT_3_0_1: props["moments_normalized-3-0-1"],
-                    F_NORMALIZED_MOMENT_3_0_2: props["moments_normalized-3-0-2"],
-                    F_NORMALIZED_MOMENT_3_0_3: props["moments_normalized-3-0-3"],
-                    F_NORMALIZED_MOMENT_3_1_0: props["moments_normalized-3-1-0"],
-                    F_NORMALIZED_MOMENT_3_1_1: props["moments_normalized-3-1-1"],
-                    F_NORMALIZED_MOMENT_3_1_2: props["moments_normalized-3-1-2"],
-                    F_NORMALIZED_MOMENT_3_1_3: props["moments_normalized-3-1-3"],
-                    F_NORMALIZED_MOMENT_3_2_0: props["moments_normalized-3-2-0"],
-                    F_NORMALIZED_MOMENT_3_2_1: props["moments_normalized-3-2-1"],
-                    F_NORMALIZED_MOMENT_3_2_2: props["moments_normalized-3-2-2"],
-                    F_NORMALIZED_MOMENT_3_2_3: props["moments_normalized-3-2-3"],
-                    F_NORMALIZED_MOMENT_3_3_0: props["moments_normalized-3-3-0"],
-                    F_NORMALIZED_MOMENT_3_3_1: props["moments_normalized-3-3-1"],
-                    F_NORMALIZED_MOMENT_3_3_2: props["moments_normalized-3-3-2"],
-                    F_NORMALIZED_MOMENT_3_3_3: props["moments_normalized-3-3-3"],
-                    F_INERTIA_TENSOR_0_0: props["inertia_tensor-0-0"],
-                    F_INERTIA_TENSOR_0_1: props["inertia_tensor-0-1"],
-                    F_INERTIA_TENSOR_0_2: props["inertia_tensor-0-2"],
-                    F_INERTIA_TENSOR_1_0: props["inertia_tensor-1-0"],
-                    F_INERTIA_TENSOR_1_1: props["inertia_tensor-1-1"],
-                    F_INERTIA_TENSOR_1_2: props["inertia_tensor-1-2"],
-                    F_INERTIA_TENSOR_2_0: props["inertia_tensor-2-0"],
-                    F_INERTIA_TENSOR_2_1: props["inertia_tensor-2-1"],
-                    F_INERTIA_TENSOR_2_2: props["inertia_tensor-2-2"],
-                    F_INERTIA_TENSOR_EIGENVALUES_0: props["inertia_tensor_eigvals-0"],
-                    F_INERTIA_TENSOR_EIGENVALUES_1: props["inertia_tensor_eigvals-1"],
-                    F_INERTIA_TENSOR_EIGENVALUES_2: props["inertia_tensor_eigvals-2"],
-                }
+                # regionprops names each column "<property>-<p>-<q>-<r>".
+                orders = list(itertools.product(range(4), repeat=3))
+                for name, prop in (
+                    ("SpatialMoment", "moments"),
+                    ("CentralMoment", "moments_central"),
+                    ("NormalizedMoment", "moments_normalized"),
+                ):
+                    for p, q, r in orders:
+                        results[f"{name}_{p}_{q}_{r}"] = props[f"{prop}-{p}-{q}-{r}"]
+                for i, j in itertools.product(range(3), repeat=2):
+                    results[f"InertiaTensor_{i}_{j}"] = props[f"inertia_tensor-{i}-{j}"]
+                for i in range(3):
+                    results[f"InertiaTensorEigenvalues_{i}"] = props[
+                        f"inertia_tensor_eigvals-{i}"
+                    ]
         if new_features:
             results |= {
                 F_FILLED_VOLUME: props["area_filled"],
@@ -1052,9 +480,10 @@ def _get_sizeshape(
 @batch_dispatch
 def get_zernike(
     masks: NDArray[numpy.integer],
-    pixels: NDArray[numpy.floating] | None,
-    zernike_numbers: int = 9,
+    pixels: NDArray[numpy.floating] | None = None,
+    zernike_degree: int = 9,
     *,
+    max_workers: int | None = None,
     legacy_boundary: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Zernike shape features (including singleton-Z volumes); pixels are unused.
@@ -1064,12 +493,13 @@ def get_zernike(
     ``legacy_boundary=True`` restores the previous strict unit-disk cutoff,
     including its position-dependent exclusion of rounded boundary pixels.
     The default includes boundary pixels within a squared-radius tolerance of 1e-9.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     measured_masks = as_2d(masks)
     if measured_masks is None:
         return {}
     masks = measured_masks
-    zernike_indexes = get_zernike_indexes(zernike_numbers + 1)
+    zernike_indexes = get_zernike_indexes(zernike_degree + 1)
 
     real_sums, imag_sums, radii, _counts = _zernike_scores(
         masks, zernike_indexes, legacy_boundary=legacy_boundary
@@ -1190,12 +620,16 @@ def _feret_chunk(hull, counts):
 
 @batch_dispatch
 def get_feret(
-    masks: NDArray[numpy.integer], pixels: NDArray[numpy.floating] | None
+    masks: NDArray[numpy.integer],
+    pixels: NDArray[numpy.floating] | None = None,
+    *,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Feret diameters (2D calculations, including singleton-Z volumes).
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    A batch (list/tuple or 4D array) returns one dict per image.
+    A batch (list/tuple or 4D array) returns one dict per image. Pixels are unused.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     measured_masks = as_2d(masks)
     if measured_masks is None:

@@ -1,17 +1,7 @@
-import functools
+"""
+MeasureObjectIntensityDistribution
+==================================
 
-import numpy
-import numpy.ma
-import scipy.ndimage
-import scipy.sparse
-from skimage.graph import MCP_Geometric
-
-from cp_measure._hull import _color_labels
-from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch, feature_dict
-from cp_measure.utils import _zernike_scores, get_zernike_indexes
-from numpy.typing import NDArray
-
-""""
 ============ ============ ===============
 Supports 2D? Supports 3D? Respects masks?
 ============ ============ ===============
@@ -41,16 +31,24 @@ Measurements made by this module
 
 """
 
-Z_NONE = "None"
-Z_MAGNITUDES = "Magnitudes only"
-Z_MAGNITUDES_AND_PHASE = "Magnitudes and phase"
-Z_ALL = [Z_NONE, Z_MAGNITUDES, Z_MAGNITUDES_AND_PHASE]
+import functools
+
+import numpy
+import numpy.ma
+import scipy.ndimage
+import scipy.sparse
+from skimage.graph import MCP_Geometric
+
+from cp_measure._hull import _color_labels
+from cp_measure._precision import Precision, validate_precision
+from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch, feature_dict
+from cp_measure.utils import _zernike_scores, get_zernike_indexes
+from numpy.typing import NDArray
 
 M_CATEGORY = "RadialDistribution"
 F_FRAC_AT_D = "FracAtD"
 F_MEAN_FRAC = "MeanFrac"
 F_RADIAL_CV = "RadialCV"
-F_ALL = [F_FRAC_AT_D, F_MEAN_FRAC, F_RADIAL_CV]
 
 FF_SCALE = "%dof%d"
 FF_OVERFLOW = "Overflow"
@@ -62,34 +60,6 @@ MF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_GENERIC))
 OF_FRAC_AT_D = "_".join((M_CATEGORY, F_FRAC_AT_D, FF_OVERFLOW))
 OF_MEAN_FRAC = "_".join((M_CATEGORY, F_MEAN_FRAC, FF_OVERFLOW))
 OF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_OVERFLOW))
-
-"""# of settings aside from groups"""
-SETTINGS_STATIC_COUNT = 3
-"""# of settings in image group"""
-SETTINGS_IMAGE_GROUP_COUNT = 1
-"""# of settings in object group"""
-SETTINGS_OBJECT_GROUP_COUNT = 3
-"""# of settings in bin group, v1"""
-SETTINGS_BIN_GROUP_COUNT_V1 = 1
-"""# of settings in bin group, v2"""
-SETTINGS_BIN_GROUP_COUNT_V2 = 3
-SETTINGS_BIN_GROUP_COUNT = 3
-"""# of settings in heatmap group, v4"""
-SETTINGS_HEATMAP_GROUP_COUNT_V4 = 7
-SETTINGS_HEATMAP_GROUP_COUNT = 7
-"""Offset of center choice in object group"""
-SETTINGS_CENTER_CHOICE_OFFSET = 1
-
-A_FRAC_AT_D = "Fraction at Distance"
-A_MEAN_FRAC = "Mean Fraction"
-A_RADIAL_CV = "Radial CV"
-MEASUREMENT_CHOICES = [A_FRAC_AT_D, A_MEAN_FRAC, A_RADIAL_CV]
-
-MEASUREMENT_ALIASES = {
-    A_FRAC_AT_D: MF_FRAC_AT_D,
-    A_MEAN_FRAC: MF_MEAN_FRAC,
-    A_RADIAL_CV: MF_RADIAL_CV,
-}
 
 
 # The 8 neighbors, in skimage's default order; passing them skips MCP's setup.
@@ -186,7 +156,7 @@ def get_radial_distribution(
     maximum_radius: int = 100,
     *,
     center_tie_break: str = "first",
-    accumulation_dtype: str = "float64",
+    precision: Precision = "float64",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
@@ -232,20 +202,19 @@ def get_radial_distribution(
         selects the last maximum per label in the legacy whole-field scalar
         quicksort order. Cropping or changing other objects can move tied centers.
 
-    accumulation_dtype : {"float64", "input"}
+    precision : {"float64", "input"}
         ``"float64"`` always accumulates in double precision. ``"input"`` uses
         float32 for float32 images and float64 otherwise, avoiding overflow on
         integer images.
 
-    Use ``center_tie_break="global_quicksort"`` and ``accumulation_dtype="input"``
+    Use ``center_tie_break="global_quicksort"`` and ``precision="input"``
     together with the original masks and normalized float32 images to match
     CellProfiler 4.2.8 radial bins centered on the measured objects. Neither
     option changes radial Zernikes.
     """
     if center_tie_break not in ("first", "global_quicksort"):
         raise ValueError("center_tie_break must be 'first' or 'global_quicksort'")
-    if accumulation_dtype not in ("float64", "input"):
-        raise ValueError("accumulation_dtype must be 'float64' or 'input'")
+    validate_precision(precision)
     measured = as_2d_pair(labels, pixels)
     if measured is None:
         return {}
@@ -255,11 +224,7 @@ def get_radial_distribution(
         labels = labels.astype(numpy.int64)
     # The histograms below sum in the pixel dtype, so integer images would wrap
     # around (uint8: 300 x 200 sums to 96) and float32 would lose precision.
-    if (
-        accumulation_dtype == "input"
-        and pixels.dtype.kind == "f"
-        and pixels.dtype.itemsize == 4
-    ):
+    if precision == "input" and pixels.dtype.kind == "f" and pixels.dtype.itemsize == 4:
         pixels = numpy.asarray(pixels, dtype=numpy.float32)
     else:
         pixels = numpy.asarray(pixels, dtype=numpy.float64)
@@ -393,6 +358,7 @@ def get_radial_zernikes(
     pixels: NDArray[numpy.floating],
     zernike_degree: int = 9,
     *,
+    max_workers: int | None = None,
     legacy_boundary: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object radial Zernikes (2D calculations, including singleton-Z volumes).
@@ -409,6 +375,7 @@ def get_radial_zernikes(
     ``legacy_boundary=True`` restores the previous strict unit-disk cutoff,
     including its position-dependent exclusion of rounded boundary pixels.
     The default includes boundary pixels within a squared-radius tolerance of 1e-9.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     measured = as_2d_pair(labels, pixels)
     if measured is None:
