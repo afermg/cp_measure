@@ -16,8 +16,7 @@ from cp_measure.primitives.shapes import as_2d, batch_dispatch, feature_dict
 from cp_measure._hull import convex_hulls
 from cp_measure.utils import _zernike_scores, get_zernike_indexes
 
-__doc__ = """\
-MeasureObjectSizeShape
+__doc__ = r"""MeasureObjectSizeShape
 ======================
 
 **MeasureObjectSizeShape** measures several area and shape features

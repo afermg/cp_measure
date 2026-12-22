@@ -4,7 +4,7 @@ import skimage.segmentation
 from numpy.typing import NDArray
 from cp_measure.primitives.shapes import batch_dispatch
 
-__doc__ = """
+__doc__ = r"""
 MeasureObjectIntensity
 ======================
 
