@@ -24,7 +24,7 @@ If numba is installed but cannot be imported, the first call that selects its me
 
 ## Threads
 
-The numba backend uses up to one thread per CPU the process may use, and fewer for small batches. The usable CPUs are the process's CPU affinity, which Slurm and cgroups restrict, capped by `NUMBA_NUM_THREADS`. To use fewer threads, set `NUMBA_NUM_THREADS` before starting Python, or run the process on fewer CPUs.
+The numba backend uses up to one thread per CPU the process may use, and fewer for small batches. The usable CPUs are the process's CPU affinity, which Slurm and cgroups restrict, capped by `NUMBA_NUM_THREADS`. To use fewer threads, set `NUMBA_NUM_THREADS` before starting Python, or run the process on fewer CPUs. The numba `sizeshape`, `zernike`, `feret`, `granularity` and `radial_zernikes` functions from the bulk getters also take `max_workers`, which caps the threads they use for a batch of images.
 
 ## Where numba results differ from NumPy
 

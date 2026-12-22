@@ -53,14 +53,14 @@ Measure a whole plate quickly with the numba backend.
 :link: cellprofiler
 :link-type: doc
 
-Every deliberate difference from CellProfiler 5, the changes from CellProfiler 4.2.8, and how to match either where possible.
+The deliberate differences from a pinned revision of CellProfiler's main branch, and the options that match it where they exist.
 :::
 
 :::{grid-item-card} API reference {octicon}`book;1em;`
 :link: api
 :link-type: doc
 
-Every public function and its options.
+Signatures and options of the featurizer, the bulk getters and the measurement functions.
 :::
 ::::
 
