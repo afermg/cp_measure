@@ -1,18 +1,17 @@
-"""Canonical ``(B, Z, Y, X)`` input normalisation (numpy, backend-agnostic).
+"""Batch input normalisation to ``(Z, Y, X)`` volumes (numpy, backend-agnostic).
 
-Every optimised feature works on a batch of volumes, represented as a single
-``(B, Z, Y, X)`` array — one ``(Z, Y, X)`` volume per image, with a single image
-being just ``B == 1``.
+Every optimised feature works on a batch of volumes, one ``(Z, Y, X)`` view per
+image. A single image is a batch of one.
 
-Normalisation rules for :func:`to_bzyx`:
+Normalisation rules for :func:`each_volume`:
 
 ================================ ============================ ========
 input                            yields                       batch?
 ================================ ============================ ========
-2D ``(H, W)`` ndarray            ``(1, 1, H, W)``             no
-3D ``(Z, Y, X)`` ndarray         ``(1, Z, Y, X)``             no
-4D ``(B, Z, Y, X)`` ndarray      ``(B, Z, Y, X)``             yes
-list/tuple of 2D/3D arrays       ``(B, Z, Y, X)``             yes
+2D ``(H, W)`` ndarray            one ``(1, H, W)`` view       no
+3D ``(Z, Y, X)`` ndarray         one ``(Z, Y, X)`` view       no
+4D ``(B, Z, Y, X)`` ndarray      ``B`` ``(Z, Y, X)`` views    yes
+list/tuple of 2D/3D arrays       one such view per entry      yes
 ================================ ============================ ========
 
 A 3D ndarray is therefore ALWAYS one volume, never a batch — this preserves the
@@ -20,9 +19,9 @@ existing single-volume semantics. To pass a batch of 2D images as an array, use
 ``(B, 1, H, W)``. ``unwrap`` then re-shapes the per-image results back to a
 single dict (single input) or the list (batch).
 
-All images in a batch must share one shape. :func:`to_bzyx` stacks a list into
-a single array; :func:`each_volume` instead returns per-item views. Both reject
-ragged (differently-sized) batches. Normalise your images to a common shape first.
+All images in a batch must share one shape. :func:`each_volume` returns per-item
+views without stacking them and rejects ragged (differently-sized) batches.
+Normalise your images to a common shape first.
 
 This is a pure batch normaliser: ``masks`` and ``pixels`` must share the same
 batch/ndim structure. It does NOT broadcast a lower-dimensional mask over a
@@ -85,7 +84,7 @@ def _reject_ragged(shapes, what: str) -> None:
 
 
 def _batch_items(masks, pixels):
-    """Detect the batch structure shared by :func:`each_volume` and :func:`to_bzyx`.
+    """Detect the batch structure that :func:`each_volume` reads.
 
     Returns ``(pairs, is_batch, unwrap)`` where ``pairs`` is a list of
     ``(mask, pixels)`` at each image's original rank (a 3D array is one volume; a
@@ -152,29 +151,6 @@ def each_volume(masks, pixels):
             raise ValueError("labels and pixels must have matching shapes and rank")
         items.append((_to_zyx(m), _to_zyx(p), numpy.ndim(m)))
     return items, unwrap
-
-
-def to_bzyx(masks, pixels):
-    """Normalise ``(masks, pixels)`` to the canonical batch-of-volumes form.
-
-    Returns ``(masks_bzyx, pixels_bzyx, unwrap)`` where ``masks_bzyx`` and
-    ``pixels_bzyx`` are ``(B, Z, Y, X)`` arrays (one ``(Z, Y, X)`` volume per
-    image), and ``unwrap`` is as :func:`_batch_items`.
-
-    Thin wrapper over :func:`each_volume`, sharing its batch contract and ragged
-    rejection. A real batch is stacked into one array; a single image keeps its
-    view (``_to_zyx`` of the caller's array, plus a unit batch axis), because
-    callers index ``[0]`` and rely on it sharing the caller's memory.
-    """
-    items, unwrap = each_volume(masks, pixels)
-    if is_batch(masks):
-        return (
-            numpy.stack([m for m, _, _ in items]),
-            numpy.stack([p for _, p, _ in items]),
-            unwrap,
-        )
-    m, p, _ = items[0]
-    return m[numpy.newaxis], p[numpy.newaxis], unwrap
 
 
 def memory_key(array) -> tuple:

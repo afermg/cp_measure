@@ -447,55 +447,6 @@ def _iter_label_pixels(
 # ---------------------------------------------------------------------------
 
 
-def get_correlation_pearson_ind(
-    pixels_1: NDArray[numpy.floating],
-    pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
-) -> dict[str, float]:
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
-    corr, slope = _pearson_pair(fi, si)
-    return {F_CORRELATION_FORMAT: corr, F_SLOPE_FORMAT: slope}
-
-
-def get_correlation_manders_fold_ind(
-    pixels_1: NDArray[numpy.floating],
-    pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
-    thr: int = 15,
-    *,
-    precision: Precision = "input",
-) -> dict[str, float]:
-    """Measure Manders fold coefficients for one mask.
-
-    See :func:`get_correlation_manders_fold` for the effect of ``precision``
-    on threshold comparisons.
-    """
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
-    M1, M2 = _manders_pair(fi, si, thr, precision=precision)
-    return {f"{F_MANDERS_FORMAT}_1": M1, f"{F_MANDERS_FORMAT}_2": M2}
-
-
-def get_correlation_rwc_ind(
-    pixels_1: NDArray[numpy.floating],
-    pixels_2: NDArray[numpy.floating],
-    mask: NDArray[numpy.integer],
-    thr: int = 15,
-    *,
-    precision: Precision = "input",
-) -> dict[str, float]:
-    """Measure rank-weighted colocalization coefficients for one mask.
-
-    See :func:`get_correlation_rwc` for the effect of ``precision``
-    on threshold comparisons.
-    """
-    fi = pixels_1[mask]
-    si = pixels_2[mask]
-    RWC1, RWC2 = _rwc_pair(fi, si, thr, precision=precision)
-    return {f"{F_RWC_FORMAT}_1": RWC1, f"{F_RWC_FORMAT}_2": RWC2}
-
-
 def get_correlation_costes_ind(
     pixels_1: NDArray[numpy.number],
     pixels_2: NDArray[numpy.number],

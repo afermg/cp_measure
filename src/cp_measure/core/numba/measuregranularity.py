@@ -16,8 +16,8 @@ order 1 (:func:`._granularity.bilinear_resample_2d` and
 :func:`._granularity.trilinear_resample_3d`), so each image or volume is three
 GIL-free kernel calls.
 
-Batch-shaped via the canonical ``(B, Z, Y, X)`` form (see
-:func:`cp_measure.primitives.shapes.to_bzyx`): a single image is ``B == 1``. Each
+A batch is read as one ``(Z, Y, X)`` view per image, and a single image is a batch
+of one (see :func:`cp_measure.primitives.shapes.each_volume`). Each
 2D image runs the numba 2D path, and a 3D volume (including singleton Z, as in
 NumPy) the same scheme in 3D: ``ball`` footprints, 6-connectivity and trilinear
 per-object means that follow the baseline's 3D upsample voxel by voxel

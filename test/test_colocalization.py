@@ -159,8 +159,16 @@ def double_reference(first, second, metric, thr=15):
 # Thresholds and precision
 
 
-@pytest.mark.parametrize("metric", ["manders_fold", "overlap", "rwc"])
-@pytest.mark.parametrize("api", ["labels", "mask", pytest.param("numba", marks=requires_numba)])  # fmt: skip
+@pytest.mark.parametrize(
+    "metric, api",
+    [
+        pytest.param(metric, api, marks=requires_numba if api == "numba" else ())
+        for metric in ("manders_fold", "overlap", "rwc")
+        for api in ("labels", "mask", "numba")
+        # Only overlap has a single-mask function.
+        if api != "mask" or metric == "overlap"
+    ],
+)
 @pytest.mark.parametrize("precision", [None, "input", "float64"])
 def test_cellprofiler_float32_threshold_boundary(metric, api, precision):
     """CP 4.2.8 keeps float32 thresholds; precision="float64" departs from it on
@@ -784,13 +792,9 @@ def stays_compiled_case(name, case):
 def test_numba_stays_in_the_kernel(monkeypatch, name, case):
     args, kwargs = stays_compiled_case(name, case)
     expected = getattr(ref, f"get_correlation_{name}")(*args, **kwargs)
-    forbid(
-        monkeypatch,
-        ref,
-        f"get_correlation_{name}",
-        f"get_correlation_{name}_ind",
-        "_rwc_object_set",
-    )
+    # Only overlap has a single-mask function to fall back to.
+    single = ["get_correlation_overlap_ind"] if name == "overlap" else []
+    forbid(monkeypatch, ref, f"get_correlation_{name}", "_rwc_object_set", *single)
     actual = numba_function(name)(*args, **kwargs)
     assert_results_equal(actual, expected, rtol=1e-12, atol=1e-12)
 
