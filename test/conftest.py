@@ -103,8 +103,6 @@ def get_rng(seed=42):
 
 
 SIZE_2D = 64
-SIZE_3D = 32
-DEPTH_3D = 8
 
 
 def _stamp_objects_2d(mask_2d, n_objects=2):
@@ -116,19 +114,6 @@ def _stamp_objects_2d(mask_2d, n_objects=2):
         r = step * (i + 1) - obj_size // 2
         c = step * (i + 1) - obj_size // 2
         mask_2d[r : r + obj_size, c : c + obj_size] = i + 1
-
-
-def _stamp_objects_3d(mask_3d, n_objects=2):
-    """Stamp non-overlapping cubes into a 3D spatial volume."""
-    size = mask_3d.shape[-1]
-    depth = mask_3d.shape[0]
-    step = size // (n_objects + 1)
-    obj_size = max(step // 2, 8)
-    z0, z1 = depth // 4, 3 * depth // 4
-    for i in range(n_objects):
-        r = step * (i + 1) - obj_size // 2
-        c = step * (i + 1) - obj_size // 2
-        mask_3d[z0:z1, r : r + obj_size, c : c + obj_size] = i + 1
 
 
 def onto_unit_disk(xm, ym):
