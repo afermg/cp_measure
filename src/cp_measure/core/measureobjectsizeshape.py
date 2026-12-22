@@ -457,7 +457,7 @@ def _get_sizeshape(
 def get_zernike(
     masks: NDArray[numpy.integer],
     pixels: NDArray[numpy.floating] | None = None,
-    zernike_numbers: int = 9,
+    zernike_degree: int = 9,
     *,
     max_workers: int | None = None,
     legacy_boundary: bool = False,
@@ -475,7 +475,7 @@ def get_zernike(
     if measured_masks is None:
         return {}
     masks = measured_masks
-    zernike_indexes = get_zernike_indexes(zernike_numbers + 1)
+    zernike_indexes = get_zernike_indexes(zernike_degree + 1)
 
     real_sums, imag_sums, radii, _counts = _zernike_scores(
         masks, zernike_indexes, legacy_boundary=legacy_boundary

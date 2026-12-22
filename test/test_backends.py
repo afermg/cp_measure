@@ -358,7 +358,10 @@ def test_numba_signature_matches_numpy(family):
 
 @pytest.mark.parametrize(
     ("family", "old_name", "value"),
-    [("radial_distribution", "accumulation_dtype", "input")],
+    [
+        ("radial_distribution", "accumulation_dtype", "input"),
+        ("zernike", "zernike_numbers", 4),
+    ],
 )
 def test_renamed_keyword_is_rejected(accelerator, family, old_name, value):
     """A keyword renamed in 0.5.0 fails like any unknown keyword."""

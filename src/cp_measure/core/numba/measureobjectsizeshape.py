@@ -19,7 +19,7 @@ from cp_measure.core.numba._zernike import zernike_per_image
 def get_zernike(
     masks,
     pixels=None,
-    zernike_numbers: int = 9,
+    zernike_degree: int = 9,
     *,
     max_workers=None,
     legacy_boundary: bool = False,
@@ -36,7 +36,7 @@ def get_zernike(
     return zernike_per_image(
         masks,
         None,
-        zernike_numbers,
+        zernike_degree,
         lambda vr, vi, radii, _counts, indexes: _zernike_features(
             vr, vi, radii, indexes
         ),
