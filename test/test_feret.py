@@ -108,6 +108,8 @@ def test_numpy_memory_is_bounded_within_one_hull():
 
     angle = np.sort(np.random.default_rng(0).uniform(0, 2 * np.pi, 1600))
     hull = np.round(1e5 * np.c_[np.sin(angle), np.cos(angle)])
+    # A repeated vertex is a zero-length edge: its width is 0 / 0 and the minimum NaN.
+    hull = hull[np.r_[True, (np.diff(hull, axis=0) != 0).any(1)]]
     delta = hull[np.newaxis] - hull[:, np.newaxis]
     edge = np.roll(hull, -1, axis=0) - hull
     cross = edge[:, 0, None] * delta[..., 1] - edge[:, 1, None] * delta[..., 0]
@@ -119,4 +121,5 @@ def test_numpy_memory_is_bounded_within_one_hull():
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert peak < 20 * 2**20
+    assert np.isfinite(expected).all()
     np.testing.assert_array_equal(np.concatenate(got), expected)

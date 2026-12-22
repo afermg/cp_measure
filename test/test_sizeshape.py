@@ -8,6 +8,7 @@ from math import prod, sqrt
 
 import numpy as np
 import pytest
+import scipy.ndimage
 import skimage.measure
 from conftest import assert_results_equal, requires_numba
 
@@ -290,6 +291,26 @@ def test_label_dtype_and_layout(accelerator, dtype, layout):
         masks = masks[::-1, ::-1].astype(dtype, order=layout)
     masks.flags.writeable = False
     assert_results_equal(sizeshape(masks, None), expected)
+
+
+def test_numpy_moment_stacks_are_bounded(monkeypatch):
+    """One large object among small ones must not pad every object to its box
+    (3.5 GiB for 400 objects in a 1080 x 1080 image). The split stacks give the
+    single stack's moments."""
+    from cp_measure.primitives import _moments
+
+    masks = np.zeros((120, 120), np.int32)
+    for k, (row, col) in enumerate(product(range(10, 110, 12), repeat=2), 1):
+        masks[row : row + 6, col : col + 4 + k % 3] = k
+    masks[2, 2:118] = masks[2:118, 2] = k + 1  # thin, but its box is the image
+    expected = get_sizeshape_numpy(masks, None, calculate_advanced=True)
+    monkeypatch.setattr(_moments, "_STACK_ELEMENTS", 20_000)
+    boxes = scipy.ndimage.find_objects(masks)
+    heights, widths = np.array([[s.stop - s.start for s in box] for box in boxes]).T
+    chunks = _moments._stack_chunks(heights, widths)
+    assert len(chunks) > 1 and sorted(np.concatenate(chunks)) == list(range(k + 1))
+    got = get_sizeshape_numpy(masks, None, calculate_advanced=True)
+    assert_results_equal(got, expected, rtol=1e-12, atol=1e-9)
 
 
 @requires_numba

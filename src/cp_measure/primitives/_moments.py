@@ -12,7 +12,8 @@ the batch layer's job, not this kernel's.
 Raw moments are bit-exact to ``regionprops``; the centroid-dependent matrices
 (``central`` / ``normalized`` / ``hu``) match to floating-point round-off. Objects are ordered by
 ascending label, exactly as ``regionprops_table``. The per-object boxes are padded to the largest
-box, so a mask mixing one very large object with many tiny ones trades memory for the batching.
+box of their stack; a mask mixing one very large object with many tiny ones is measured in several
+stacks of at most ``_STACK_ELEMENTS`` (see :func:`_stack_chunks`).
 """
 
 import numpy
@@ -21,6 +22,8 @@ from numpy.typing import NDArray
 
 # Moments up to order 3 (indices 0..3), matching skimage's order-3 regionprops matrices.
 _ORDER = 4
+# Elements of one padded float64 mask stack (256 MiB).
+_STACK_ELEMENTS = 2**25
 
 
 def _powers(x: NDArray[numpy.floating]) -> NDArray[numpy.floating]:
@@ -63,20 +66,62 @@ def spatial_moments_2d(
     ascending label. Drop-in for the matching ``regionprops_table`` columns
     (``moments-p-q`` etc.); ``normalized`` is NaN where ``p + q < 2`` (skimage convention).
     """
-    n = labels.max()  # numpy int: fine for == 0 and as an array dimension
-    if n == 0:
+    # Contiguous 1..N (see cp_measure._sanitize): find_objects index i is label i + 1.
+    boxes = list(enumerate(scipy.ndimage.find_objects(labels), 1))
+    if not boxes:
         empty = numpy.zeros((0, _ORDER, _ORDER))
         return empty, empty, empty, numpy.zeros((0, 7))
+    heights = numpy.array([box[0].stop - box[0].start for _, box in boxes])
+    widths = numpy.array([box[1].stop - box[1].start for _, box in boxes])
+    raw = numpy.empty((len(boxes), _ORDER, _ORDER))
+    central = numpy.empty_like(raw)
+    for chunk in _stack_chunks(heights, widths):
+        raw[chunk], central[chunk] = _stacked_moments(
+            labels,
+            [boxes[i] for i in chunk],
+            heights[chunk].max(),
+            widths[chunk].max(),
+        )
+    return raw, central, *normalized_and_hu(central)
 
-    # Contiguous 1..N (see cp_measure._sanitize): find_objects index i is label i+1. Stack each
-    # object's bounding-box mask into (n, H, W), padded to the largest box; moments are taken in
-    # each object's local (bounding-box) frame, exactly as regionprops.
-    bboxes = scipy.ndimage.find_objects(labels)
-    height = max(sl[0].stop - sl[0].start for sl in bboxes)
-    width = max(sl[1].stop - sl[1].start for sl in bboxes)
-    masks = numpy.zeros((n, height, width))
-    for i, sl in enumerate(bboxes):
-        box = labels[sl] == i + 1
+
+def _stack_chunks(
+    heights: NDArray[numpy.integer], widths: NDArray[numpy.integer]
+) -> list[NDArray[numpy.intp]]:
+    """Object indices in groups, each measured as one padded mask stack: one group
+    for an image whose stack holds at most ``_STACK_ELEMENTS``. Otherwise largest
+    boxes first, closing a group before it passes that size or is more than half
+    padding, so one large object does not pad every small one to its size. A box
+    above the budget is measured alone."""
+    count = len(heights)
+    if count * heights.max() * widths.max() <= _STACK_ELEMENTS:
+        return [numpy.arange(count)]
+    areas = heights * widths
+    order = numpy.argsort(-areas, kind="stable")
+    chunks, start = [], 0
+    while start < count:
+        height = width = filled = 0
+        stop = start
+        while stop < count:
+            h = max(height, heights[order[stop]])
+            w = max(width, widths[order[stop]])
+            stack = (stop - start + 1) * h * w
+            used = filled + areas[order[stop]]
+            if stop > start and (stack > _STACK_ELEMENTS or stack > 2 * used):
+                break
+            height, width, filled, stop = h, w, used, stop + 1
+        chunks.append(order[start:stop])
+        start = stop
+    return chunks
+
+
+def _stacked_moments(labels, boxes, height, width):
+    """``(raw, central)`` moments of the objects in ``boxes``, as ``(label, slices)``."""
+    # Stack each object's bounding-box mask into (n, H, W), padded to the largest box;
+    # moments are taken in each object's local (bounding-box) frame, exactly as regionprops.
+    masks = numpy.zeros((len(boxes), height, width))
+    for i, (label, sl) in enumerate(boxes):
+        box = labels[sl] == label
         masks[i, : box.shape[0], : box.shape[1]] = box
 
     rows = numpy.arange(height, dtype=float)
@@ -91,8 +136,7 @@ def spatial_moments_2d(
     central = (
         _powers(rows[None, :] - centre_r[:, None]).transpose(0, 2, 1) @ col_moments
     )
-
-    return raw, central, *normalized_and_hu(central)
+    return raw, central
 
 
 def normalized_and_hu(
