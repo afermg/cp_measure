@@ -240,6 +240,7 @@ def get_granularity(
     granular_spectrum_length: int = 16,
     *,
     precision: Precision = "input",
+    max_workers: int | None = None,
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
     resampling: Resampling = "exact",
     readback: Readback = "optimized",
@@ -307,6 +308,9 @@ def get_granularity(
     precision : {"input", "float64"}, keyword-only
         Preserve the pre-policy dtype path (default), or widen float16/32
         before resampling and background arithmetic. See measurement notes.
+
+    max_workers : int, keyword-only
+        The NumPy backend ignores it. It only caps the numba backend's threads.
 
     zero_signal_policy : {"nan", "epsilon_floor"}, keyword-only
         Return NaN for raw mean intensity at or below float64 eps (default),

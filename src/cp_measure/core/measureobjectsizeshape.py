@@ -606,6 +606,8 @@ def get_sizeshape(
     calculate_advanced: bool = False,
     new_features: bool = True,
     spacing: Optional[tuple[float, ...]] = None,
+    *,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Compute the size/shape measurements for multiple object masks.
 
@@ -617,6 +619,7 @@ def get_sizeshape(
     As for explicit 2D inputs, measurements are in pixels; ``spacing`` applies
     only to the 3D surface-area calculation. A batch (list/tuple or 4D array)
     returns one dict per image.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     return _get_sizeshape(masks, pixels, calculate_advanced, new_features, spacing)
 
@@ -1027,9 +1030,10 @@ def _get_sizeshape(
 @batch_dispatch
 def get_zernike(
     masks: NDArray[numpy.integer],
-    pixels: NDArray[numpy.floating] | None,
+    pixels: NDArray[numpy.floating] | None = None,
     zernike_numbers: int = 9,
     *,
+    max_workers: int | None = None,
     legacy_boundary: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Zernike shape features (including singleton-Z volumes); pixels are unused.
@@ -1039,6 +1043,7 @@ def get_zernike(
     ``legacy_boundary=True`` restores the previous strict unit-disk cutoff,
     including its position-dependent exclusion of rounded boundary pixels.
     The default includes boundary pixels within a squared-radius tolerance of 1e-9.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     measured_masks = as_2d(masks)
     if measured_masks is None:
@@ -1165,12 +1170,16 @@ def _feret_chunk(hull, counts):
 
 @batch_dispatch
 def get_feret(
-    masks: NDArray[numpy.integer], pixels: NDArray[numpy.floating] | None
+    masks: NDArray[numpy.integer],
+    pixels: NDArray[numpy.floating] | None = None,
+    *,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Feret diameters (2D calculations, including singleton-Z volumes).
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
-    A batch (list/tuple or 4D array) returns one dict per image.
+    A batch (list/tuple or 4D array) returns one dict per image. Pixels are unused.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     measured_masks = as_2d(masks)
     if measured_masks is None:

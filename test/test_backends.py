@@ -337,6 +337,24 @@ def test_numba_accepts_numpy_keyword_names(family):
 
 
 @requires_numba
+@pytest.mark.parametrize("family", CORE)
+def test_numba_signature_matches_numpy(family):
+    """Both backends take the same parameters, in the same order, kinds and defaults."""
+
+    def params(fn):
+        return [(p.name, p.kind, p.default) for p in signature(fn).parameters.values()]
+
+    set_accelerator("numba")
+    numba_params = params(get_core_measurements(sanitize=False)[family])
+    numpy_params = params(NUMPY_FUNCTIONS[family])
+    if family == "granularity":
+        # Numba keeps ``masks`` as a deprecated alias of ``mask``. The alias comes
+        # last and gives ``mask`` and ``pixels`` a ``None`` default.
+        numba_params = numpy_params[:2] + numba_params[2:-1]
+    assert numba_params == numpy_params
+
+
+@requires_numba
 def test_numba_granularity_masks_keyword_is_deprecated():
     masks, pixels, _ = scene(0)
     set_accelerator("numba")
@@ -378,11 +396,21 @@ def test_default_backend_is_numba_when_installed():
     assert out.stdout.strip() == ("numba" if cp_measure._detect.HAS_NUMBA else "None")
 
 
+def test_installed_package_reports_its_version():
+    """An installed package has the version hatch-vcs wrote, not the fallback."""
+    assert cp_measure.__version__[0].isdigit()
+
+
 def test_numba_selected_but_absent_raises(monkeypatch):
-    monkeypatch.setattr(cp_measure._detect, "HAS_NUMBA", False)
-    set_accelerator("numba")
+    monkeypatch.setattr(cp_measure, "HAS_NUMBA", False)
     with pytest.raises(RuntimeError, match="numba is not installed"):
-        get_core_measurements()
+        set_accelerator("numba")
+
+
+@pytest.mark.parametrize("backend", ["jax", "fastest"])
+def test_unimplemented_accelerators_are_rejected(backend):
+    with pytest.raises(ValueError, match="unknown accelerator"):
+        set_accelerator(backend)
 
 
 # Objects of 5, 6, 1, 2 and 3 pixels (odd and even counts, ties) and the

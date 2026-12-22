@@ -393,6 +393,7 @@ def get_radial_zernikes(
     pixels: NDArray[numpy.floating],
     zernike_degree: int = 9,
     *,
+    max_workers: int | None = None,
     legacy_boundary: bool = False,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object radial Zernikes (2D calculations, including singleton-Z volumes).
@@ -409,6 +410,7 @@ def get_radial_zernikes(
     ``legacy_boundary=True`` restores the previous strict unit-disk cutoff,
     including its position-dependent exclusion of rounded boundary pixels.
     The default includes boundary pixels within a squared-radius tolerance of 1e-9.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     measured = as_2d_pair(labels, pixels)
     if measured is None:
