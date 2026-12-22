@@ -789,21 +789,21 @@ def _get_sizeshape(
         # SurfaceArea
         distinct_labels = numpy.unique(labels[labels > 0])
         surface_areas = numpy.zeros(len(distinct_labels))
-        # Marching cubes needs background around the object. Padding the bounding box
-        # gives it on every side. CellProfiler grows the box within the volume instead,
-        # so its surface stays open where the object touches a volume face.
-        grow = 1 if border_surface_policy == "open" else 0
+        # Marching cubes needs background around the object. Padding its bounding-box
+        # mask gives it on every side. CellProfiler grows the box within the volume
+        # instead, so its surface stays open where the object touches a volume face.
         for idx, label in enumerate(distinct_labels):
-            slices = tuple(
-                slice(
-                    max(props[f"bbox-{i}"][idx] - grow, 0),
-                    min(props[f"bbox-{i + 3}"][idx] + grow, labels.shape[i]),
-                )
-                for i in range(3)
-            )
-            volume = labels[slices] == label
             if border_surface_policy == "closed":
-                volume = numpy.pad(volume, 1)
+                volume = numpy.pad(props["image"][idx], 1)
+            else:
+                slices = tuple(
+                    slice(
+                        max(props[f"bbox-{i}"][idx] - 1, 0),
+                        min(props[f"bbox-{i + 3}"][idx] + 1, labels.shape[i]),
+                    )
+                    for i in range(3)
+                )
+                volume = labels[slices] == label
             spacing = spacing if spacing is not None else (1.0,) * labels.ndim
             verts, faces, _, _ = skimage.measure.marching_cubes(
                 volume,

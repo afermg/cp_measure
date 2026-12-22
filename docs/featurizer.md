@@ -101,7 +101,7 @@ assert [r[0] for r in rows] == ["a", "b", "c"]
 
 ## Volumes
 
-Pass `(B, C, Z, Y, X)` images and `(B, M, Z, Y, X)` masks with `is_3d=True`. The featurizer never stretches a 2D mask through a volume, so repeat it yourself; each repeated label is then one 3D object. Families that only exist in 2D (`feret`, `zernike`, `radial_distribution`, `radial_zernikes`) are skipped with a warning when `Z > 1`. A volume with one Z slice is measured as the 2D image of that slice, so every family runs and the columns are the 2D ones.
+Pass `(B, C, Z, Y, X)` images and `(B, M, Z, Y, X)` masks with `is_3d=True`. The featurizer never stretches a 2D mask through a volume, so repeat it yourself. Each repeated label is then one 3D object. Families that only exist in 2D (`feret`, `zernike`, `radial_distribution`, `radial_zernikes`) are skipped with a warning when `Z > 1`. A volume with one Z slice is measured as the 2D image of that slice. Every family runs and returns its 2D columns.
 
 ```python
 import numpy as np

@@ -1034,6 +1034,8 @@ def get_sizeshape(
     the pool (default: the CPUs this process may use). ``border_surface_policy``
     is as in the NumPy function.
     """
+    if border_surface_policy not in ("closed", "open"):  # 2D never reaches NumPy
+        raise ValueError("border_surface_policy must be 'closed' or 'open'")
     options = (calculate_advanced, new_features, spacing, border_surface_policy)
     if is_batch(masks):
         return map_images(
