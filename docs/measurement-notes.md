@@ -88,7 +88,7 @@ The upsampling leak itself is unchanged, so a dim object next to a bright one ca
 
 ## Texture quantization
 
-Intensities use a fixed image-wide mapping, not per-object min/max scaling. Dim variation can disappear, and pairs containing zero are excluded. See the [#100 explanation](https://github.com/afermg/cp_measure/issues/100#issuecomment-5939719548) and [`get_texture` Notes](../src/cp_measure/core/measuretexture.py) for CellProfiler compatibility and zero/NaN behavior.
+Intensities use a fixed image-wide mapping, not per-object min/max scaling. Integer images are scaled by the range of their dtype first, as in the featurizer, so the mapping does not depend on the values in the image. Dim variation can disappear, and pairs containing zero are excluded. See the [#100 explanation](https://github.com/afermg/cp_measure/issues/100#issuecomment-5939719548) and [`get_texture` Notes](../src/cp_measure/core/measuretexture.py) for CellProfiler compatibility and zero/NaN behavior.
 
 ## RWC ranking scope
 
