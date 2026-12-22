@@ -24,7 +24,7 @@ If numba is installed but cannot be imported, the first call that selects its me
 
 ## Threads
 
-The numba backend uses up to one thread per CPU the process may use, and fewer for small batches. The usable CPUs are the process's CPU affinity, which Slurm and cgroups restrict, capped by `NUMBA_NUM_THREADS`. To use fewer threads, set `NUMBA_NUM_THREADS` before starting Python, or run the process on fewer CPUs.
+The numba backend uses up to one thread per CPU the process may use, and fewer for small batches. The usable CPUs are the process's CPU affinity, which Slurm and cgroups restrict, capped by `NUMBA_NUM_THREADS`. To use fewer threads, set `NUMBA_NUM_THREADS` before starting Python, or run the process on fewer CPUs. The numba `sizeshape`, `zernike`, `feret`, `granularity` and `radial_zernikes` functions from the bulk getters also take `max_workers`, which caps the threads they use for a batch of images.
 
 ## Where numba results differ from NumPy
 
@@ -34,6 +34,5 @@ The two backends compute the same features with the same names. The values in th
 | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Overlap and K on float32 images                                                                           | NumPy forms pixel products in float32 before summing, as CellProfiler does; numba in float64. Values differ by about `1e-7` relative.               |
 | Intensity quartiles of objects that contain both `-0.0` and `0.0`                                         | A quartile, median or MAD of zero can differ in its sign.                                                                                           |
-| Undefined Pearson, Manders or RWC values                                                                  | Both return NaN, but numba may not emit NumPy's runtime warnings.                                                                                   |
 | Costes thresholds when the search is within rounding of a decision point or the subset is nearly constant | The numba search decides those steps itself, so a threshold can differ. Pass `scipy_ties=True` in the Costes params for results identical to NumPy. |
 | Granularity on a list of images with mixed dtypes                                                         | numba measures the batch at one common dtype; measure such images in separate calls.                                                                |

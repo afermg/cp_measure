@@ -249,7 +249,7 @@ def get_granularity(
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
 
-    1. (Outcommented) Subsample image
+    1.  Subsample the image
     2.  Remove background pixels using a greyscale tophat filter
     3.  Calculate granular spectrum (size distribution) for all masks
 
@@ -276,7 +276,7 @@ def get_granularity(
         reference may be required before running the whole set. See this `pdf`_,
         slides 27-31, 49-50.
 
-        .. _pdf:     http://www.ravkin.net/presentations/Statistical%20properties%20of%20algorithms%20for%20analysis%20of%20cell%20images.pdf"
+        .. _pdf:     http://www.ravkin.net/presentations/Statistical%20properties%20of%20algorithms%20for%20analysis%20of%20cell%20images.pdf
 
     image_sample_size : float, optional
         Subsampling factor for background reduction.
@@ -338,9 +338,6 @@ def get_granularity(
     -------
     Dictionary of 1-d arrays where each value contains the specific granularity feature for a given cells.
     Objects without signal (raw mean intensity <= float64 eps) get NaN.
-
-    Examples
-
     """
     if zero_signal_policy not in ("nan", "epsilon_floor"):
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")

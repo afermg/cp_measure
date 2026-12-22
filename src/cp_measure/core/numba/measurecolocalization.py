@@ -362,7 +362,9 @@ def get_correlation_pearson(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
     masks: NDArray[numpy.integer],
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
+    """Per-object Pearson correlation and slope; see the NumPy API for details."""
+
     def build(res):
         return {F_CORRELATION_FORMAT: res[0], F_SLOPE_FORMAT: res[1]}
 
@@ -384,7 +386,7 @@ def get_correlation_manders_fold(
     thr: int = 15,
     *,
     precision: Precision = "input",
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Measure per-object Manders fold coefficients.
 
     ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
@@ -418,7 +420,7 @@ def get_correlation_rwc(
     *,
     precision: Precision = "input",
     rank_scope: str = "object",
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Rank-weighted colocalization; both rank scopes run in the fused kernel.
 
     ``precision="input"`` (default) keeps thresholds in the pixel dtype, as
@@ -634,7 +636,7 @@ def get_correlation_overlap(
     thr: int = 15,
     *,
     precision: Precision = "input",
-) -> dict[str, NDArray[numpy.float64]]:
+) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Measure per-object overlap and k1/k2 coefficients.
 
     For floating-point inputs, ``precision="input"`` (default) preserves
@@ -734,7 +736,9 @@ def get_correlation_costes(
 
     ``fast_costes`` accepts the same search modes as the NumPy API: ``"Faster"``
     (default, bisection), ``"Accurate"`` (original descending search), and
-    ``"Fast"`` (descending search that skips some candidates).
+    ``"Fast"`` (descending search that skips some candidates). In one measurement
+    at ``scale_max=65535``, ``"Fast"`` took about 5 times and ``"Accurate"`` about
+    10 times as long as ``"Faster"`` (see the measurement notes).
 
     Floats require an explicit acquisition ``scale_max``; same-dtype unsigned
     integers infer it. ``thr`` is retained but unused. One compiled pass measures

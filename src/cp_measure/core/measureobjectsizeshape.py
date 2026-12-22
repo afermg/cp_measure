@@ -326,7 +326,7 @@ def _get_sizeshape(
             labels, pixels, properties=desired_properties
         )
 
-        # Option B: every moment-derived 2D feature (spatial / central / normalized / Hu moments,
+        # Every moment-derived 2D feature (spatial / central / normalized / Hu moments,
         # the inertia tensor, AND axis lengths / eccentricity / orientation) comes from this one
         # batched-moment pass, so regionprops above ran no moment einsum.
         raw, central, normalized, hu = spatial_moments_2d(labels)

@@ -1,4 +1,4 @@
-"""Numba 2D size/shape geometry, isolated from PR #78's integration-stack base.
+"""Numba 2D size/shape geometry.
 
 Accelerates convex hull construction and rasterization, label-aware perimeter/topology
 reductions, and a per-object bbox pass (bbox, centroid, filled area, Euclidean distance

@@ -14,9 +14,10 @@ cp_measure aims to be **lean in dependencies and complexity to maximize its acce
    git clone git@github.com:YOUR_USERNAME/cp_measure.git
    cd cp_measure
    ```
-3. Set up the development environment using [uv](https://github.com/astral-sh/uv?tab=readme-ov-file#installation):
+3. Set up the development environment using [uv](https://github.com/astral-sh/uv?tab=readme-ov-file#installation), and activate it:
    ```bash
-   uv sync --all-groups --extra test
+   uv sync --all-groups --extra test --extra numba
+   source .venv/bin/activate
    ```
 
 ## Types of Contributions
@@ -51,17 +52,20 @@ We welcome various types of contributions:
 
 3. Write or update tests for your changes
 
-4. Run the test suite:
+4. Run the test suite, and the code blocks in `README.md` and `docs/`:
    ```bash
-   uv run pytest --markdown-docs --cov --color=yes --cov-report=xml
+   pytest test/
+   pytest --markdown-docs --ignore=docs/_build --ignore=docs/conf.py README.md docs/
    ```
+
+   The `docs` extra cannot be installed together with the `test` extra, so `nox -s docs` builds the docs in an environment of its own. The docs build needs Python 3.12 or later and the session uses 3.14, while the package itself runs on Python 3.11.
 
 ### Code Quality Standards
 
 All contributions must pass:
 
-- **Linting & Formatting**: `uv run ruff format;  dprint fmt;`
-- **Tests**: All existing and new tests must pass `pytest --markdown-docs`
+- **Linting & Formatting**: CI runs `nix fmt` and `nix flake check`. They format and lint Python with ruff, and format Markdown, JSON and YAML with dprint. Without Nix, `ruff format src test` and `ruff check src test` cover the Python part.
+- **Tests**: All existing and new tests must pass, and so must the code blocks in `README.md` and `docs/`.
 
 CI will check for all these before it can be merged into the main branch.
 
@@ -103,7 +107,7 @@ CI will check for all these before it can be merged into the main branch.
 - Unit tests should be added for all new functionality
 - Tests go in the `test/` directory following the existing structure
 - When adding new measurements, include validation against CellProfiler's output where possible
-- CI runs on Python 3.11-3.14, on both Ubuntu and macOS
+- CI runs on Ubuntu with Python 3.11 to 3.14, and on macOS with Python 3.14
 
 ## Current Roadmap & Priorities
 
@@ -116,7 +120,7 @@ The project is actively developing in these areas:
 
 ### Notes on the current design
 
-- We aim to reproduce the 'vanilla' results of CellProfiler. The NumPy implementation is the reference; the optional Numba backend is tested against it.
+- We aim to reproduce CellProfiler's results. [Differences from CellProfiler](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html) lists where the defaults deliberately differ, and the options that match CellProfiler. The numba backend is the default when numba is installed, and the tests compare it against the NumPy implementation.
 - The Image-wide functions will not be implemented directly, they were originally implemented independently to the Object (mask) functions. We will adjust the existing functions assume that an image-wide measurement is the same as measuring an object with the same size as the intensity image.
 - `featurize` validates input shapes and dtypes, skips images with no objects, and rejects an all-empty batch. Raw measurement functions check less, and empty masks have no uniform contract: some return empty results, others raise. See [measurement support](docs/functions.md#2d-and-3d).
 

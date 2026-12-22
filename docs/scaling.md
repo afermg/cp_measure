@@ -18,7 +18,7 @@ Each panel's y axis spans the same factor (25), so equal slopes mean equal fold 
 How it was measured:
 
 - Data: 99 fields of 1,080 x 1,080 pixels (wells r02c02 to r02c12, 9 fields each) from the Cell Painting Gallery ([cpg0016-jump](https://github.com/broadinstitute/cellpainting-gallery), plate BR00117035), channels DNA, ER and Mito, as float32 scaled to `[0, 1]`. Nuclei come from a watershed on the distance transform of an Otsu mask of DNA, cells from a watershed on ER seeded with the nuclei. A cell and its nucleus count as one cell.
-- Settings: default featurizer settings with `correlation_costes_params={"scale_max": 65535}`, numba backend. Unless a panel varies it, a call has 16 whole fields, all cells and all threads.
+- Settings: the featurizer defaults of commit `11cfe75` with `correlation_costes_params={"scale_max": 65535}`, numba backend. The defaults at that commit also computed the radial Zernikes and the advanced size and shape features, 623 columns in all against 390 today. Today both are off by default, and `radial_zernikes=True` with `sizeshape_params={"calculate_advanced": True}` turns them on. Unless a panel varies it, a call has 16 whole fields, all cells and all threads.
 - Machine: 2 x Intel Xeon Gold 6248R with 90 CPUs allocated, Python 3.14.5, NumPy 2.5.5, numba 0.68.1, cp_measure commit `11cfe75`.
 - Each run is a fresh process; compilation is excluded by a warm-up call. Times are the median of 3 runs. Peak memory is measured above the process's peak before the timed call, so it is a lower bound on what `featurize` adds.
 - All numbers, including the NumPy runs, are in [scaling.csv](_static/scaling.csv).

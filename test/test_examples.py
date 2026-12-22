@@ -1,4 +1,4 @@
-import shutil
+import io
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -14,16 +14,16 @@ def test_load_demo_concurrent_first_calls(tmp_path, monkeypatch):
     ready = Barrier(2)
     fixture = Path(__file__).resolve().parents[1] / "docs/_static/cpm_demo_v1.npz"
 
-    def download(url, destination):
-        shutil.copyfile(fixture, destination)
+    def download(url, timeout):
         ready.wait(timeout=10)
+        return fixture.open("rb")
 
-    monkeypatch.setattr(examples.urllib.request, "urlretrieve", download)
+    monkeypatch.setattr(examples.urllib.request, "urlopen", download)
     with ThreadPoolExecutor(max_workers=2) as pool:
         calls = [pool.submit(examples.load_demo) for _ in range(2)]
         results = [call.result() for call in calls]
     monkeypatch.setattr(
-        examples.urllib.request, "urlretrieve", lambda *_: pytest.fail("cache miss")
+        examples.urllib.request, "urlopen", lambda *_, **__: pytest.fail("cache miss")
     )
     cached = examples.load_demo()
     for image, masks in results:
@@ -34,11 +34,13 @@ def test_load_demo_concurrent_first_calls(tmp_path, monkeypatch):
 def test_load_demo_failed_download_leaves_cache_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    def interrupt(url, destination):
-        Path(destination).write_bytes(b"partial")
-        raise OSError("interrupted")
+    class Interrupted(io.BytesIO):
+        def read(self, *args):
+            raise OSError("interrupted")
 
-    monkeypatch.setattr(examples.urllib.request, "urlretrieve", interrupt)
+    monkeypatch.setattr(
+        examples.urllib.request, "urlopen", lambda *_, **__: Interrupted()
+    )
     with pytest.raises(OSError, match="interrupted"):
         examples.load_demo()
     assert not list((tmp_path / ".cache/cp_measure").iterdir())

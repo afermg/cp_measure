@@ -35,7 +35,6 @@ import numpy as np
 from cp_measure._sanitize import sanitize_masks
 from cp_measure.primitives.parallel import map_images
 
-# Feature groups that only support 2D spatial data.
 _Measurement = Callable[..., list[dict[str, np.ndarray]]]  # batch in, one dict per item
 _Feature = tuple[_Measurement, dict]  # measurement function, keyword arguments
 # (family name, function, kwargs, once-per-pair flag)
@@ -126,7 +125,7 @@ def _check_unique(columns: list[str]) -> None:
 def _batch_results(
     results: list, size: int, *, expected_rows: int | None = None
 ) -> list[tuple]:
-    """Group results without copying their arrays; reject incomplete rows on Python 3.11+."""
+    """Group results without copying their arrays, and reject incomplete rows."""
     if size < 1:
         raise ValueError("batch size must be positive")
     if expected_rows is not None and len(results) != size * expected_rows:
@@ -565,7 +564,8 @@ def featurize(
         With ``is_3d=True``, all five axes are required. Batch size and spatial
         dimensions must match the image exactly; no axes are broadcast.
     config : dict, optional
-        As :func:`make_featurizer_config`; defaults to all features enabled.
+        A configuration as built by :func:`make_featurizer_config`, which is also
+        the default.
     is_3d : bool, default False
         Declare 3-D input (adds the ``Z`` axis). Rank is validated against this.
     image_ids : list, optional

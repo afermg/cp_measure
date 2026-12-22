@@ -83,8 +83,8 @@ def get_granularity(
     channel axes. Output arrays are indexed densely by label ``1..max(mask)``.
     ``precision="input"`` retains the pre-policy mixed-precision path;
     ``"float64"`` widens float16/32 before resampling/background operations.
-    A batch runs on a thread pool; ``max_workers`` caps it (default
-    ``os.cpu_count()``), e.g. when nesting under an outer parallel map.
+    A batch runs on a thread pool; ``max_workers`` caps it (default: the CPUs
+    this process may use), e.g. when nesting under an outer parallel map.
     Objects without signal (raw mean intensity <= float64 eps) get NaN;
     ``zero_signal_policy="epsilon_floor"`` restores CellProfiler's eps floor (#132).
     ``resampling="exact"`` maps pixel ``i`` back to subsampled coordinate

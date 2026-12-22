@@ -3,8 +3,7 @@
 A measurement's batch dispatch builds a list of per-image work items, then calls
 :func:`map_images` to run the per-image function over them. For a real batch the
 work runs across a thread pool; for a single image it runs serially, with no pool
-overhead. Order is preserved and exceptions propagate. First used by the zernike /
-radial_zernikes backend; the other batch backends can adopt it as they are wired.
+overhead. Order is preserved and exceptions propagate.
 
 Parallelism only materialises when ``func``'s heavy work releases the GIL — the
 numba kernels it calls must be ``@njit(nogil=True)`` (numpy's large array ops also

@@ -175,7 +175,7 @@ def get_radial_distribution(
 
         When True divide the object radially into the number of bins
         that you specify. Otherwise create the number of bins you specify
-        based on distance. If True, it will use a maximum distance so
+        based on distance. If False, it will use a maximum distance so
         that each object will have the same measurements (which might be zero
         for small objects) and so that the measurements can be taken without
         knowing the maximum object radius before the run starts.

@@ -17,6 +17,8 @@ intersphinx_timeout = 60
 napoleon_google_docstring = False
 napoleon_numpy_docstring = True
 myst_heading_anchors = 3
+# The measurement functions' docstrings name this private helper, which has no page.
+nitpick_ignore = [("py:func", "cp_measure._sanitize.sanitize")]
 # measurement-notes.md holds contributor notes, linked from the site on GitHub.
 exclude_patterns = [
     "_build",

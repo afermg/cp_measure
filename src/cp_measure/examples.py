@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 
 import numpy
 
-_DEMO_URL = "https://raw.githubusercontent.com/afermg/cp_measure/main/docs/_static/cpm_demo_v1.npz"
+# The URL points to the commit that added the file, so a release keeps working if the file moves.
+_DEMO_URL = "https://raw.githubusercontent.com/afermg/cp_measure/67786828bf2387b19d44cf75b5e33a1fa7a67f07/docs/_static/cpm_demo_v1.npz"
+_DEMO_TIMEOUT = 30  # seconds without a response before the download fails
 
 
 def load_demo() -> tuple[numpy.ndarray, numpy.ndarray]:
@@ -24,7 +26,9 @@ def load_demo() -> tuple[numpy.ndarray, numpy.ndarray]:
         path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=path.parent) as staging:
             part = Path(staging) / path.name
-            urllib.request.urlretrieve(_DEMO_URL, part)
+            # read() without a size raises if the connection closes early.
+            with urllib.request.urlopen(_DEMO_URL, timeout=_DEMO_TIMEOUT) as response:
+                part.write_bytes(response.read())
             part.replace(path)
     with numpy.load(path) as demo:
         return demo["pixels"], numpy.stack([demo["nuclei"], demo["cells"]], axis=1)

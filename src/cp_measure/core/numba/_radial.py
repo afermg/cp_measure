@@ -1,6 +1,6 @@
 """Numba kernels for radial intensity distribution (single-threaded, cached).
 
-Two kernels backing :func:`cp_measure.core.numba.measureobjectintensitydistribution.get_radial_distribution`:
+Kernels backing :func:`cp_measure.core.numba.measureobjectintensitydistribution.get_radial_distribution`:
 
 - :func:`geodesic_chamfer_fifo`: geodesic distance from the object centre within
   the object mask, as a 1/sqrt(2) chamfer shortest path (FIFO Bellman-Ford with a

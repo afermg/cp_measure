@@ -1,8 +1,7 @@
 """Synthetic multi-channel fluorescence images of cell populations, with labels.
 
 Internal module with no stability promise: names, parameters and outputs may change
-in any release. It is the one shared generator for the docs examples, the CI
-benchmark and the synthetic scaling runs.
+in any release. It generates the example fields of the many-fields tutorial.
 
 ``_generate(size, n_cells, channels, seed, **params)`` returns ``(image uint16 [C,H,W], labels int32
 [2,H,W] (cells, nuclei), meta dict)``. Every input is recorded in ``meta``; the same inputs and seed

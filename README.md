@@ -11,7 +11,7 @@
 
 cp_measure measures cells in microscopy images the way [CellProfiler](https://cellprofiler.org) does: size and shape, intensity, texture, granularity, radial distribution and colocalization, for every cell and every channel. You give it images and segmentation masks as arrays, and it returns a table with one row per cell, so you don't need to build a CellProfiler pipeline. It is described in our [paper](https://arxiv.org/abs/2507.01163) (ICML 2025 CODEML workshop).
 
-[![cp_measure measures every object in every channel and channel pair, and returns one table for the whole experiment](docs/_static/paper/fig1_overview.png)](https://arxiv.org/abs/2507.01163)
+[![cp_measure measures every object in every channel and channel pair, and returns one table for the whole experiment](https://raw.githubusercontent.com/afermg/cp_measure/main/docs/_static/paper/fig1_overview.png)](https://arxiv.org/abs/2507.01163)
 
 ## Install
 
@@ -45,7 +45,7 @@ data, columns, rows = featurize(
 
 ## Documentation
 
-The [documentation](https://cp-measure.readthedocs.io) has tutorials and a list of every known [difference from CellProfiler](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html), both CellProfiler 5 and 4.2.8.
+The [documentation](https://cp-measure.readthedocs.io) has tutorials and a list of the known [differences from CellProfiler](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html), with the options that match it. The comparison uses a pinned revision of CellProfiler's main branch.
 
 ## Citation
 
@@ -68,4 +68,4 @@ The [documentation](https://cp-measure.readthedocs.io) has tutorials and a list 
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+See [CONTRIBUTING.md](https://github.com/afermg/cp_measure/blob/main/CONTRIBUTING.md) for details.

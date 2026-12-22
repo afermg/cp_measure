@@ -8,7 +8,7 @@ cp_measure needs Python 3.11 or newer. Install it with the numba backend, which 
 pip install "cp-measure[numba]"
 ```
 
-Without numba, cp_measure needs only NumPy, SciPy, scikit-image and mahotas:
+Without numba, cp_measure needs only NumPy, SciPy and scikit-image:
 
 ```bash
 pip install cp-measure
