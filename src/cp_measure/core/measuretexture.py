@@ -194,6 +194,16 @@ def _prep_levels(masks, pixels, scale, gray_levels):
             f"and {pixels.shape}"
         )
     n_directions = 13 if pixels.ndim > 2 else 4
+    if pixels.dtype.kind in "ui":
+        # By the dtype's range, as the featurizer scales integer images. skimage
+        # alone skips the scaling when the values fit in uint8, so the levels
+        # would depend on the image's maximum.
+        info = numpy.iinfo(pixels.dtype)
+        pixels = numpy.divide(
+            pixels.astype(numpy.float64) - info.min,
+            float(info.max) - info.min,
+            dtype=numpy.float32,
+        )
     pixels = skimage.util.img_as_ubyte(pixels, force_copy=True)
     pixels[~masks.astype(bool)] = 0
     if gray_levels != 256:
@@ -296,7 +306,8 @@ def get_texture(
     -----
     Intensities are converted to uint8 with ``skimage.util.img_as_ubyte``
     before objects are extracted. Nonnegative float values in ``[0, 1]`` are
-    mapped to ``[0, 255]``; other dtypes follow scikit-image's conversion rules.
+    mapped to ``[0, 255]``. Integer images are first scaled to ``[0, 1]`` by the
+    range of their dtype, as the featurizer scales them.
     For ``gray_levels != 256``, these uint8 values are then rescaled from the
     fixed input range ``[0, 255]`` to ``[0, gray_levels - 1]`` and cast to uint8.
     Neither step uses the observed image or per-object minimum and maximum.

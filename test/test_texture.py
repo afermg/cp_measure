@@ -135,6 +135,17 @@ def test_numba_matches_numpy(case):
     assert_results_equal(got, expected, rtol=rtol, atol=atol)
 
 
+@pytest.mark.parametrize("peak", [200, 4000], ids=["fits in uint8", "12-bit"])
+def test_integer_images_are_scaled_by_their_dtype_range(texture, peak):
+    """As the featurizer scales them. scikit-image alone skips the scaling when the
+    values fit in uint8, so one brighter pixel anywhere changed every grey level."""
+    masks, pixels = _scene()
+    image = (pixels * peak).astype(np.uint16)
+    assert_results_equal(
+        texture(masks, image), texture(masks, image / np.float32(65535))
+    )
+
+
 def test_mask_and_pixels_shape_mismatch_raises(texture):
     """A 2D mask over a 3D stack must not measure z=0 and drop the rest."""
     masks, _ = _scene()
