@@ -14,7 +14,7 @@ from conftest import ALL_OFF
 
 FIXTURES = Path(__file__).parent / "data" / "radial_cp428"
 CASES = sorted(FIXTURES.glob("*_scaled.npz")) + sorted(FIXTURES.glob("*_unscaled.npz"))
-CP_OPTIONS = dict(center_tie_break="global_quicksort", accumulation_dtype="input")
+CP_OPTIONS = dict(center_tie_break="global_quicksort", precision="input")
 
 
 @pytest.mark.parametrize("path", CASES, ids=lambda path: path.stem)
@@ -72,16 +72,12 @@ def test_float32_byte_order_matches_native(accelerator, scaled, dtype):
 
 
 @pytest.mark.parametrize("dtype", [">f2", ">u2"])
-@pytest.mark.parametrize("accumulation_dtype", ["float64", "input"])
-def test_byte_order_preserves_accumulation_policy(
-    accelerator, dtype, accumulation_dtype
-):
+@pytest.mark.parametrize("precision", ["float64", "input"])
+def test_byte_order_preserves_accumulation_policy(accelerator, dtype, precision):
     labels = np.ones((20, 20), dtype=int)
     pixels = np.full(labels.shape, 200, dtype=dtype)
-    actual = radial(labels, pixels, accumulation_dtype=accumulation_dtype)
-    expected = radial(
-        labels, pixels.astype(np.float64), accumulation_dtype=accumulation_dtype
-    )
+    actual = radial(labels, pixels, precision=precision)
+    expected = radial(labels, pixels.astype(np.float64), precision=precision)
     assert actual.keys() == expected.keys()
     for key in actual:
         np.testing.assert_array_equal(actual[key], expected[key], strict=True)
@@ -131,10 +127,10 @@ def test_radial_options_are_independent():
         labels, pixels = native["labels"], native["pixels"]
         defaults = measure(labels, pixels)
         explicit = measure(
-            labels, pixels, center_tie_break="first", accumulation_dtype="float64"
+            labels, pixels, center_tie_break="first", precision="float64"
         )
         center_only = measure(labels, pixels, center_tie_break="global_quicksort")
-        precision_only = measure(labels, pixels, accumulation_dtype="input")
+        precision_only = measure(labels, pixels, precision="input")
     for key in defaults:
         np.testing.assert_array_equal(defaults[key], explicit[key])
     key = "RadialDistribution_FracAtD_1of4"
@@ -144,7 +140,7 @@ def test_radial_options_are_independent():
     np.testing.assert_allclose(precision_only[key], defaults[key], rtol=1e-6)
 
 
-@pytest.mark.parametrize("option", ["center_tie_break", "accumulation_dtype"])
+@pytest.mark.parametrize("option", ["center_tie_break", "precision"])
 def test_radial_rejects_unknown_options(option):
     with pytest.raises(ValueError, match=option):
         radial_module.get_radial_distribution(

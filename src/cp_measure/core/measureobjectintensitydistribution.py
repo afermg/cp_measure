@@ -40,6 +40,7 @@ import scipy.sparse
 from skimage.graph import MCP_Geometric
 
 from cp_measure._hull import _color_labels
+from cp_measure._precision import Precision, validate_precision
 from cp_measure.primitives.shapes import as_2d_pair, batch_dispatch, feature_dict
 from cp_measure.utils import _zernike_scores, get_zernike_indexes
 from numpy.typing import NDArray
@@ -155,7 +156,7 @@ def get_radial_distribution(
     maximum_radius: int = 100,
     *,
     center_tie_break: str = "first",
-    accumulation_dtype: str = "float64",
+    precision: Precision = "float64",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
@@ -201,20 +202,19 @@ def get_radial_distribution(
         selects the last maximum per label in the legacy whole-field scalar
         quicksort order. Cropping or changing other objects can move tied centers.
 
-    accumulation_dtype : {"float64", "input"}
+    precision : {"float64", "input"}
         ``"float64"`` always accumulates in double precision. ``"input"`` uses
         float32 for float32 images and float64 otherwise, avoiding overflow on
         integer images.
 
-    Use ``center_tie_break="global_quicksort"`` and ``accumulation_dtype="input"``
+    Use ``center_tie_break="global_quicksort"`` and ``precision="input"``
     together with the original masks and normalized float32 images to match
     CellProfiler 4.2.8 radial bins centered on the measured objects. Neither
     option changes radial Zernikes.
     """
     if center_tie_break not in ("first", "global_quicksort"):
         raise ValueError("center_tie_break must be 'first' or 'global_quicksort'")
-    if accumulation_dtype not in ("float64", "input"):
-        raise ValueError("accumulation_dtype must be 'float64' or 'input'")
+    validate_precision(precision)
     measured = as_2d_pair(labels, pixels)
     if measured is None:
         return {}
@@ -224,11 +224,7 @@ def get_radial_distribution(
         labels = labels.astype(numpy.int64)
     # The histograms below sum in the pixel dtype, so integer images would wrap
     # around (uint8: 300 x 200 sums to 96) and float32 would lose precision.
-    if (
-        accumulation_dtype == "input"
-        and pixels.dtype.kind == "f"
-        and pixels.dtype.itemsize == 4
-    ):
+    if precision == "input" and pixels.dtype.kind == "f" and pixels.dtype.itemsize == 4:
         pixels = numpy.asarray(pixels, dtype=numpy.float32)
     else:
         pixels = numpy.asarray(pixels, dtype=numpy.float64)

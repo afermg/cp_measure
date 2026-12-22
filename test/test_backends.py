@@ -356,6 +356,18 @@ def test_numba_signature_matches_numpy(family):
     assert numba_params == numpy_params
 
 
+@pytest.mark.parametrize(
+    ("family", "old_name", "value"),
+    [("radial_distribution", "accumulation_dtype", "input")],
+)
+def test_renamed_keyword_is_rejected(accelerator, family, old_name, value):
+    """A keyword renamed in 0.5.0 fails like any unknown keyword."""
+    masks, pixels, _ = scene(0)
+    measure = get_core_measurements()[family]
+    with pytest.raises(TypeError, match=old_name):
+        measure(masks, pixels, **{old_name: value})
+
+
 @requires_numba
 def test_numba_granularity_masks_keyword_is_deprecated():
     masks, pixels, _ = scene(0)
