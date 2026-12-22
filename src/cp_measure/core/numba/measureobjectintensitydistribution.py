@@ -129,7 +129,7 @@ def get_radial_distribution(
     accumulation_dtype: str = "float64",
     include_bin_number: bool = True,
 ):
-    """Radial intensity distribution (FracAtD / MeanFrac / RadialCV) per object.
+    """Radial intensity distribution per object, with one-based BinNumber by default.
 
     Matches the NumPy reference; each object is processed on its own crop. Single
     image/volume or batch; 2D only. Measured entries require matching label and

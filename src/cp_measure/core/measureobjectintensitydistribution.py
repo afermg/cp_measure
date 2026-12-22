@@ -168,7 +168,7 @@ def get_radial_distribution(
     center_tie_break: str = "first",
     accumulation_dtype: str = "float64",
     include_bin_number: bool = True,
-) -> dict[str, NDArray] | list[dict[str, NDArray]]:
+) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
 

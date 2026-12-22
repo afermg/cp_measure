@@ -313,10 +313,10 @@ To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
 `radial_distribution_params` in `make_featurizer_config`. The first option
 changes only tied-center selection; the second preserves float32 accumulation
 for float32 images; the third drops the BinNumber columns, which 4.2.8 does not
-write. Use the original
-full-field masks and the same normalized float32 intensities as CellProfiler.
-Either option uses the slower NumPy path on the Numba backend. Neither affects
-radial Zernikes.
+write. Use the original full-field masks and the same normalized float32
+intensities as CellProfiler. Changing the center or accumulation mode uses the
+slower NumPy path on the Numba backend; toggling BinNumber alone does not.
+None of these options affects radial Zernikes.
 
 For the self-centered bins in **CellProfiler `f4f7a371`**, use the same
 full-field masks and image normalization, but pass these family options:
