@@ -563,6 +563,8 @@ def test_empty_and_option_schemas_3d(sizeshape, advanced, new, count):
     kwargs = dict(calculate_advanced=advanced, new_features=new)
     filled = sizeshape(masks, None, **kwargs)
     empty = sizeshape(np.zeros_like(masks), None, **kwargs)
+    full = sizeshape(masks, None)
+    assert_results_equal(filled, {key: full[key] for key in filled})
     assert len(filled) == count
     assert list(empty) == list(filled)
     assert "Volume" in filled and "Area" not in filled

@@ -673,6 +673,9 @@ def _get_sizeshape(
     else:
         # 3D: axis lengths still come from regionprops (3D moments are out of scope here).
         desired_properties += ["axis_major_length", "axis_minor_length"]
+        if not (new_features or calculate_advanced):
+            # No column uses the 3D hull, which is the slowest property by far.
+            desired_properties.remove("area_convex")
         if calculate_advanced:
             desired_properties += ["solidity"]
             # These advanced props were not in CP4 for 3D images
@@ -770,7 +773,7 @@ def _get_sizeshape(
             pixels,
             properties=[p for p in desired_properties if p not in replaced],
         )
-        if convex_volume is not None:
+        if convex_volume is not None and "area_convex" in desired_properties:
             props["area_convex"] = convex_volume(labels)
             if "solidity" in desired_properties:
                 props["solidity"] = props["area"] / props["area_convex"]
