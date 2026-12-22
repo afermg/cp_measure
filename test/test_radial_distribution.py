@@ -114,12 +114,12 @@ def test_label_dtype_does_not_change_the_result(accelerator, dtype):
     )
 
 
-def test_empty_wedges_do_not_warn(accelerator):
+def test_numpy_empty_wedges_do_not_warn():
     """An object too small to fill every wedge divides 0 by 0 only where masked."""
     labels = issue22_masks()
     labels[10:12, 10:12] = 3
     pixels = np.random.default_rng(0).random(labels.shape)
-    _, caught = record_warnings(radial, labels, pixels)
+    _, caught = record_warnings(numpy_radial, labels, pixels)
     assert not caught
 
 

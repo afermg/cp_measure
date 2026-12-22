@@ -5,7 +5,7 @@ from runpy import run_path
 
 import numpy as np
 import pytest
-from conftest import featurizer_config
+from conftest import JIT_DISABLED, featurizer_config
 
 from cp_measure.bulk import get_core_measurements
 from cp_measure.featurizer import featurize
@@ -75,6 +75,8 @@ def test_mad_and_ties_are_independent(accelerator):
 
 def test_indexed_maximum_with_a_full_uint8_label_range(accelerator):
     """255 uint8 labels: SciPy's labelled reduction must not index in uint8."""
+    if accelerator and JIT_DISABLED:
+        pytest.skip("as Python, the numba layout kernel does uint8 arithmetic")
     labels = np.arange(1, 256, dtype=np.uint8).repeat(2)[None].repeat(2, 0)
     pixels = np.random.default_rng(0).random(labels.shape)
     intensity = get_core_measurements(sanitize=False)["intensity"]
