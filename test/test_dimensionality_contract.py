@@ -1,7 +1,8 @@
 """Singleton-Z eligibility is shared by all 2D-only measurement families.
 
-Size/shape also falls back to 2D for singleton Z; other 3D families retain rank.
-A batch axis is never Z.
+In direct calls, size/shape also falls back to 2D for singleton Z and the other
+3D families retain rank. The featurizer measures a singleton-Z volume as a 2D
+image. A batch axis is never Z.
 """
 
 import warnings
@@ -69,7 +70,9 @@ def test_radial_does_not_broadcast_singleton_spatial_axes(
         get_core_measurements()[feature](masks, pixels)
 
 
-@pytest.mark.parametrize("feature", (*TWO_D_ONLY, "sizeshape"))
+@pytest.mark.parametrize(
+    "feature", (*TWO_D_ONLY, "sizeshape", "intensity", "texture", "granularity")
+)
 def test_featurizer_singleton_z_matches_2d_without_skip_warning(accelerator, feature):
     masks, pixels = scene()
     masks, pixels = masks[None, None], pixels[None, None]
@@ -106,7 +109,7 @@ def test_featurizer_multislice_skips_only_ineligible_families(accelerator):
 
 
 @pytest.mark.parametrize("feature", ["intensity", "texture", "granularity"])
-def test_3d_capable_families_preserve_rank_through_featurizer(accelerator, feature):
+def test_3d_capable_families_preserve_rank_in_direct_calls(accelerator, feature):
     from cp_measure.core import (
         measuregranularity,
         measureobjectintensity,
@@ -130,15 +133,6 @@ def test_3d_capable_families_preserve_rank_through_featurizer(accelerator, featu
         np.testing.assert_allclose(
             got[key], expected[key], rtol=1e-6, atol=1e-8, equal_nan=True, err_msg=key
         )
-    config = featurizer_config(["DNA"], feature)
-    output = featurize(pixels[None, None], masks[None, None], config, is_3d=True)
-    np.testing.assert_allclose(
-        output[0],
-        np.column_stack(list(got.values())),
-        rtol=1e-6,
-        atol=1e-8,
-        equal_nan=True,
-    )
 
 
 @pytest.mark.parametrize(

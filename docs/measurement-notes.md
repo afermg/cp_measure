@@ -279,7 +279,9 @@ The 2D-only families (`radial_distribution`, `radial_zernikes`, shape `zernike`,
 
 The same eligibility rule applies in both backends and through the featurizer. NumPy raw functions remain per-image APIs; Numba also accepts batches. Labels and intensities must match for intensity-dependent features; do not repeat masks through Z or select the first slice of a multi-slice volume.
 
-Size/shape also uses 2D measurements for singleton-Z inputs, as described above. Intensity, texture, granularity and colocalization retain their 3D input and existing conventions. Granularity's Numba backend uses the NumPy 3D path for singleton-Z volumes instead of silently selecting its 2D kernel.
+Size/shape also uses 2D measurements for singleton-Z inputs, as described above. In direct calls, intensity, texture, granularity and colocalization retain their 3D input and existing conventions. Granularity's Numba backend uses the NumPy 3D path for singleton-Z volumes instead of silently selecting its 2D kernel.
+
+The 3D texture and granularity calculations return NaN for every object of a singleton-Z volume. The featurizer therefore passes the sole slice of such a volume to every family as a 2D image, and its columns are the 2D ones. Intensity and colocalization give the same values for the slice and for the singleton-Z volume.
 
 ## Radial-distribution centers
 

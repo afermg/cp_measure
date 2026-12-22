@@ -544,11 +544,9 @@ def featurize(
     Image dimensionality is *declared* via ``is_3d``, never inferred from shape, so
     a single-channel volume ``(1, 1, Z, Y, X)`` is never mistaken for a multichannel
     2D image. To use a 2D mask through a volume, the caller must explicitly repeat
-    it along Z before calling this function. Inputs are not modified. For Z=1,
-    2D-only families may measure the sole slice; for Z>1 they are skipped. This
-    exception does not change the spatial rank passed to 3D-capable features.
-    Size/shape also uses 2D features for Z=1; other families keep their own
-    dimensional conventions.
+    it along Z before calling this function. Inputs are not modified. A volume
+    with one Z slice is measured as the 2D image of that slice, so every family
+    returns its 2D features and names. For Z>1, the 2D-only families are skipped.
 
     Only labelled objects produce rows. If measurements run, one warning reports
     the count and up to ten original indices of images with no labels in any mask type.
@@ -594,6 +592,10 @@ def featurize(
         channels names that stay distinct once joined with ``__``.
     """
     _validate_batch_inputs(image, masks, is_3d)
+    if is_3d and image.shape[2] == 1:
+        # One Z slice is a 2D image. Texture and granularity are undefined on a
+        # one-slice volume, and the other families give the same values in 2D.
+        image, masks, is_3d = image[:, :, 0], masks[:, :, 0], False
     batch_size = image.shape[0]
     if image_ids is not None and len(image_ids) != batch_size:
         raise ValueError(
@@ -626,7 +628,6 @@ def featurize(
         image, config = _scale_integer_images(image, config)
 
     from cp_measure.bulk import (
-        _2D_ONLY,
         get_core_measurements,
         get_core_measurements_3d,
         get_correlation_measurements,
@@ -640,13 +641,7 @@ def featurize(
     )
     corr_funcs = get_correlation_measurements(sanitize=False)
     if is_3d:
-        if image.shape[2] == 1:
-            # Only the 2D-only families opt into sole-slice calculations. Keep
-            # full spatial rank for genuinely 3D features and correlation.
-            all_core_funcs = get_core_measurements(sanitize=False)
-            core_funcs.update({name: all_core_funcs[name] for name in _2D_ONLY})
-        else:
-            _warn_2d_only_in_3d(config)
+        _warn_2d_only_in_3d(config)
     shape_feats = _collect_shape_features(config, core_funcs)
     channel_feats = _collect_channel_features(config, core_funcs)
     corr_feats = _collect_correlation_features(config, corr_funcs, len(channels))
