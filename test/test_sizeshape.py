@@ -302,15 +302,15 @@ def test_numba_rejects_negative_labels():
 
 
 @pytest.mark.parametrize("shape", [(2, 1, 40), (2, 40, 1)])
-def test_thin_volumes_raise_as_numpy_does(sizeshape, shape):
-    # Only a singleton Z is read as 2D; a thin multi-slice volume keeps
-    # regionprops' error on both backends.
+def test_thin_volumes_are_measured_in_3d(sizeshape, shape):
+    # Only a singleton Z is read as 2D. A thin multi-slice volume is a 3D object
+    # with the surface area it has inside a larger volume.
     masks = np.ones(shape, dtype=np.int32)
-    with pytest.raises((ValueError, TypeError)) as expected:
-        get_sizeshape_numpy(masks, None)
-    with pytest.raises(type(expected.value)) as got:
-        sizeshape(masks, None)
-    assert str(got.value) == str(expected.value)
+    got = sizeshape(masks, None)
+    np.testing.assert_array_equal(got["Volume"], [80])
+    np.testing.assert_array_equal(
+        got["SurfaceArea"], sizeshape(np.pad(masks, 2), None)["SurfaceArea"]
+    )
 
 
 # -- 3D ----------------------------------------------------------------------
@@ -523,6 +523,35 @@ def test_surface_area_spacing_convention(sizeshape, lengths):
         )
         # Only SurfaceArea uses spacing; other features are in voxels.
         _assert_result({**got, "SurfaceArea": unit["SurfaceArea"]}, unit)
+
+
+def test_surface_area_is_closed_at_volume_faces(sizeshape):
+    # A cuboid has one surface area wherever it lies, also when it fills the
+    # volume. CellProfiler's surface is open where the object touches a face.
+    lengths = (4, 6, 8)
+    interior = np.zeros((9, 12, 15), dtype=np.int32)
+    interior[2:6, 3:9, 4:12] = 1
+    touching = np.zeros_like(interior)
+    touching[0:4, 3:9, 4:12] = 1
+    filling = np.ones(lengths, dtype=np.int32)
+    closed = sizeshape(interior, None)["SurfaceArea"]
+    for masks in (touching, filling):
+        np.testing.assert_array_equal(sizeshape(masks, None)["SurfaceArea"], closed)
+    np.testing.assert_array_equal(
+        sizeshape(interior, None, border_surface_policy="open")["SurfaceArea"], closed
+    )
+    # The open surface lacks the face at z=0 with its four bevels and four corners.
+    _, y, x = (n - 1 for n in lengths)
+    missing = y * x + 2 * (y + x) * sqrt(2) + 2 * sqrt(3)
+    np.testing.assert_allclose(
+        sizeshape(touching, None, border_surface_policy="open")["SurfaceArea"],
+        closed - missing,
+        rtol=1e-6,
+    )
+    with pytest.raises(ValueError, match="Surface level"):
+        sizeshape(filling, None, border_surface_policy="open")
+    with pytest.raises(ValueError, match="border_surface_policy"):
+        sizeshape(interior, None, border_surface_policy="cellprofiler")
 
 
 @pytest.mark.parametrize(

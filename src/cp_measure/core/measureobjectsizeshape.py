@@ -606,6 +606,8 @@ def get_sizeshape(
     calculate_advanced: bool = False,
     new_features: bool = True,
     spacing: Optional[tuple[float, ...]] = None,
+    *,
+    border_surface_policy: str = "closed",
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Compute the size/shape measurements for multiple object masks.
 
@@ -617,8 +619,16 @@ def get_sizeshape(
     As for explicit 2D inputs, measurements are in pixels; ``spacing`` applies
     only to the 3D surface-area calculation. A batch (list/tuple or 4D array)
     returns one dict per image.
+
+    The 3D ``SurfaceArea`` is the area of a closed surface, so it does not depend
+    on where the object lies in the volume. ``border_surface_policy="open"``
+    restores CellProfiler's surface, which has no faces where the object touches
+    a face of the volume. With ``"open"``, an object that fills the volume
+    raises ``ValueError``, as in CellProfiler.
     """
-    return _get_sizeshape(masks, pixels, calculate_advanced, new_features, spacing)
+    return _get_sizeshape(
+        masks, pixels, calculate_advanced, new_features, spacing, border_surface_policy
+    )
 
 
 def _get_sizeshape(
@@ -627,10 +637,13 @@ def _get_sizeshape(
     calculate_advanced: bool,
     new_features: bool,
     spacing: Optional[tuple[float, ...]],
+    border_surface_policy: str = "closed",
     convex_volume: Optional[Callable[[NDArray], NDArray[numpy.floating]]] = None,
 ) -> dict[str, NDArray[numpy.floating]]:
     """:func:`get_sizeshape` for one image. ``convex_volume(labels)``, when given,
     replaces regionprops' 3D ``area_convex`` (and the ``solidity`` derived from it)."""
+    if border_surface_policy not in ("closed", "open"):
+        raise ValueError("border_surface_policy must be 'closed' or 'open'")
     masks, pixels = _single_slice_inputs(masks, pixels)
     # Properties available for both 2d and 3d
     desired_properties = [
@@ -765,17 +778,21 @@ def _get_sizeshape(
         # SurfaceArea
         distinct_labels = numpy.unique(labels[labels > 0])
         surface_areas = numpy.zeros(len(distinct_labels))
+        # Marching cubes needs background around the object. Padding the bounding box
+        # gives it on every side. CellProfiler grows the box within the volume instead,
+        # so its surface stays open where the object touches a volume face.
+        grow = 1 if border_surface_policy == "open" else 0
         for idx, label in enumerate(distinct_labels):
-            # this seems less elegant than you might wish, given that regionprops returns a slice,
-            # but we need to expand the slice out by one voxel in each direction, or surface area freaks out
             slices = tuple(
                 slice(
-                    max(props[f"bbox-{i}"][idx] - 1, 0),
-                    min(props[f"bbox-{i + 3}"][idx] + 1, labels.shape[i]),
+                    max(props[f"bbox-{i}"][idx] - grow, 0),
+                    min(props[f"bbox-{i + 3}"][idx] + grow, labels.shape[i]),
                 )
                 for i in range(3)
             )
             volume = labels[slices] == label
+            if border_surface_policy == "closed":
+                volume = numpy.pad(volume, 1)
             spacing = spacing if spacing is not None else (1.0,) * labels.ndim
             verts, faces, _, _ = skimage.measure.marching_cubes(
                 volume,

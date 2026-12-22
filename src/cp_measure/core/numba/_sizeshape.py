@@ -1041,6 +1041,7 @@ def get_sizeshape(
     new_features: bool = True,
     spacing: tuple[float, ...] | None = None,
     *,
+    border_surface_policy: str = "closed",
     max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Size/shape backend for contiguous labels, with the NumPy public signature.
@@ -1051,16 +1052,15 @@ def get_sizeshape(
     array) returns one dict per image, measured on threads; ``max_workers`` caps
     the pool (default: the CPUs this process may use).
     """
+    options = (calculate_advanced, new_features, spacing, border_surface_policy)
     if is_batch(masks):
         return map_images(
-            lambda item: _sizeshape_one(
-                item[0], item[1], calculate_advanced, new_features, spacing
-            ),
+            lambda item: _sizeshape_one(item[0], item[1], *options),
             per_image(masks, pixels),
             max_workers=max_workers,
             pixels=sum(numpy.size(m) for m in masks),
         )
-    return _sizeshape_one(masks, pixels, calculate_advanced, new_features, spacing)
+    return _sizeshape_one(masks, pixels, *options)
 
 
 def _sizeshape_one(
@@ -1069,6 +1069,7 @@ def _sizeshape_one(
     calculate_advanced: bool,
     new_features: bool,
     spacing: tuple[float, ...] | None,
+    border_surface_policy: str,
 ) -> dict[str, NDArray[numpy.floating]]:
     masks, pixels = _ss._single_slice_inputs(masks, pixels)
     if masks.ndim != 2:  # a single volume: NumPy, with the numba convex volume
@@ -1080,6 +1081,7 @@ def _sizeshape_one(
                 calculate_advanced,
                 new_features,
                 spacing,
+                border_surface_policy,
                 convex_volume=convex_volume_3d,
             ),
         )

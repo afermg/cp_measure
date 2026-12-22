@@ -18,7 +18,7 @@ To use a 2D mask through a volume, the caller must explicitly repeat it before c
 
 For `Z=1`, size/shape measures the sole plane in both backends, including through the bulk wrappers and featurizer. It returns 2D feature names and pixel-based values: 78 default features, not the 224-feature 3D schema. All-background raw masks use the same 2D schema with zero-length arrays. This replaces the previous nonempty-input error and changes the previous empty singleton-Z schema. As for explicit 2D inputs, `spacing` does not scale these measurements.
 
-For `Z>1`, size/shape retains its 3D implementation and spacing convention. Its surface-area calculation still requires at least two voxels along each spatial axis; singleton X/Y axes are not squeezed. Raw size/shape calls remain per-image, not batch APIs.
+For `Z>1`, size/shape retains its 3D implementation and spacing convention. `SurfaceArea` is measured on each object's bounding box with one background voxel added on every side. The surface is therefore closed at the volume faces, and a volume with a singleton X or Y axis is measured in 3D. `border_surface_policy="open"` restores CellProfiler's surface, which is open where the object touches a volume face. With that option, an object that fills the volume and a volume with a singleton X or Y axis raise `ValueError`. Raw size/shape calls remain per-image, not batch APIs.
 
 ## Numba size and shape
 
