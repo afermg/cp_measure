@@ -206,7 +206,7 @@ def make_featurizer_config(
         Manders and RWC parameter dictionaries explicitly record the default
         ``precision="input"``; set ``precision="float64"`` in each feature's
         params to opt in. Save the config with results for reproducibility.
-        Caller-owned parameter dictionaries are not modified.
+        Caller-owned parameter dictionaries are copied, not modified.
 
     Raises
     ------
@@ -221,6 +221,9 @@ def make_featurizer_config(
     >>> config = make_featurizer_config()  # auto-named channels, single "object" mask
     """
     _validate_costes_pair_mode(costes_pair_mode)
+    for kind, names in (("channels", channels), ("objects", objects)):
+        if isinstance(names, str):  # list("DNA") would be three channels
+            raise TypeError(f"{kind} must be a list of names, got the string {names!r}")
     if channels is not None:
         if len(set(channels)) != len(channels):
             raise ValueError("channel names must be unique")
@@ -236,30 +239,24 @@ def make_featurizer_config(
         "channels": list(channels) if channels is not None else None,
         "objects": list(objects),
         "intensity": intensity,
-        "intensity_params": intensity_params if intensity_params is not None else {},
+        "intensity_params": dict(intensity_params or {}),
         "texture": texture,
-        "texture_params": texture_params if texture_params is not None else {},
+        "texture_params": dict(texture_params or {}),
         "granularity": granularity,
         "granularity_params": {"precision": "input", **(granularity_params or {})},
         "radial_distribution": radial_distribution,
-        "radial_distribution_params": radial_distribution_params
-        if radial_distribution_params is not None
-        else {},
+        "radial_distribution_params": dict(radial_distribution_params or {}),
         "radial_zernikes": radial_zernikes,
-        "radial_zernikes_params": radial_zernikes_params
-        if radial_zernikes_params is not None
-        else {},
+        "radial_zernikes_params": dict(radial_zernikes_params or {}),
         "sizeshape": sizeshape,
-        "sizeshape_params": sizeshape_params if sizeshape_params is not None else {},
+        "sizeshape_params": dict(sizeshape_params or {}),
         "zernike": zernike,
-        "zernike_params": zernike_params if zernike_params is not None else {},
+        "zernike_params": dict(zernike_params or {}),
         "feret": feret,
         "correlation_pearson": correlation_pearson,
         "correlation_costes": correlation_costes,
         "costes_pair_mode": costes_pair_mode,
-        "correlation_costes_params": correlation_costes_params
-        if correlation_costes_params is not None
-        else {},
+        "correlation_costes_params": dict(correlation_costes_params or {}),
         "correlation_manders_fold": correlation_manders_fold,
         "correlation_manders_fold_params": {
             "precision": "input",
@@ -624,6 +621,17 @@ def featurize(
         config[name] for name in (*_CHANNEL_FEATURE_NAMES, *_CORRELATION_FEATURE_NAMES)
     ):
         image, config = _scale_integer_images(image, config)
+    if (
+        config["correlation_costes"]
+        and len(channels) > 1
+        and (config.get("correlation_costes_params") or {}).get("scale_max") is None
+    ):
+        # Before any measurement: Costes itself would raise this after the others ran.
+        raise ValueError(
+            f"Costes needs the value the {image.dtype} image was divided by: pass "
+            'correlation_costes_params={"scale_max": ...} to make_featurizer_config '
+            "(e.g. 65535 for 16-bit data divided by 65535), or correlation_costes=False"
+        )
 
     from cp_measure.bulk import (
         _2D_ONLY,
