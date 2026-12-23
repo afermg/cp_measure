@@ -509,8 +509,10 @@ def _featurize_pairs(
                         )
                     ranks = tuple(ranks)
                 elif rwc:
+                    # The kernel writes every element; a zero fill here would hold
+                    # the GIL for the whole buffer.
                     ranks = dense_ranks_grouped(
-                        g, offsets, numpy.zeros(g.size, rank_dtype)
+                        g, offsets, numpy.empty(g.size, rank_dtype)
                     )
                 grouped[key] = g, stats, ranks
             return grouped[key]
