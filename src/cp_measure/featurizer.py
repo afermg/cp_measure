@@ -711,10 +711,15 @@ def featurize(
 
     # One C-ordered matrix; the blocks are transposed views, copied into it once.
     data = np.empty((sum(len(block) for block in all_blocks), len(columns)))
-    start = 0
-    for block in all_blocks:
+    starts = itertools.accumulate((len(block) for block in all_blocks), initial=0)
+
+    def place(job):
+        start, block = job
         data[start : start + len(block)] = block
-        start += len(block)
+
+    # On the thread pool: the copies release the GIL, and one after another on the
+    # calling thread left the other threads idle.
+    map_images(place, list(zip(starts, all_blocks)), pixels=data.size)
     return data, columns, all_rows
 
 
@@ -742,11 +747,23 @@ def _scale_integer_images(image: np.ndarray, config: dict) -> tuple[np.ndarray, 
                 f"scale_max={given!r}, pass float images divided by it"
             )
     config = {**config, "correlation_costes_params": {**costes, "scale_max": scale}}
-    # ponytail: one float32 copy of the whole batch (2x a uint16 input); convert per
-    # item in _featurize_batch if that peak matters.
-    # Shift signed images exactly (in int64) before the one rounding to float32.
-    shifted = np.subtract(image, info.min, dtype=np.int64) if info.min else image
-    return np.divide(shifted, scale, dtype=np.float32), config
+    # ponytail: the scaled batch is one float32 array (2x a uint16 input); scale each
+    # image where it is measured, in _featurize_batch, if that peak matters.
+    scaled = np.empty(image.shape, dtype=np.float32)
+
+    def scale_item(b):
+        # Shift signed images exactly (in int64) before the one rounding to float32.
+        shifted = (
+            np.subtract(image[b], info.min, dtype=np.int64) if info.min else image[b]
+        )
+        # ``dtype`` keeps the division in float32: without it, 32-bit images are
+        # divided in float64 and rounded a second time.
+        np.divide(shifted, scale, out=scaled[b], dtype=np.float32)
+
+    # Per image on the thread pool: the division releases the GIL, and one pass over
+    # the batch on the calling thread left the other threads idle.
+    map_images(scale_item, range(len(image)), pixels=image.size)
+    return scaled, config
 
 
 def _validate_batch_inputs(image: np.ndarray, masks: np.ndarray, is_3d: bool) -> None:

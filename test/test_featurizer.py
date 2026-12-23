@@ -12,6 +12,7 @@ import cp_measure
 from cp_measure import bulk, featurizer
 from cp_measure.bulk import get_core_measurements, get_correlation_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
+from cp_measure.primitives import parallel
 
 
 @pytest.fixture
@@ -155,12 +156,15 @@ def test_float_default_requires_scale(image, masks):
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.int16])
-def test_integer_image_scaled_like_cellprofiler(masks, dtype):
+def test_integer_image_scaled_like_cellprofiler(masks, dtype, monkeypatch):
     # CellProfiler 5 maps an integer range to [0, 1]: (x - min) / (max - min).
+    # Two images on the thread pool: each is scaled and placed by its own task.
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)
     info = np.iinfo(dtype)
     scale = int(info.max) - int(info.min)
     rng = np.random.default_rng(0)
-    image = rng.integers(info.min, info.max, (1, 2, 64, 64), dtype, endpoint=True)
+    image = rng.integers(info.min, info.max, (2, 2, 64, 64), dtype, endpoint=True)
+    masks = np.concatenate([masks, masks])
     before = image.copy()
     data, columns, _ = featurize(image, masks, make_featurizer_config(["DNA", "ER"]))
     config = make_featurizer_config(
