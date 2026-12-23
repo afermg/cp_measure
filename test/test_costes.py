@@ -588,7 +588,7 @@ def test_threshold_search_input_and_coefficient_formula(
     )
     sizes = [np.count_nonzero(labels == label) for label in (1, 2)]
     assert searched == ([first.size] if scope == "image" else sizes)
-    combined = (pixels[0] > 0.5) & (pixels[1] > 0.5)
+    combined = (pixels[0] >= 0.5) & (pixels[1] >= 0.5)
     for direction, channel in enumerate(pixels, 1):
         expected = [
             channel[combined & (labels == label)].sum(dtype=np.float64)
@@ -600,6 +600,42 @@ def test_threshold_search_input_and_coefficient_formula(
         )
     for actual, original in zip((first, second, labels), originals):
         np.testing.assert_array_equal(actual, original)
+
+
+def tied_identical_channels():
+    """Two 80-pixel objects (enough for numba's grid search) whose channels are
+    identical, each holding every level of a 1/16 grid five times.
+
+    Every fitted threshold falls on a pixel: the grid steps are exact in binary,
+    so even the linear search's accumulated thresholds stay on the grid.
+    """
+    levels = np.repeat(np.arange(1, 17, dtype=np.float32), 5) / np.float32(16)
+    first = np.stack([levels, np.random.default_rng(0).permutation(levels)])
+    labels = np.repeat(np.array([[1], [2]], np.int32), levels.size, axis=1)
+    return first, first.copy(), labels
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("precision", ["float64", "input"])
+@pytest.mark.parametrize("scope", ["object", "image"])
+def test_joint_numerator_includes_pixels_on_the_thresholds(
+    coloc, scope, precision, mode
+):
+    # CellProfiler f4f7a371 selects the joint numerator with `>=` in both channels,
+    # like the denominators. With identical channels the thresholds are equal, so
+    # numerator and denominator select the same pixels: every coefficient is 1.
+    # A strict `>` drops the pixels on the threshold and gives less than 1.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # SciPy warns on a constant background
+        result = coloc.get_correlation_costes(
+            *tied_identical_channels(),
+            scale_max=16,
+            scope=scope,
+            precision=precision,
+            fast_costes=mode,
+        )
+    for values in result.values():
+        np.testing.assert_array_equal(values, [1.0, 1.0])
 
 
 def test_threshold_scalar_keeps_float32_rounding():

@@ -164,7 +164,7 @@ def image_costes(first, second, labels, scale, mode):
     )
     first_threshold = _threshold_scalar(first, first_threshold)
     second_threshold = _threshold_scalar(second, second_threshold)
-    combined = (first > first_threshold) & (second > second_threshold) & (labels > 0)
+    combined = (first >= first_threshold) & (second >= second_threshold) & (labels > 0)
     if not numpy.any(combined):
         return numpy.zeros(count), numpy.zeros(count)
     indices = numpy.arange(1, count + 1)

@@ -687,7 +687,7 @@ def _coefficients(g1, g2, lo, hi, thr1, thr2, buf, chunk):
         if y >= thr2:
             buf[1, n2] = y
             n2 += 1
-        if x > thr1 and y > thr2:
+        if x >= thr1 and y >= thr2:
             buf[2, n12] = x
             buf[3, n12] = y
             n12 += 1
@@ -1364,7 +1364,7 @@ def compat_label_sums(first, second, labels, count, thr1, thr2):
             den1[k] += x
         if y >= thr2:
             den2[k] += y
-        if x > thr1 and y > thr2:
+        if x >= thr1 and y >= thr2:
             num1[k] += x
             num2[k] += y
             joint = True

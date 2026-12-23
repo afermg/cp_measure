@@ -2,9 +2,9 @@
   "upstream_commit": "450abdc2eaa0332cb6d1d4aaed4bf0a4b843368d",
   "source_url": "https://raw.githubusercontent.com/CellProfiler/CellProfiler/450abdc2eaa0332cb6d1d4aaed4bf0a4b843368d/src/frontend/cellprofiler/modules/measurecolocalization.py",
   "source_sha256": "4dedd8faf2ff1fc78f1777be517c7318420293f691e13de81888dd92b2e677f7",
-  "numpy_version": "1.26.4",
-  "scipy_version": "1.14.1",
-  "scope": "Unmodified CP threshold methods; fractions use CPM's strict numerator/inclusive denominator and retained zero-denominator policy. Not full pipeline equivalence. Sample names describe Faster-mode cases; linear outcomes can differ.",
+  "numpy_version": "2.5.5",
+  "scipy_version": "1.18.1",
+  "scope": "Unmodified CP threshold methods; fractions use CP f4f7a371's inclusive numerator/denominator and retained zero-denominator policy. Not full pipeline equivalence. Sample names describe Faster-mode cases; linear outcomes can differ.",
   "cases": [
     {
       "name": "two_pixel_background",
@@ -245,8 +245,8 @@
         0.023468627918006885
       ],
       "fractions": [
-        0.9158878504672897,
-        0.928
+        1.0,
+        1.0
       ],
       "background_count": 1,
       "background_constant": true
@@ -280,8 +280,8 @@
         0.031840557644246925
       ],
       "fractions": [
-        0.7551020408163267,
-        0.6837606837606838
+        0.8571428571428573,
+        0.9230769230769231
       ],
       "background_count": 3,
       "background_constant": false
@@ -315,8 +315,8 @@
         0.023468627918006885
       ],
       "fractions": [
-        0.9158878504672897,
-        0.928
+        1.0,
+        1.0
       ],
       "background_count": 1,
       "background_constant": true
@@ -475,8 +475,8 @@
         0.00392156862745098
       ],
       "fractions": [
-        0.9523809523809523,
-        0.9523809523809523
+        1.0,
+        1.0
       ],
       "background_count": 12,
       "background_constant": true
@@ -530,8 +530,8 @@
         0.00784313725490196
       ],
       "fractions": [
-        0.75,
-        0.75
+        1.0,
+        1.0
       ],
       "background_count": 13,
       "background_constant": false
@@ -585,8 +585,8 @@
         0.00784313725490196
       ],
       "fractions": [
-        0.75,
-        0.75
+        1.0,
+        1.0
       ],
       "background_count": 13,
       "background_constant": false
@@ -992,7 +992,7 @@
       ],
       "fractions": [
         0.0,
-        0.0
+        1.0
       ],
       "background_count": 3,
       "background_constant": true
@@ -1085,7 +1085,7 @@
       ],
       "fractions": [
         0.0,
-        0.0
+        1.0
       ],
       "background_count": 3,
       "background_constant": true

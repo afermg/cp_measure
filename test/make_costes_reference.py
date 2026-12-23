@@ -103,7 +103,7 @@ def reference_cases(search):
                     raise RuntimeError(
                         f"Reference fixture is degenerate: {seed}, {scale}, {mode}"
                     )
-                joint = (a > t1) & (b > t2)
+                joint = (a >= t1) & (b >= t2)
                 c1, c2 = (
                     a[joint].sum() / a[a >= t1].sum(),
                     b[joint].sum() / b[b >= t2].sum(),
@@ -120,7 +120,7 @@ def reference_cases(search):
                     }
                 )
     return {
-        "scope": "unmodified threshold methods; fractions follow the documented strict-numerator/inclusive-denominator formula; not the full application",
+        "scope": "unmodified threshold methods; fractions follow the inclusive numerator/denominator formula of CP f4f7a371; not the full application",
         "cases": cases,
     }
 
@@ -139,7 +139,7 @@ def boundary_cases(search):
         for mode in MODES:
             (t1, t2), _ = search(mode, first, second, scale)
             selected = (first < t1) | (second < t2)
-            joint = (first > t1) & (second > t2)
+            joint = (first >= t1) & (second >= t2)
             d1, d2 = first[first >= t1].sum(), second[second >= t2].sum()
             # Preserve CPM's independent zero-denominator contract (both NaN).
             fractions = (
@@ -169,7 +169,7 @@ def boundary_cases(search):
     return {
         "numpy_version": np.__version__,
         "scipy_version": scipy.__version__,
-        "scope": "Unmodified CP threshold methods; fractions use CPM's strict numerator/inclusive denominator and retained zero-denominator policy. Not full pipeline equivalence. Sample names describe Faster-mode cases; linear outcomes can differ.",
+        "scope": "Unmodified CP threshold methods; fractions use CP f4f7a371's inclusive numerator/denominator and retained zero-denominator policy. Not full pipeline equivalence. Sample names describe Faster-mode cases; linear outcomes can differ.",
         "cases": cases,
     }
 

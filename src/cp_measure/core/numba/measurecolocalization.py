@@ -319,6 +319,10 @@ def _featurize(
                     obj = ref_ind(p1, p2, m == (k + 1), **ind_kwargs)
                     for key in arrays:
                         arrays[key][k] = obj[key]
+        if kwargs.get("empty_intersection") == "object_set":
+            reference._apply_empty_intersections(
+                arrays, p1, p2, m, threshold, precision
+            )
         return arrays
 
     items = [(m, p1, p2) for (m, p1, _), (_, p2, _) in zip(first, second)]
@@ -636,6 +640,7 @@ def get_correlation_overlap(
     thr: int = 15,
     *,
     precision: Precision = "input",
+    empty_intersection: str = "object",
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Measure per-object overlap and k1/k2 coefficients.
 
@@ -647,8 +652,12 @@ def get_correlation_overlap(
     Integer and boolean inputs use their original values for thresholds and
     comparisons; selected pixels always widen to float64 before products and
     sums, regardless of ``precision``, to prevent integer overflow. Floating-point
-    behavior is unchanged.
+    behavior is unchanged. ``empty_intersection="object_set"`` uses the NumPy
+    API's empty-selection rule without replacing any selected object's result.
     """
+
+    if empty_intersection not in ("object", "object_set"):
+        raise ValueError("empty_intersection must be 'object' or 'object_set'")
 
     def build(res):
         return {
@@ -668,6 +677,7 @@ def get_correlation_overlap(
         reference.get_correlation_overlap_ind,
         thr=thr,
         precision=precision,
+        empty_intersection=empty_intersection,
     )
 
 
