@@ -452,15 +452,15 @@ accelerated with `precision="input"`. A float32 channel's percentage threshold i
 computed with the reference's own expression on float32 maxima, so
 the same pixels pass each threshold as in NumPy. Both backends sum in float64, as
 CellProfiler's `scipy.ndimage.sum` does, so Manders and RWC agree to float64 rounding. On the
-#129 boundary fixture both reproduce CellProfiler's stored Manders value exactly. Overlap and K
-are the exception: NumPy forms the pixel products in float32 before summing, as CellProfiler does,
-and numba in float64, so they differ by about `1e-7` relative.
+#129 boundary fixture both reproduce CellProfiler's stored Manders value exactly. For Overlap and K,
+both backends form each float32 channel's squares in float32. Cross-products use float32 only
+when both channels are float32. The products are summed in float64.
 
 Float16, integer and wider-float inputs retain the reference path. For accelerated
-float32/float64 Pearson, Manders and RWC, undefined objects keep the kernel's NaN
-results without replaying the whole image through NumPy. Incidental NumPy runtime
-warnings from those calculations are therefore no longer guaranteed. Overlap/K
-replays only nonfinite objects through the single-object reference. For a nonempty
+float32/float64 Pearson, Manders, RWC and Overlap/K, undefined objects keep the
+kernel's NaN results without replaying the image or the object through NumPy.
+Incidental NumPy runtime warnings from those calculations are therefore no longer
+guaranteed. For a nonempty
 combined threshold region, a zero channel gives NaN for overlap and that channel's
 K; the other channel's K is zero if its denominator is nonzero. If both channels
 are zero, all three values are NaN. These undefined divisions do not raise

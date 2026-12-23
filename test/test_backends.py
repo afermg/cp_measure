@@ -5,12 +5,16 @@ from inspect import signature, unwrap
 
 import numpy as np
 import pytest
-from conftest import assert_results_equal, featurizer_config, requires_numba
+from conftest import (
+    assert_results_equal,
+    featurizer_config,
+    requires_jit,
+    requires_numba,
+)
 
 import cp_measure
 import cp_measure._detect
 from cp_measure import set_accelerator
-from cp_measure._sanitize import sanitize
 from cp_measure.bulk import get_core_measurements, get_correlation_measurements
 from cp_measure.core import (
     measuregranularity,
@@ -99,18 +103,7 @@ def measurement(family, pixel_kind="float", **options):
     if family in CORE:
         fn = get_core_measurements()[family]
         return lambda masks, first, second: fn(masks, first, **options)
-    if family == "overlap":  # not in a registry
-        if cp_measure._ACCELERATOR == "numba":
-            from cp_measure.core.numba.measurecolocalization import (
-                get_correlation_overlap as fn,
-            )
-        else:
-            from cp_measure.core.measurecolocalization import (
-                get_correlation_overlap as fn,
-            )
-        fn = sanitize(fn)
-    else:
-        fn = get_correlation_measurements()[family]
+    fn = get_correlation_measurements()[family]
     return lambda masks, first, second: fn(first, second, masks, **options)
 
 
@@ -167,6 +160,59 @@ def test_numba_matches_numpy(family, options, depth, pixel_kind):
     rtol, atol = tolerances(family, expected)
     assert_results_equal(got, expected, rtol=rtol, atol=atol)
     assert [v.dtype for v in got.values()] == [v.dtype for v in expected.values()]
+
+
+def degenerate_overlap_scene(dtype):
+    """One object per undefined-overlap case, beside one ordinary object."""
+    masks = np.zeros((12, 12), np.int32)
+    for label, rows in enumerate([(0, 3), (3, 6), (6, 9), (9, 12)], start=1):
+        masks[slice(*rows), :5] = label  # ordinary, zero first, zero second, zero both
+    masks[1, 7] = 5  # one pixel
+    masks[4:7, 7:10] = 6  # a NaN pixel in the first channel
+    masks[8:11, 7:10] = 7  # an inf pixel in the second channel
+    rng = np.random.default_rng(0)
+    first, second = (rng.random(masks.shape) + 0.1 for _ in range(2))
+    first[np.isin(masks, (2, 4))] = 0
+    second[np.isin(masks, (3, 4))] = 0
+    if np.issubdtype(dtype, np.integer):
+        masks[masks >= 6] = 0  # integers have no NaN or inf
+        return masks, *(np.round(p * 1000).astype(dtype) for p in (first, second))
+    first[5, 8], second[9, 8] = np.nan, np.inf
+    return masks, first.astype(dtype), second.astype(dtype)
+
+
+@requires_jit
+@pytest.mark.parametrize("thr", [0, 15])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.float16, np.uint16])
+def test_numba_overlap_matches_numpy_on_degenerate_objects(dtype, thr):
+    """Zero channels, a one-pixel object and NaN or inf pixels give the NumPy
+    reference's overlap and K per object, NaN where it is undefined."""
+    inputs = degenerate_overlap_scene(dtype)
+    fn = get_correlation_measurements()["overlap"]
+    expected = fn(*inputs[1:], inputs[0], thr=thr)
+    set_accelerator("numba")
+    got = get_correlation_measurements()["overlap"](*inputs[1:], inputs[0], thr=thr)
+    rtol, atol = tolerances("overlap", expected)
+    assert_results_equal(got, expected, rtol=rtol, atol=atol)
+
+
+@requires_jit
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("precision", ["input", "float64"])
+def test_overlap_tiny_float32_norm(swap, precision):
+    first = np.full((2, 2), 1e-24, np.float32)
+    second = np.zeros_like(first)
+    labels = np.ones(first.shape, np.int32)
+    channels = (second, first) if swap else (first, second)
+    set_accelerator(None)
+    expected = get_correlation_measurements()["overlap"](
+        *channels, labels, precision=precision
+    )
+    set_accelerator("numba")
+    got = get_correlation_measurements()["overlap"](
+        *channels, labels, precision=precision
+    )
+    assert_results_equal(got, expected)
 
 
 def batch_items(depth):

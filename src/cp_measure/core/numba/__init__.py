@@ -13,7 +13,7 @@ NumPy module they replace:
 - ``measurecolocalization`` -> ``get_correlation_pearson`` /
   ``get_correlation_manders_fold`` / ``get_correlation_rwc`` /
   ``get_correlation_costes`` /
-  ``get_correlation_overlap`` (direct API only, like the numpy backend)
+  ``get_correlation_overlap``
 - ``measuregranularity`` -> ``get_granularity``
 - ``measureobjectsizeshape`` -> ``get_zernike``
 - ``_sizeshape`` -> ``get_sizeshape`` and ``_feret`` -> ``get_feret`` (the other

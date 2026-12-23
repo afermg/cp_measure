@@ -56,6 +56,7 @@ _CORRELATION_FEATURE_NAMES = (
     "correlation_costes",
     "correlation_manders_fold",
     "correlation_rwc",
+    "correlation_overlap",
 )
 
 
@@ -163,6 +164,8 @@ def make_featurizer_config(
     correlation_manders_fold_params: dict | None = None,
     correlation_rwc: bool = True,
     correlation_rwc_params: dict | None = None,
+    correlation_overlap: bool = True,
+    correlation_overlap_params: dict | None = None,
 ) -> dict:
     """Build a featurizer configuration dictionary.
 
@@ -184,9 +187,9 @@ def make_featurizer_config(
         ``radial_zernikes``, which CellProfiler also leaves off by default.
     intensity_params, texture_params, granularity_params, radial_distribution_params, radial_zernikes_params, sizeshape_params, zernike_params : dict, optional
         Extra keyword arguments forwarded to the underlying functions.
-    correlation_pearson, correlation_costes, correlation_manders_fold, correlation_rwc : bool
+    correlation_pearson, correlation_costes, correlation_manders_fold, correlation_rwc, correlation_overlap : bool
         Enable / disable correlation feature groups.
-    correlation_costes_params, correlation_manders_fold_params, correlation_rwc_params : dict, optional
+    correlation_costes_params, correlation_manders_fold_params, correlation_rwc_params, correlation_overlap_params : dict, optional
         Extra keyword arguments forwarded to the underlying functions.
     costes_pair_mode : {"unordered", "ordered"}, default "unordered"
         Fit Costes once per unordered channel pair, oriented by channel-list
@@ -260,6 +263,11 @@ def make_featurizer_config(
         "correlation_manders_fold_params": {
             "precision": "input",
             **(correlation_manders_fold_params or {}),
+        },
+        "correlation_overlap": correlation_overlap,
+        "correlation_overlap_params": {
+            "precision": "input",
+            **(correlation_overlap_params or {}),
         },
         "correlation_rwc": correlation_rwc,
         "correlation_rwc_params": {
@@ -604,6 +612,11 @@ def featurize(
     if config is None:
         config = make_featurizer_config()
     else:
+        config = {
+            "correlation_overlap": False,
+            "correlation_overlap_params": {},
+            **config,
+        }
         _validate_enabled_features(config)
     channels, objects = _resolve_names(config, image.shape[1])
     if (
@@ -1047,6 +1060,7 @@ def _collect_correlation_features(
             True,
         ),
         ("correlation_rwc", "rwc", "correlation_rwc_params", True),
+        ("correlation_overlap", "overlap", "correlation_overlap_params", True),
     ]
     for cfg_key, func_key, params_key, once_per_pair in specs:
         if config[cfg_key]:
