@@ -44,7 +44,8 @@ def sanitize_masks(
     # for huge labels. Setting flags by label releases the GIL, which bincount holds.
     if mx <= masks.size:
         flat = masks.ravel()
-        if needs_signed:  # a bool index is a mask and uint64 does not index; labels <= size fit intp
+        # A bool index is a mask and uint64 does not index; labels <= size fit intp.
+        if needs_signed:
             flat = flat.astype(numpy.intp)
         present = numpy.zeros(mx + 1, dtype=bool)
         present[flat] = True
