@@ -1093,18 +1093,18 @@ def _fused_correlation(
     families, kwargs = set(), {}
     if "pearson" in funcs:
         families.add("pearson")
+    # Overlap/K's empty_intersection is not allowed: its object-set rule reads
+    # every object of the image.
     for name, allowed in (
         ("manders_fold", {"thr"}),
         ("rwc", {"thr", "rank_scope"}),
-        ("overlap", {"thr", "empty_intersection"}),
+        ("overlap", {"thr"}),
     ):
         if name not in funcs or set(given[name]) - allowed - {"precision"}:
             continue
         params = _with_defaults(funcs[name], given[name])
         if params["precision"] != "input":
             continue
-        if params.get("empty_intersection", "object") != "object":
-            continue  # the object-set rule reads every object of the image
         # Same type too: under NumPy 2 a NumPy scalar ``thr`` rounds differently
         # from an equal Python number (see _float32_fraction).
         shared = kwargs.setdefault("thr", params["thr"])

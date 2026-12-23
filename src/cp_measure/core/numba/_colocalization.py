@@ -327,7 +327,16 @@ def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
 
 @njit(cache=True, nogil=True, error_model="numpy")
 def pair_moments(
-    g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2, product32
+    g1,
+    g2,
+    offsets,
+    stats1,
+    stats2,
+    compute_rwc,
+    ranks1,
+    ranks2,
+    compute_overlap,
+    product32,
 ):
     """The featurizer's per-pair features from both channels' :func:`channel_stats`
     and one pass over the pair, with :func:`coloc_per_object`'s arithmetic:
@@ -381,11 +390,14 @@ def pair_moments(
                 n_comb += 1
                 sum_fi_c += v1
                 sum_si_c += v2
-                sum_fi2_c += np.float32(v1 * v1) if product32[0] else v1 * v1
-                sum_si2_c += np.float32(v2 * v2) if product32[1] else v2 * v2
-                sum_fisi_c += (
-                    np.float32(v1 * v2) if product32[0] and product32[1] else v1 * v2
-                )
+                if compute_overlap:
+                    sum_fi2_c += np.float32(v1 * v1) if product32[0] else v1 * v1
+                    sum_si2_c += np.float32(v2 * v2) if product32[1] else v2 * v2
+                    sum_fisi_c += (
+                        np.float32(v1 * v2)
+                        if product32[0] and product32[1]
+                        else v1 * v2
+                    )
                 if compute_rwc:
                     diff = abs(np.int64(r1[i]) - np.int64(r2[i]))
                     w = (R - diff) / R
@@ -398,16 +410,18 @@ def pair_moments(
             c22, c11, c12, varies2[k], varies1[k]
         )
         if not (np.isfinite(tff) and np.isfinite(tss)):
-            # as in coloc_per_object
-            m1[k] = m2[k] = overlap[k] = k1[k] = k2[k] = np.nan
+            m1[k] = m2[k] = np.nan  # as in coloc_per_object
+            if compute_overlap:
+                overlap[k] = k1[k] = k2[k] = np.nan
             if compute_rwc:
                 rwc1[k] = rwc2[k] = np.nan
         elif n_comb > 0:
             m1[k] = sum_fi_c / above1[k]
             m2[k] = sum_si_c / above2[k]
-            overlap[k] = (sum_fisi_c / np.sqrt(sum_fi2_c)) / np.sqrt(sum_si2_c)
-            k1[k] = sum_fisi_c / sum_fi2_c
-            k2[k] = sum_fisi_c / sum_si2_c
+            if compute_overlap:
+                overlap[k] = (sum_fisi_c / np.sqrt(sum_fi2_c)) / np.sqrt(sum_si2_c)
+                k1[k] = sum_fisi_c / sum_fi2_c
+                k2[k] = sum_fisi_c / sum_si2_c
             if compute_rwc:
                 rwc1[k] = sum_fiw_c / above1[k]
                 rwc2[k] = sum_siw_c / above2[k]

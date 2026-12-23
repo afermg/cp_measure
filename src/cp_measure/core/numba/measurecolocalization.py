@@ -441,10 +441,10 @@ def _featurize_pairs(
     pearson: bool,
     manders_fold: bool,
     rwc: bool,
+    overlap: bool,
     thr: int = 15,
     precision: Precision = "input",
     rank_scope: str = "object",
-    overlap: bool = False,
     costes: dict | None = None,
 ) -> list[dict[str, dict | tuple]]:
     """Featurizer-only: Pearson, Manders fold, RWC, Overlap/K and Costes of channel
@@ -455,9 +455,9 @@ def _featurize_pairs(
     float32 or float64 pixels (the featurizer measures other dtypes family by
     family, as their NumPy references emit warnings in that order). Each mask
     is grouped by object once and each of its channels gathered (and ranked) once;
-    each pair then runs the fused kernel once for all enabled families. ``thr``,
-    ``precision`` and ``rank_scope`` are Manders', RWC's and Overlap's (the
-    featurizer fuses them only when they agree). Returns, per entry, a dict mapping
+    each pair then runs the fused kernel once for all enabled families. ``thr``
+    and ``precision`` are Manders', RWC's and Overlap's (the featurizer fuses them
+    only when they agree), ``rank_scope`` is RWC's. Returns, per entry, a dict mapping
     ``"pearson"``, ``"pearson_swapped"`` (the pair in the other order),
     ``"manders_fold"``, ``"rwc"`` and ``"overlap"`` (the enabled ones) to their
     features as ``(names, (arrays))``, equal to the public functions'.
@@ -531,8 +531,8 @@ def _featurize_pairs(
             out.append(features)
             if not (pearson or manders_fold or rwc or overlap):
                 continue
-            float32 = p1.dtype == numpy.float32, p2.dtype == numpy.float32
-            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2, float32)
+            product32 = p1.dtype == numpy.float32, p2.dtype == numpy.float32
+            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2, overlap, product32)
             # (names, values) per family, the featurizer's form (see its _block).
             if pearson:
                 features["pearson"] = _PEARSON_NAMES, (res[0], res[1])

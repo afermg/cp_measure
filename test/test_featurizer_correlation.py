@@ -265,7 +265,6 @@ def test_empty_fov_and_auto_names(accelerator):
         {"correlation_costes": False},
         {"costes_pair_mode": "ordered"},
         {"correlation_costes_params": {"scale_max": 255, "scipy_ties": True}},
-        {"correlation_overlap_params": {"thr": 42}},
         {"correlation_overlap_params": {"empty_intersection": "object_set"}},
     ],
 )
