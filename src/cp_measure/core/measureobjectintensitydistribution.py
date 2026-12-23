@@ -49,6 +49,8 @@ M_CATEGORY = "RadialDistribution"
 F_FRAC_AT_D = "FracAtD"
 F_MEAN_FRAC = "MeanFrac"
 F_RADIAL_CV = "RadialCV"
+F_BIN_NUMBER = "BinNumber"
+F_ALL = [F_FRAC_AT_D, F_MEAN_FRAC, F_RADIAL_CV]
 
 FF_SCALE = "%dof%d"
 FF_OVERFLOW = "Overflow"
@@ -60,6 +62,8 @@ MF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_GENERIC))
 OF_FRAC_AT_D = "_".join((M_CATEGORY, F_FRAC_AT_D, FF_OVERFLOW))
 OF_MEAN_FRAC = "_".join((M_CATEGORY, F_MEAN_FRAC, FF_OVERFLOW))
 OF_RADIAL_CV = "_".join((M_CATEGORY, F_RADIAL_CV, FF_OVERFLOW))
+MF_BIN_NUMBER = "_".join((M_CATEGORY, F_BIN_NUMBER, FF_GENERIC))
+OF_BIN_NUMBER = "_".join((M_CATEGORY, F_BIN_NUMBER, FF_OVERFLOW))
 
 
 # The 8 neighbors, in skimage's default order; passing them skips MCP's setup.
@@ -95,6 +99,12 @@ def _center_distances(labels, nobjects, center_tie_break="first"):
         d_to_edge[mask] = scipy.ndimage.distance_transform_edt(mask)[mask]
     if center_tie_break == "global_quicksort":
         i, j = _legacy_radial_centers(d_to_edge, labels, nobjects)
+    elif center_tie_break == "scipy" and nobjects:
+        i, j = numpy.asarray(
+            scipy.ndimage.maximum_position(
+                d_to_edge, labels, numpy.arange(1, nobjects + 1)
+            )
+        ).T
     else:
         i, j = _first_maximum(d_to_edge, labels, nobjects)
     present = labels[i, j] == numpy.arange(1, nobjects + 1)
@@ -157,6 +167,7 @@ def get_radial_distribution(
     *,
     center_tie_break: str = "first",
     precision: Precision = "float64",
+    include_bin_number: bool = True,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
@@ -197,23 +208,33 @@ def get_radial_distribution(
         boundaries up to the maximum radius. Parts of the object that are beyond this
         radius will be counted in an overflow bin. The radius is measured in pixels.
 
-    center_tie_break : {"first", "global_quicksort"}
+    center_tie_break : {"first", "global_quicksort", "scipy"}
         ``"first"`` selects the first maximum in C order. ``"global_quicksort"``
         selects the last maximum per label in the legacy whole-field scalar
         quicksort order. Cropping or changing other objects can move tied centers.
+        ``"scipy"`` uses the installed SciPy's whole-field, list-index
+        ``maximum_position`` as in CellProfiler f4f7a371. Tie order is not
+        guaranteed across NumPy/SciPy versions or CPU sort implementations.
 
     precision : {"float64", "input"}
         ``"float64"`` always accumulates in double precision. ``"input"`` uses
         float32 for float32 images and float64 otherwise, avoiding overflow on
         integer images.
 
+    include_bin_number : bool
+        Emit CellProfiler f4f7a371's one-based BinNumber per object and bin
+        (including ``bin_count + 1`` for unscaled overflow), as float64. On by
+        default, as in CellProfiler; pass False for CellProfiler 4.2.8's columns.
+
     Use ``center_tie_break="global_quicksort"`` and ``precision="input"``
     together with the original masks and normalized float32 images to match
     CellProfiler 4.2.8 radial bins centered on the measured objects. Neither
     option changes radial Zernikes.
     """
-    if center_tie_break not in ("first", "global_quicksort"):
-        raise ValueError("center_tie_break must be 'first' or 'global_quicksort'")
+    if center_tie_break not in ("first", "global_quicksort", "scipy"):
+        raise ValueError(
+            "center_tie_break must be 'first', 'global_quicksort' or 'scipy'"
+        )
     validate_precision(precision)
     measured = as_2d_pair(labels, pixels)
     if measured is None:
@@ -350,6 +371,14 @@ def get_radial_distribution(
                 measurement_name = feature % (bin + 1, bin_count)
 
             results[measurement_name] = measurement
+
+        if include_bin_number:
+            name = (
+                OF_BIN_NUMBER
+                if bin == bin_count
+                else MF_BIN_NUMBER % (bin + 1, bin_count)
+            )
+            results[name] = numpy.full(nobjects, bin + 1.0)
 
     return results
 

@@ -304,17 +304,41 @@ rotating or mirroring the object can change which pixel wins. CellProfiler
 4.2.8 picks the last tied pixel in a legacy whole-image sort, so a crop or a
 change to another object can move the center and change the radial features.
 Keep the default for new analyses; use the legacy tie-break to reproduce
-existing CellProfiler results. See [#22](https://github.com/afermg/cp_measure/issues/22)
+existing CellProfiler 4.2.8 results. See [#22](https://github.com/afermg/cp_measure/issues/22)
 and the `get_radial_distribution` docstrings for input and binning requirements.
 
 To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
-`center_tie_break="global_quicksort"` and `precision="input"` to
-`get_radial_distribution`, or set both in `radial_distribution_params` in
-`make_featurizer_config`. The first option changes only tied-center selection;
-the second preserves float32 accumulation for float32 images. Use the original
-full-field masks and the same normalized float32 intensities as CellProfiler.
-Either option uses the slower NumPy path on the Numba backend. Neither affects
-radial Zernikes.
+`center_tie_break="global_quicksort"`, `precision="input"` and
+`include_bin_number=False` to `get_radial_distribution`, or set them in
+`radial_distribution_params` in `make_featurizer_config`. The first option
+changes only tied-center selection; the second preserves float32 accumulation
+for float32 images; the third drops the BinNumber columns, which 4.2.8 does not
+write. Use the original full-field masks and the same normalized float32
+intensities as CellProfiler. Changing the center or accumulation mode uses the
+slower NumPy path on the Numba backend; toggling BinNumber alone does not.
+None of these options affects radial Zernikes.
+
+For the self-centered bins in **CellProfiler `f4f7a371`**, use the same
+full-field masks and image normalization, but pass these family options:
+
+```python
+radial_distribution_params = dict(center_tie_break="scipy", precision="input")
+```
+
+This revision calls `centriole.cpmorphology.maximum_position_of_labels`, which
+passes the full distance image, label image and a **sequence** of label IDs to
+`scipy.ndimage.maximum_position`. The installed NumPy/SciPy sort can permute
+equal distances differently from the scalar quicksort used for 4.2.8. Match
+the reference runtime when exact ties matter; even changing the crop can change
+the answer. Both backend selections use the full-field NumPy path here.
+
+`include_bin_number` controls schema independently of geometry and precision.
+It is on by default, as in CellProfiler `f4f7a371`. Pinned CP's `record_bin_measurements` repeats the one-based bin ordinal for
+every object, even if that bin has no pixels. Unscaled `Overflow` is ordinal
+`bin_count + 1`. These are not pixel counts; no missing objects or intensity
+values are filled. For example, CP's `RadialDistribution_BinNumber_OrigDNA_1of4`
+corresponds to featurizer column `RadialDistribution_BinNumber_1of4__DNA`
+when the channel is named `DNA`. Pass `include_bin_number=False` for 4.2.8.
 
 ## Radial Zernike inputs and phases
 
