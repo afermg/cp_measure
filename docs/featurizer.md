@@ -32,7 +32,7 @@ cp_measure measures the arrays it gets, so do illumination correction and other 
 
 Column names follow `Feature[_settings]__Channel[__Channel2]`, e.g. `Contrast_3_00_256__DNA` (texture at scale 3, angle 0, 256 grey levels) or `Correlation_Pearson__DNA__ER`. Shape columns such as `Area` have no channel. The object type is in `rows`, not in the column name.
 
-Some features are undefined for some objects, e.g. a correlation inside a constant region. They come back as NaN, usually with a `RuntimeWarning`. A NaN or infinite pixel makes granularity NaN for every object of its image, because background removal spans the image. Manders and RWC are NaN for the object that holds the pixel.
+Some features are undefined for some objects, e.g. a correlation inside a constant region. The result can be NaN without a `RuntimeWarning`; check the returned values rather than relying on a warning. A NaN or infinite pixel makes granularity NaN for every object of its image, because background removal spans the image. Manders and RWC are NaN for the object that holds the pixel.
 
 The [quickstart](tutorials/quickstart.ipynb) shows how to turn the three outputs into one pandas table.
 
