@@ -40,11 +40,15 @@ def sanitize_masks(
             return numpy.empty(0, dtype=numpy.intp), numpy.empty(0, dtype=numpy.int64)
         clean = masks.astype(numpy.intp) if needs_signed else masks
         return clean, numpy.empty(0, dtype=numpy.int64)
-    # bincount is faster than unique but needs a bounded range; fall back for huge labels.
+    # A presence table is faster than unique but needs a bounded range; fall back
+    # for huge labels. Setting flags by label releases the GIL, which bincount holds.
     if mx <= masks.size:
-        # bincount refuses uint64; labels <= size fit intp
-        flat = masks.ravel().astype(numpy.intp, copy=False)
-        ids = numpy.flatnonzero(numpy.bincount(flat, minlength=mx + 1))
+        flat = masks.ravel()
+        if needs_signed:  # a bool index is a mask and uint64 does not index; labels <= size fit intp
+            flat = flat.astype(numpy.intp)
+        present = numpy.zeros(mx + 1, dtype=bool)
+        present[flat] = True
+        ids = numpy.flatnonzero(present)
     else:
         ids = numpy.unique(masks)
     id_dtype = numpy.uint64 if mx >= 2**63 else numpy.int64
