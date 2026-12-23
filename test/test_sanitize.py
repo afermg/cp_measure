@@ -32,6 +32,11 @@ _M3D[3, 10:14, 10:14] = 9
         (np.zeros((8, 8), np.int32), [], []),  # all background
         (np.zeros((8, 8), dtype=">u8"), [], []),
         (np.array([[False, True], [True, False]]), [1], [1]),  # bool -> one object
+        (
+            np.array([[0, 4], [2, 0]], np.uint16),
+            [1, 2],
+            [2, 4],
+        ),  # largest label == size
         (_three_objects((1, 2, 3)).astype(np.uint64), [1, 2, 3], [1, 2, 3]),
         (_three_objects((1, 2, 3)).astype(">u8"), [1, 2, 3], [1, 2, 3]),
         (np.array([[0, 2**63 + 9], [5, 0]], np.uint64), [1, 2], [5, 2**63 + 9]),

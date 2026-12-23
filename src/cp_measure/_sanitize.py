@@ -41,10 +41,11 @@ def sanitize_masks(
         clean = masks.astype(numpy.intp) if needs_signed else masks
         return clean, numpy.empty(0, dtype=numpy.int64)
     # A presence table is faster than unique but needs a bounded range; fall back
-    # for huge labels. Setting flags by label releases the GIL, which bincount holds.
+    # for huge labels. Setting flags by label holds the GIL far shorter than bincount.
     if mx <= masks.size:
         flat = masks.ravel()
-        # A bool index is a mask and uint64 does not index; labels <= size fit intp.
+        # A bool index would be a mask (uint64 is cast with it); labels <= size fit
+        # intp.
         if needs_signed:
             flat = flat.astype(numpy.intp)
         present = numpy.zeros(mx + 1, dtype=bool)
@@ -79,8 +80,7 @@ def _sanitize_arg(masks: NDArray | list | tuple) -> list[NDArray] | NDArray:
     uses). Each image is relabelled on its own, because results are per image:
     relabelling a batch as a whole would leave an image whose labels start above
     1, and the measurements index their output by label. Dense input is returned
-    unchanged, so an already-clean batch costs one ``bincount`` per image and no
-    copy.
+    unchanged, so an already-clean batch costs one pass per image and no copy.
 
     The return mirrors the input shape rather than a single type: a ``list`` for
     a list/tuple batch, a stacked 4D array for a 4D batch (the input untouched
