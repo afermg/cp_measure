@@ -326,11 +326,15 @@ def channel_stats(g, offsets, thr_frac, numpy_means, chunk, frac32, round32):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
+def pair_moments(
+    g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2, product32
+):
     """The featurizer's per-pair features from both channels' :func:`channel_stats`
     and one pass over the pair, with :func:`coloc_per_object`'s arithmetic:
-    ``(corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev)``, the last two Pearson's
-    r and slope with the channels swapped. Overlap and K run separately."""
+    ``(corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev, overlap, k1, k2)``,
+    ``corr_rev`` and ``slope_rev`` being Pearson's r and slope with the channels
+    swapped. ``product32`` marks the float32 channels, whose products are formed in
+    float32 as in :func:`coloc_per_object`."""
     n = offsets.size - 1
     mean1, thr1, css1, above1, varies1 = stats1
     mean2, thr2, css2, above2, varies2 = stats2
@@ -344,6 +348,9 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
     rwc2 = np.zeros(n)
     corr_rev = np.zeros(n)
     slope_rev = np.zeros(n)
+    overlap = np.zeros(n)
+    k1 = np.zeros(n)
+    k2 = np.zeros(n)
     for k in range(n):
         lo = offsets[k]
         hi = offsets[k + 1]
@@ -362,6 +369,9 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
         sum_si_c = 0.0
         sum_fiw_c = 0.0
         sum_siw_c = 0.0
+        sum_fi2_c = 0.0
+        sum_si2_c = 0.0
+        sum_fisi_c = 0.0
         n_comb = 0
         for i in range(lo, hi):
             v1 = g1[i]
@@ -371,6 +381,11 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
                 n_comb += 1
                 sum_fi_c += v1
                 sum_si_c += v2
+                sum_fi2_c += np.float32(v1 * v1) if product32[0] else v1 * v1
+                sum_si2_c += np.float32(v2 * v2) if product32[1] else v2 * v2
+                sum_fisi_c += (
+                    np.float32(v1 * v2) if product32[0] and product32[1] else v1 * v2
+                )
                 if compute_rwc:
                     diff = abs(np.int64(r1[i]) - np.int64(r2[i]))
                     w = (R - diff) / R
@@ -383,16 +398,20 @@ def pair_moments(g1, g2, offsets, stats1, stats2, compute_rwc, ranks1, ranks2):
             c22, c11, c12, varies2[k], varies1[k]
         )
         if not (np.isfinite(tff) and np.isfinite(tss)):
-            m1[k] = m2[k] = np.nan  # as in coloc_per_object
+            # as in coloc_per_object
+            m1[k] = m2[k] = overlap[k] = k1[k] = k2[k] = np.nan
             if compute_rwc:
                 rwc1[k] = rwc2[k] = np.nan
         elif n_comb > 0:
             m1[k] = sum_fi_c / above1[k]
             m2[k] = sum_si_c / above2[k]
+            overlap[k] = (sum_fisi_c / np.sqrt(sum_fi2_c)) / np.sqrt(sum_si2_c)
+            k1[k] = sum_fisi_c / sum_fi2_c
+            k2[k] = sum_fisi_c / sum_si2_c
             if compute_rwc:
                 rwc1[k] = sum_fiw_c / above1[k]
                 rwc2[k] = sum_siw_c / above2[k]
-    return corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev
+    return corr, slope, m1, m2, rwc1, rwc2, corr_rev, slope_rev, overlap, k1, k2
 
 
 @njit(cache=True, nogil=True, error_model="numpy")

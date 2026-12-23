@@ -1072,16 +1072,17 @@ def _collect_correlation_features(
 def _fused_correlation(
     config: dict, corr_feats: list[_CorrelationFeature]
 ) -> _Fused | None:
-    """Pearson, Manders fold, RWC and Costes in one numba call per mask type, when it
-    gives the same results as their separate calls, else ``None``.
+    """Pearson, Manders fold, RWC, Overlap/K and Costes in one numba call per mask
+    type, when it gives the same results as their separate calls, else ``None``.
 
     The numba call groups each mask once and runs one kernel pass per unordered
-    channel pair for Pearson, Manders and RWC (Pearson's other channel order comes
-    from the same sums), then Costes on the same grouped pixels. Manders and RWC
-    share that pass only with the same threshold, at the default
-    ``precision="input"``; Costes only once per unordered pair, at its default
-    Faster search, object scope and float64 precision. A family that cannot share
-    the call runs on its own.
+    channel pair for Pearson, Manders, RWC and Overlap/K (Pearson's other channel
+    order comes from the same sums), then Costes on the same grouped pixels.
+    Manders, RWC and Overlap/K share that pass only with the same threshold, at the
+    default ``precision="input"``, and Overlap/K only with its default per-object
+    rule for empty intersections; Costes only once per unordered pair, at its
+    default Faster search, object scope and float64 precision. A family that cannot
+    share the call runs on its own.
     """
     funcs = {name: func for name, func, _, _ in corr_feats}
     if not _numba_measures(funcs, "correlation"):
@@ -1092,12 +1093,18 @@ def _fused_correlation(
     families, kwargs = set(), {}
     if "pearson" in funcs:
         families.add("pearson")
-    for name, allowed in (("manders_fold", {"thr"}), ("rwc", {"thr", "rank_scope"})):
+    for name, allowed in (
+        ("manders_fold", {"thr"}),
+        ("rwc", {"thr", "rank_scope"}),
+        ("overlap", {"thr", "empty_intersection"}),
+    ):
         if name not in funcs or set(given[name]) - allowed - {"precision"}:
             continue
         params = _with_defaults(funcs[name], given[name])
         if params["precision"] != "input":
             continue
+        if params.get("empty_intersection", "object") != "object":
+            continue  # the object-set rule reads every object of the image
         # Same type too: under NumPy 2 a NumPy scalar ``thr`` rounds differently
         # from an equal Python number (see _float32_fraction).
         shared = kwargs.setdefault("thr", params["thr"])
@@ -1120,6 +1127,9 @@ def _fused_correlation(
     if not families or families == {"costes"}:
         return None
     kwargs.update(
-        {name: name in families for name in ("pearson", "manders_fold", "rwc")}
+        {
+            name: name in families
+            for name in ("pearson", "manders_fold", "rwc", "overlap")
+        }
     )
     return _featurize_pairs, kwargs, {name: funcs[name] for name in families}
