@@ -430,6 +430,7 @@ def get_correlation_rwc(
 _PEARSON_NAMES = (F_CORRELATION_FORMAT, F_SLOPE_FORMAT)
 _MANDERS_NAMES = (f"{F_MANDERS_FORMAT}_1", f"{F_MANDERS_FORMAT}_2")
 _RWC_NAMES = (f"{F_RWC_FORMAT}_1", f"{F_RWC_FORMAT}_2")
+_OVERLAP_NAMES = (F_OVERLAP_FORMAT, f"{F_K_FORMAT}_1", f"{F_K_FORMAT}_2")
 
 
 def _featurize_pairs(
@@ -440,24 +441,26 @@ def _featurize_pairs(
     pearson: bool,
     manders_fold: bool,
     rwc: bool,
+    overlap: bool,
     thr: int = 15,
     precision: Precision = "input",
     rank_scope: str = "object",
     costes: dict | None = None,
 ) -> list[dict[str, dict | tuple]]:
-    """Featurizer-only: Pearson, Manders fold, RWC and Costes of channel pairs.
+    """Featurizer-only: Pearson, Manders fold, RWC, Overlap/K and Costes of channel
+    pairs.
 
     The batch is ``(B, Z, Y, X)`` arrays or lists of ``(Z, Y, X)`` images, as the
     featurizer passes them: one entry per (image, unordered channel pair), with
     float32 or float64 pixels (the featurizer measures other dtypes family by
     family, as their NumPy references emit warnings in that order). Each mask
     is grouped by object once and each of its channels gathered (and ranked) once;
-    each pair then runs the fused kernel once for all enabled families. ``thr``,
-    ``precision`` and ``rank_scope`` are Manders' and RWC's (the featurizer fuses
-    them only when they agree). Returns, per entry, a dict mapping ``"pearson"``,
-    ``"pearson_swapped"`` (the pair in the other order), ``"manders_fold"`` and
-    ``"rwc"`` (the enabled ones) to their features as ``(names, (arrays))``, equal
-    to the public functions'.
+    each pair then runs the fused kernel once for all enabled families. ``thr``
+    and ``precision`` are Manders', RWC's and Overlap's (the featurizer fuses them
+    only when they agree), ``rank_scope`` is RWC's. Returns, per entry, a dict mapping
+    ``"pearson"``, ``"pearson_swapped"`` (the pair in the other order),
+    ``"manders_fold"``, ``"rwc"`` and ``"overlap"`` (the enabled ones) to their
+    features as ``(names, (arrays))``, equal to the public functions'.
     ``costes`` (the keyword arguments of :func:`get_correlation_costes`, at its
     default Faster search, object scope and float64 precision) adds ``"costes"``:
     after the other families, each pair runs the Costes search on the shared grouped
@@ -528,9 +531,10 @@ def _featurize_pairs(
             )
             features = {}
             out.append(features)
-            if not (pearson or manders_fold or rwc):
+            if not (pearson or manders_fold or rwc or overlap):
                 continue
-            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2)
+            product32 = p1.dtype == numpy.float32, p2.dtype == numpy.float32
+            res = pair_moments(g1, g2, offsets, s1, s2, rwc, r1, r2, overlap, product32)
             # (names, values) per family, the featurizer's form (see its _block).
             if pearson:
                 features["pearson"] = _PEARSON_NAMES, (res[0], res[1])
@@ -539,6 +543,8 @@ def _featurize_pairs(
                 features["manders_fold"] = _MANDERS_NAMES, (res[2], res[3])
             if rwc:
                 features["rwc"] = _RWC_NAMES, (res[4], res[5])
+            if overlap:
+                features["overlap"] = _OVERLAP_NAMES, (res[8], res[9], res[10])
         if costes is not None:
             # Costes canonicalizes the grouped pixels in place (it snaps encoded
             # levels; idempotent), so it runs after the other families read them:

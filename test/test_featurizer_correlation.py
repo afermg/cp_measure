@@ -265,11 +265,13 @@ def test_empty_fov_and_auto_names(accelerator):
         {"correlation_costes": False},
         {"costes_pair_mode": "ordered"},
         {"correlation_costes_params": {"scale_max": 255, "scipy_ties": True}},
+        {"correlation_overlap_params": {"empty_intersection": "object_set"}},
     ],
 )
 def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, options):
-    # Pearson, Manders, RWC and Costes share one numba call per mask; families whose
-    # parameters differ run on their own. Either way the output is bit-identical.
+    # Pearson, Manders, RWC, Overlap/K and Costes share one numba call per mask;
+    # families whose parameters differ run on their own. Either way the output is
+    # bit-identical.
     cp_measure.set_accelerator("numba")
     image, masks = inputs(False)
     masks[:, 0, 6:12, :] = 42  # 78 pixels: Costes runs its grid search
@@ -282,7 +284,11 @@ def test_fused_numba_correlations_equal_separate_calls(monkeypatch, dtype, optio
     corr_feats = featurizer._collect_correlation_features(
         cfg, corr_funcs, len(CHANNELS)
     )
-    assert featurizer._fused_correlation(cfg, corr_feats)  # the fused call runs
+    fused_families = featurizer._fused_correlation(cfg, corr_feats)[2]
+    # Overlap/K joins the fused call at its defaults, and only then.
+    assert ("overlap" in fused_families) == (
+        "correlation_overlap_params" not in options
+    )
     with warnings.catch_warnings(record=True) as fused_warnings:
         warnings.simplefilter("always")
         fused = featurize(image, masks, cfg)
