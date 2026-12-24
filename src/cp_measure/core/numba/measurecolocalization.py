@@ -592,7 +592,9 @@ def _featurize_pairs(
     # among sparse ones, spreads over the threads instead of running as one task.
     # The pool hands out tasks in order, so the heaviest parts go first.
     cpus = _usable_cpus()
-    fg = {k: numpy.count_nonzero(items[g[0]][0]) for k, g in by_mask.items()}
+    firsts = [items[group[0]][0] for group in by_mask.values()]
+    counts = map_images(numpy.count_nonzero, firsts, pixels=sum(m.size for m in firsts))
+    fg = dict(zip(by_mask, counts))
     total = sum(fg[k] * len(g) for k, g in by_mask.items()) or 1
     weighted = [
         (fg[k] * part.size, part.tolist())
