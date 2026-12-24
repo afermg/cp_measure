@@ -13,7 +13,8 @@ MAD come from a histogram of the object's values: only the bins that hold the ra
 read are sorted.
 
 Column order matches ``_intensity_volume``'s ``measurement_names`` (16 base, then 5
-edge). 3D volumes stay on the serial path.
+edge). Volumes with several slices are measured by ``_intensity_volume``, which takes
+its quartiles, median and MAD from the same histogram (:func:`segment_order_stats`).
 """
 
 import numpy as np
@@ -350,6 +351,44 @@ def _order_stats(values, low, high, mean, starts, bins, binned, done):
             binned, starts, nbins, sorted_bins, median, split, n, m_hi
         )
     return np.sqrt(ss / n), lower, median, upper, (d_lo + d_hi) / 2
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def segment_order_stats(values, seg0, counts, low, high, mean, n):
+    """:func:`_order_stats` of each segment of ``values`` (finite, segment
+    ``seg0[i]``; minima ``low``, maxima ``high``, means ``mean``), for the volume
+    path. Each segment keeps its raster order, so the std sums in the same order as
+    the 2D kernel. Returns a ``(5, n)`` array: std, lower quartile, median, upper
+    quartile and MAD; empty segments stay 0."""
+    offsets = np.zeros(n + 1, np.int64)
+    largest = 0
+    for k in range(n):
+        offsets[k + 1] = offsets[k] + counts[k]
+        largest = max(largest, counts[k])
+    grouped = np.empty(offsets[n], np.float64)
+    cursor = offsets[:n].copy()
+    for i in range(values.shape[0]):
+        k = seg0[i]
+        grouped[cursor[k]] = values[i]
+        cursor[k] += 1
+    starts = np.empty(largest // 4 + 3, np.int64)
+    done = np.empty(largest // 4 + 2, np.uint8)
+    bins = np.empty(largest, np.int32)
+    binned = np.empty(largest, np.float64)
+    out = np.zeros((5, n))
+    for k in range(n):
+        if counts[k] > 0:
+            out[:, k] = _order_stats(
+                grouped[offsets[k] : offsets[k + 1]],
+                low[k],
+                high[k],
+                mean[k],
+                starts,
+                bins,
+                binned,
+                done,
+            )
+    return out
 
 
 @njit(cache=True, nogil=True, error_model="numpy")

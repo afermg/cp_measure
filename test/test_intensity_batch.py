@@ -258,13 +258,10 @@ def test_2d_kernel_equals_serial_path(edge, label_dtype):
         _intensity_volume(mask[None].astype(np.int32), p[None], edge) for p in image
     ]
     got = get_intensity([mask] * 3, list(image), edge_measurements=edge)
-    mixed_zeros = np.arange(1, 10) == 7  # np.partition picks either zero there
     for g, e in zip(got, expected):
         assert g.keys() == e.keys()
         for key in e:
             np.testing.assert_array_equal(g[key], e[key], err_msg=key)
             np.testing.assert_array_equal(
-                np.signbit(g[key])[~mixed_zeros],
-                np.signbit(e[key])[~mixed_zeros],
-                err_msg=key,
+                np.signbit(g[key]), np.signbit(e[key]), err_msg=key
             )

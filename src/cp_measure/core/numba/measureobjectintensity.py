@@ -1,10 +1,11 @@
 """Numba-backed MeasureObjectIntensity.
 
 Drop-in for :func:`cp_measure.core.measureobjectintensity.get_intensity`,
-producing the identical dict of features for 2D and 3D input. 2D images use the kernel
-in :mod:`cp_measure.core.numba._intensity`: one row-run layout per mask, shared by the
-images measured with it, and quartiles read from a histogram of each object's values.
-3D volumes use the flat segment kernels of :mod:`cp_measure.primitives`. The max
+producing the identical dict of features for 2D and 3D input. Single planes (2D images
+and volumes with one Z slice) use the kernel in :mod:`cp_measure.core.numba._intensity`:
+one row-run layout per mask, shared by the images measured with it, and quartiles read
+from a histogram of each object's values. Volumes with several slices use the flat
+segment kernels of :mod:`cp_measure.primitives` and the same histogram. The max
 position uses a deterministic ``>=``-last rule that is bit-identical to
 ``scipy.ndimage.maximum_position`` on real (tie-free) data; only exact-value ties can
 differ (scipy's tie pick is quicksort-dependent and not stable across numpy versions).
@@ -45,6 +46,7 @@ from cp_measure.core.numba._intensity import (
     cancelling_sums,
     fill_intensity_2d,
     intensity_layout_2d,
+    segment_order_stats,
 )
 from cp_measure.primitives.parallel import map_images
 from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key, native
@@ -54,7 +56,6 @@ from cp_measure.primitives._segment_numba import (
     inner_boundary_3d,
     numpy_sum_chunk,
     segment_moments,
-    segment_quantiles,
     segment_resid_sumsq,
     segment_stats,
 )
@@ -176,9 +177,11 @@ def _intensity_blocks(
     # empty rejection) and yields per-image (Z, Y, X) views, the same normalizer the
     # other numba families use, instead of a hand-rolled copy of that logic.
     items, unwrap = each_volume(masks, pixels)
-    # A 2D mask's layout depends only on the mask, so items that view one mask (the
-    # featurizer passes one mask per channel) share it; layouts are built on threads.
-    keys = [memory_key(m[0]) if ndim == 2 else None for m, _, ndim in items]
+    # A single plane (2D, or a volume with one Z slice) takes the 2D kernel, whose
+    # output for it equals the volume path's. Its layout depends only on the mask, so
+    # items that view one mask (the featurizer passes one mask per channel) share it;
+    # layouts are built on threads.
+    keys = [memory_key(m[0]) if m.shape[0] == 1 else None for m, _, _ in items]
     flat = {key: m[0] for key, (m, _, _) in zip(keys, items) if key is not None}
     layouts = dict(
         zip(
@@ -192,8 +195,8 @@ def _intensity_blocks(
     )
 
     def one(i):
-        mask_zyx, pixels_zyx, spatial_ndim = items[i]
-        if spatial_ndim == 2:
+        mask_zyx, pixels_zyx, _ = items[i]
+        if keys[i] is not None:
             return _intensity_2d(
                 layouts[keys[i]],
                 mask_zyx[0],
@@ -228,7 +231,8 @@ def _intensity_volume(
     ieee_zero_mass: bool = False,
     indexed_maximum: bool = False,
 ) -> dict[str, NDArray[numpy.floating]]:
-    """Intensity features for one ``(Z, Y, X)`` volume (a 2D image is ``Z == 1``).
+    """Intensity features for one ``(Z, Y, X)`` volume. The 2D kernel gives the
+    same values for a single plane.
 
     ``masks`` is a labeled array where 0 is background and its shape matches
     ``pixels``.
@@ -302,8 +306,6 @@ def _intensity_volume(
         with numpy.errstate(invalid="ignore", divide="ignore"):
             integrated_intensity = sumI
             mean_intensity = sumI / cnt
-            ss = segment_resid_sumsq(values, seg0, nobjects, mean_intensity)
-            std_intensity = numpy.sqrt(ss / cnt)
             min_intensity = minI
             max_intensity = maxI
 
@@ -323,11 +325,14 @@ def _intensity_volume(
             )[cancelling]
 
         (
+            std_intensity,
             lower_quartile_intensity,
             median_intensity,
             upper_quartile_intensity,
             mad_intensity,
-        ) = segment_quantiles(values, seg0, count, nobjects)
+        ) = segment_order_stats(
+            values, seg0, count, minI, maxI, mean_intensity, nobjects
+        )
         # Objects without a finite pixel keep NumPy's zeros (not 0/0 or +-inf).
         empty = count == 0
         for values_ in (

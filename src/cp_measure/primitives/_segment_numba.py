@@ -208,56 +208,6 @@ def _interp_pos(n, frac):
 
 
 @njit(cache=True, nogil=True)
-def segment_quantiles(values, seg0, counts, n):
-    """Per-segment quartiles/median + MAD via scatter-into-segments + selection.
-
-    Builds CSR offsets from ``counts``, scatters values into one flat buffer,
-    places the ranks the interpolation reads with ``np.partition`` (O(n)
-    selection instead of an O(n log n) sort; the values at those ranks, and so
-    the results, match the sorted segment's), and interpolates at CellProfiler's
-    positions (see :func:`_interp_pos`). MAD is the ordinary median of the
-    absolute deviations from the median.
-    """
-    starts = np.zeros(n, np.int64)
-    acc = 0
-    for k in range(n):
-        starts[k] = acc
-        acc += counts[k]
-    total = acc
-
-    buf = np.empty(total, np.float64)
-    cursor = starts.copy()
-    M = values.shape[0]
-    for i in range(M):
-        k = seg0[i]
-        buf[cursor[k]] = values[i]
-        cursor[k] += 1
-
-    lq = np.zeros(n, np.float64)
-    med = np.zeros(n, np.float64)
-    uq = np.zeros(n, np.float64)
-    mad = np.zeros(n, np.float64)
-    for k in range(n):
-        cnt = counts[k]
-        if cnt == 0:
-            continue
-        s = starts[k]
-        seg = buf[s : s + cnt]
-        l1, h1, f1 = _interp_pos(cnt, 0.25)
-        l2, h2, f2 = _interp_pos(cnt, 0.5)
-        l3, h3, f3 = _interp_pos(cnt, 0.75)
-        part = np.partition(seg, np.unique(np.array([l1, h1, l2, h2, l3, h3])))
-        lq[k] = part[l1] * (1.0 - f1) + part[h1] * f1
-        med[k] = part[l2] * (1.0 - f2) + part[h2] * f2
-        uq[k] = part[l3] * (1.0 - f3) + part[h3] * f3
-        ad = np.abs(seg - med[k])
-        lm, hm = (cnt - 1) // 2, cnt // 2
-        part = np.partition(ad, np.unique(np.array([lm, hm])))
-        mad[k] = (part[lm] + part[hm]) / 2
-    return lq, med, uq, mad
-
-
-@njit(cache=True, nogil=True)
 def label_counts(masks, n):
     """Pixels of each label ``1..n`` in a C-contiguous label image; other values
     (background, negatives) are skipped. One pass, no full-image ``bincount``."""
