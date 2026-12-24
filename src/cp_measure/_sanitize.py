@@ -43,11 +43,7 @@ def sanitize_masks(
     # A presence table is faster than unique but needs a bounded range; fall back
     # for huge labels. Setting flags by label holds the GIL far shorter than bincount.
     if mx <= masks.size:
-        flat = masks.ravel()
-        # A bool index would be a mask (uint64 is cast with it); labels <= size fit
-        # intp.
-        if needs_signed:
-            flat = flat.astype(numpy.intp)
+        flat = masks.ravel().astype(numpy.intp, copy=False)
         present = numpy.zeros(mx + 1, dtype=bool)
         present[flat] = True
         ids = numpy.flatnonzero(present)
