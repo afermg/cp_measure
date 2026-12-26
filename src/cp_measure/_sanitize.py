@@ -9,7 +9,6 @@ from typing import Callable
 
 import numpy
 from numpy.typing import NDArray
-from skimage.segmentation import relabel_sequential
 
 # Argument names that hold the label image across the ``get_*`` functions.
 _MASK_PARAMS = ("masks", "labels", "mask")
@@ -42,29 +41,57 @@ def sanitize_masks(
         return clean, numpy.empty(0, dtype=numpy.int64)
     # A presence table is faster than unique but needs a bounded range; fall back
     # for huge labels. Setting flags by label holds the GIL far shorter than bincount.
-    if mx <= masks.size:
+    small = mx <= masks.size
+    from cp_measure import _ACCELERATOR
+
+    if (
+        _ACCELERATOR == "numba"
+        and small
+        and masks.dtype != bool
+        and masks.dtype.isnative
+    ):
+        # One GIL-free kernel marks, ranks and rewrites; it writes nothing
+        # when the labels are already 1..N.
+        from cp_measure.primitives._segment_numba import relabel_by_table
+
+        out = numpy.empty(masks.size, dtype=masks.dtype)
+        ids, written = relabel_by_table(masks.ravel(), mx, out)
+        clean = out.reshape(masks.shape) if written else masks
+    else:
+        clean, ids = _relabel_numpy(masks, mx, small)
+    if needs_signed:
+        # downstream bincounts refuse both; labels are now <= N, which fits intp
+        clean = clean.astype(numpy.intp)
+    return clean, ids
+
+
+def _relabel_numpy(
+    masks: NDArray, mx: int, small: bool
+) -> tuple[NDArray, NDArray[numpy.integer]]:
+    """:func:`sanitize_masks` without numba, for non-native byte order and for
+    labels too large for a table of ``mx + 1`` entries."""
+    if small:
         flat = masks.ravel().astype(numpy.intp, copy=False)
         present = numpy.zeros(mx + 1, dtype=bool)
         present[flat] = True
         ids = numpy.flatnonzero(present)
     else:
-        ids = numpy.unique(masks)
+        foreground = masks > 0
+        ids = numpy.unique(masks[foreground])
     id_dtype = numpy.uint64 if mx >= 2**63 else numpy.int64
     ids = ids[ids > 0].astype(id_dtype, copy=False)
     if ids.size == mx:
-        clean = masks  # already 1..N: no copy
-    else:
-        # skimage's Cython relabeler can require a writable source buffer even
-        # though it only reads it. Copy only sparse readonly labels; dense inputs
-        # keep the zero-copy fast path above, including readonly views and batches.
-        if not masks.dtype.isnative:
-            source = masks.astype(masks.dtype.newbyteorder("="))
-        else:
-            source = masks if masks.flags.writeable else masks.copy()
-        clean, _forward, _inverse = relabel_sequential(source)
-    if needs_signed:
-        # downstream bincounts refuse both; labels are now <= N, which fits intp
-        clean = clean.astype(numpy.intp)
+        return masks, ids  # already 1..N: no copy
+    # One gather into a new array of the input's dtype in native byte order:
+    # through a table of new labels when the ids fit one, else by a binary
+    # search of each foreground pixel among the sorted ids.
+    dtype = masks.dtype.newbyteorder("=")
+    if small:
+        table = numpy.zeros(mx + 1, dtype=dtype)
+        table[ids] = numpy.arange(1, ids.size + 1)
+        return table[masks], ids
+    clean = numpy.zeros(masks.shape, dtype=dtype)
+    clean[foreground] = numpy.searchsorted(ids, masks[foreground]) + 1
     return clean, ids
 
 
