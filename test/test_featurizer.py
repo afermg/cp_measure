@@ -621,6 +621,7 @@ def peak_tasks(monkeypatch):
         {
             "correlation_costes_params": {"scope": "image", "precision": "input"},
             "correlation_manders_fold_params": {"precision": "float64"},
+            "correlation_rwc_params": {"precision": "float64"},
         },
         {"costes_pair_mode": "ordered"},
     ],

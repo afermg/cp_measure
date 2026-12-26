@@ -595,13 +595,13 @@ def featurize(
         index; pass caller-unique ids to keep provenance across multiple calls.
     max_workers : int, optional
         The most threads this call runs at once: the CPU budget for the whole call,
-        including the featurizer's own steps. ``None`` (default) uses every CPU
-        the process may use. Either way the process's thread pool caps it; that
-        pool is sized once per process from the CPU affinity and
-        ``NUMBA_NUM_THREADS``. On the NumPy backend the measurements are serial,
-        so this bounds only the featurizer's own steps. Pass one batch with your
-        whole CPU budget instead of calling ``featurize`` from your own process or
-        thread pools.
+        including the featurizer's own steps. ``None`` (default) uses up to every
+        CPU the process may use, and fewer for small batches. Either way the
+        process's thread pool caps it; that pool is sized once per process from
+        the CPU affinity and ``NUMBA_NUM_THREADS``. On the NumPy backend the
+        measurements are serial, so this bounds only the featurizer's own steps.
+        Pass one batch with your whole CPU budget instead of calling ``featurize``
+        from your own process or thread pools.
 
     Returns
     -------
@@ -615,10 +615,11 @@ def featurize(
     Raises
     ------
     ValueError
+        If ``max_workers`` is below 1.
+
         If two feature columns would get the same name, e.g. channels ``"A"`` and
         ``"B__C"`` against ``"A__B"`` and ``"C"`` in a correlation pair. Give the
         channels names that stay distinct once joined with ``__``.
-        If ``max_workers`` is below 1.
     TypeError
         If ``max_workers`` is not an integer.
     """
