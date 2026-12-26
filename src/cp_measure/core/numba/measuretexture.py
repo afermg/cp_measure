@@ -30,6 +30,8 @@ def get_texture(
     scale: int = 3,
     gray_levels: int = 256,
     empty_pair_policy: str = "nan",
+    *,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Haralick texture features per object; a single image/volume, or a batch.
 
@@ -42,14 +44,30 @@ def get_texture(
     ``pixels.ndim``, and normalising would make a 2D image indistinguishable from
     a single-slice volume. If any direction has no nonzero pairs, the whole
     object's texture is NaN; set ``empty_pair_policy="zero"`` for CellProfiler
-    reporting. Missing labels are not measured.
+    reporting. Missing labels are not measured. ``max_workers`` caps the batch
+    thread pool (default: the CPUs this process may use).
     """
     return feature_dicts(
-        _texture_blocks(masks, pixels, scale, gray_levels, empty_pair_policy)
+        _texture_blocks(
+            masks,
+            pixels,
+            scale,
+            gray_levels,
+            empty_pair_policy,
+            max_workers=max_workers,
+        )
     )
 
 
-def _texture_blocks(masks, pixels, scale=3, gray_levels=256, empty_pair_policy="nan"):
+def _texture_blocks(
+    masks,
+    pixels,
+    scale=3,
+    gray_levels=256,
+    empty_pair_policy="nan",
+    *,
+    max_workers=None,
+):
     """:func:`get_texture` before the dict step: ``(names, (features, objects)
     array)`` per image (the featurizer's form), a list for a batch."""
     empty_value = _empty_pair_value(empty_pair_policy)
@@ -83,6 +101,7 @@ def _texture_blocks(masks, pixels, scale=3, gray_levels=256, empty_pair_policy="
     return map_images(
         one,
         list(zip(masks, pixels)),
+        max_workers=max_workers,
         pixels=sum(numpy.size(m) for m in masks),
     )
 

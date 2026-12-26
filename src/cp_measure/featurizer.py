@@ -292,6 +292,7 @@ def _featurize_batch(
     fused_zernike: _Fused | None = None,
     fused_granularity: _Fused | None = None,
     fused_costes: _Fused | None = None,
+    max_workers: int | None = None,
 ) -> tuple[list[tuple[list[np.ndarray], list[tuple]]], list[str]]:
     """Measure the batch with pre-resolved names and features.
 
@@ -313,10 +314,18 @@ def _featurize_batch(
     (see :func:`_fused_correlation`, :func:`_fused_zernike`,
     :func:`_fused_granularity`, :func:`_fused_costes`) measure several families or
     mask types in one call; the loops take the replaced functions'
-    outputs from them, so columns keep their place.
+    outputs from them, so columns keep their place. ``max_workers`` bounds the
+    relabelling here and every measurement call.
     """
     n_ch = len(channels)
     block_forms = _block_forms()
+    # Every family takes max_workers (the NumPy ones ignore it). Unset here, a
+    # family's own max_workers (in its params) is kept.
+    bound = {} if max_workers is None else {"max_workers": max_workers}
+
+    def call(func, *args, **params):
+        return func(*args, **{**params, **bound})
+
     batch_idx = range(image.shape[0])
     out: list[tuple[list[np.ndarray], list[tuple]]] = [([], []) for _ in batch_idx]
     columns: list[str] | None = None
@@ -328,6 +337,7 @@ def _featurize_batch(
         return map_images(
             lambda b: sanitize_masks(masks[b, mask_idx], skip_empty=True),
             batch_idx,
+            max_workers=max_workers,
             pixels=masks[:, mask_idx].size,
         )
 
@@ -347,7 +357,8 @@ def _featurize_batch(
     if share_granularity and active:
         func, params, _ = fused_granularity
         entries = [(k, b, c, present[k]) for k, b in active for c in range(n_ch)]
-        outputs = func(
+        outputs = call(
+            func,
             [[sanitized_sets[j][k][0] for j in js] for k, _, _, js in entries],
             [image[b, c] for _, b, c, _ in entries],
             **params,
@@ -362,7 +373,8 @@ def _featurize_batch(
         once = next(flag for name, _, _, flag in corr_feats if name == "costes")
         costes_pairs = _channel_pairs(n_ch, once)
         entries = [(k, b, p, present[k]) for k, b in active for p in costes_pairs]
-        outputs = func(
+        outputs = call(
+            func,
             [image[b, ch_i] for _, b, (ch_i, _), _ in entries],
             [image[b, ch_j] for _, b, (_, ch_j), _ in entries],
             [[sanitized_sets[j][k][0] for j in js] for k, _, _, js in entries],
@@ -415,8 +427,8 @@ def _featurize_batch(
                 return out() if callable(out) else out
             # (names, values) instead of a dict per image
             if func in block_forms:
-                return block_forms[func](*args, **params)
-            return func(*args, **params)
+                return call(block_forms[func], *args, **params)
+            return call(func, *args, **params)
 
         if granularity_out is not None:
             fused[fused_granularity[2]["granularity"]] = [
@@ -432,7 +444,8 @@ def _featurize_batch(
             ]
         if fused_zernike is not None and n_ch:
             func, params, replaced = fused_zernike
-            radial, shape = func(
+            radial, shape = call(
+                func,
                 [clean for _, clean, _ in items for _ in range(n_ch)],
                 [image[b, c] for b, _, _ in items for c in range(n_ch)],
                 **params,
@@ -537,6 +550,7 @@ def featurize(
     *,
     is_3d: bool = False,
     image_ids: list[str | int] | None = None,
+    max_workers: int | None = None,
 ) -> tuple[np.ndarray, list[str], list[tuple]]:
     """Compute all configured features for a batch of images.
 
@@ -579,6 +593,15 @@ def featurize(
     image_ids : list, optional
         One identifier per batch item, stored in each row. Defaults to the batch
         index; pass caller-unique ids to keep provenance across multiple calls.
+    max_workers : int, optional
+        The most threads this call runs at once: the CPU budget for the whole call,
+        including the featurizer's own steps. ``None`` (default) uses every CPU
+        the process may use. Either way the process's thread pool caps it; that
+        pool is sized once per process from the CPU affinity and
+        ``NUMBA_NUM_THREADS``. On the NumPy backend the measurements are serial,
+        so this bounds only the featurizer's own steps. Pass one batch with your
+        whole CPU budget instead of calling ``featurize`` from your own process or
+        thread pools.
 
     Returns
     -------
@@ -595,8 +618,12 @@ def featurize(
         If two feature columns would get the same name, e.g. channels ``"A"`` and
         ``"B__C"`` against ``"A__B"`` and ``"C"`` in a correlation pair. Give the
         channels names that stay distinct once joined with ``__``.
+        If ``max_workers`` is below 1.
+    TypeError
+        If ``max_workers`` is not an integer.
     """
     _validate_batch_inputs(image, masks, is_3d)
+    _validate_max_workers(max_workers)
     if is_3d and image.shape[2] == 1:
         # One Z slice is a 2D image. Texture and granularity are undefined on a
         # one-slice volume, and the other families give the same values in 2D.
@@ -635,7 +662,7 @@ def featurize(
     if image.shape[1] and any(
         config[name] for name in (*_CHANNEL_FEATURE_NAMES, *_CORRELATION_FEATURE_NAMES)
     ):
-        image, config = _scale_integer_images(image, config)
+        image, config = _scale_integer_images(image, config, max_workers)
     if (
         config["correlation_costes"]
         and len(channels) > 1
@@ -680,6 +707,7 @@ def featurize(
         _fused_zernike(config, core_funcs),
         None if is_3d else _fused_granularity(config, core_funcs),
         _fused_costes(corr_feats),
+        max_workers,
     )
     # Rows stay image-major, then mask type, as when measuring image by image.
     all_blocks = []
@@ -719,11 +747,18 @@ def featurize(
 
     # On the thread pool: the copies release the GIL, and one after another on the
     # calling thread left the other threads idle.
-    map_images(place, list(zip(starts, all_blocks)), pixels=data.size)
+    map_images(
+        place,
+        list(zip(starts, all_blocks)),
+        max_workers=max_workers,
+        pixels=data.size,
+    )
     return data, columns, all_rows
 
 
-def _scale_integer_images(image: np.ndarray, config: dict) -> tuple[np.ndarray, dict]:
+def _scale_integer_images(
+    image: np.ndarray, config: dict, max_workers: int | None
+) -> tuple[np.ndarray, dict]:
     """Map integer images to ``[0, 1]`` like CellProfiler 5: ``(x - min) / (max - min)``.
 
     Unsigned images are divided by their dtype maximum. The divisor is also the
@@ -762,7 +797,9 @@ def _scale_integer_images(image: np.ndarray, config: dict) -> tuple[np.ndarray, 
 
     # Per image on the thread pool: the division releases the GIL, and one pass over
     # the batch on the calling thread left the other threads idle.
-    map_images(scale_item, range(len(image)), pixels=image.size)
+    map_images(
+        scale_item, range(len(image)), max_workers=max_workers, pixels=image.size
+    )
     return scaled, config
 
 
@@ -1028,6 +1065,20 @@ def _warn_2d_only_in_3d(config: dict) -> None:
             f"3D input — skipping 2D-only feature(s): {requested}",
             UserWarning,
             stacklevel=3,
+        )
+
+
+def _validate_max_workers(max_workers: int | None) -> None:
+    if max_workers is None:
+        return
+    if isinstance(max_workers, bool) or not isinstance(max_workers, Integral):
+        raise TypeError(
+            f"max_workers must be a positive integer or None, got {max_workers!r}"
+        )
+    if max_workers < 1:
+        raise ValueError(
+            f"max_workers must be at least 1 (or None for every usable CPU), "
+            f"got {max_workers}"
         )
 
 

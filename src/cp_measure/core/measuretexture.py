@@ -249,6 +249,8 @@ def get_texture(
     scale: int = 3,
     gray_levels: int = 256,
     empty_pair_policy: str = "nan",
+    *,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object Haralick texture features.
 
@@ -292,6 +294,8 @@ def get_texture(
         feature and direction of that object. Use ``"zero"`` for CellProfiler
         reporting, or ``texture_params={"empty_pair_policy": "zero"}`` with
         the featurizer. Missing labels are not measured.
+    max_workers : int, keyword-only
+        The NumPy backend ignores it. It only caps the numba backend's threads.
 
     Returns
     -------

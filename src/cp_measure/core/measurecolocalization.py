@@ -781,6 +781,8 @@ def get_correlation_pearson(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
     masks: NDArray[numpy.integer],
+    *,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Pearson correlation and slope between two channels.
 
@@ -789,6 +791,7 @@ def get_correlation_pearson(
     correlation is NaN and the slope is zero.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     _check_shapes(pixels_1, pixels_2, masks)
     corrs: list[float] = []
@@ -812,6 +815,7 @@ def get_correlation_manders_fold(
     thr: int = 15,
     *,
     precision: Precision = "input",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Manders fold coefficients between two channels.
 
@@ -821,6 +825,7 @@ def get_correlation_manders_fold(
     calculating percentage-of-maximum thresholds, comparing pixels, and
     computing products and sums. Comparisons remain ``>=``, but rounding can
     change which pixels meet a threshold. Integer and wider floats are unchanged.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     validate_precision(precision)
     _check_shapes(pixels_1, pixels_2, masks)
@@ -903,6 +908,7 @@ def get_correlation_rwc(
     *,
     precision: Precision = "input",
     rank_scope: str = "object",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object rank-weighted colocalization coefficients between two channels.
 
@@ -919,6 +925,7 @@ def get_correlation_rwc(
     calculating percentage-of-maximum thresholds, comparing pixels, and
     computing products and sums. Comparisons remain ``>=``, but rounding can
     change which pixels meet a threshold. Integer and wider floats are unchanged.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     validate_precision(precision)
     _check_shapes(pixels_1, pixels_2, masks)
@@ -956,6 +963,7 @@ def get_correlation_costes(
     scipy_ties: bool = False,
     precision: Precision = "float64",
     scope: str = "object",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Costes coefficients with an explicit acquisition grid.
 
@@ -1005,6 +1013,7 @@ def get_correlation_costes(
     and ``precision="input"`` with matching normalized float32 inputs and scale.
     Image masks/cropping and bitwise reproducibility across platforms are not
     provided. See the measurement notes for the validated reference environment.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     validate_precision(precision)
     if scope not in ("object", "image"):
@@ -1184,6 +1193,7 @@ def get_correlation_overlap(
     *,
     precision: Precision = "input",
     empty_intersection: str = "object",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object overlap and k1/k2 colocalization coefficients between two channels.
 
@@ -1202,6 +1212,7 @@ def get_correlation_overlap(
     Integer and boolean inputs use their original values for thresholds and
     comparisons; selected pixels always widen to float64 before products and
     sums, regardless of ``precision``, to prevent integer overflow.
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
     """
     validate_precision(precision)
     if empty_intersection not in ("object", "object_set"):

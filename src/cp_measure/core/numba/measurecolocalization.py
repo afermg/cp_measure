@@ -19,7 +19,9 @@ The public feature schema, label slots and per-object RWC scope are unchanged.
 Overlap remains a direct API, not an extra default bulk feature. Costes keeps
 NumPy's scale preparation and measures all objects in one compiled pass whose
 sums reproduce NumPy's. There is no public combined dispatch; only the featurizer
-fuses the families, through the private :func:`_featurize_pairs`.
+fuses the families, through the private :func:`_featurize_pairs`. Every public
+function takes ``max_workers``, which caps its batch thread pool (default: the CPUs
+this process may use).
 """
 
 import functools
@@ -241,6 +243,7 @@ def _featurize(
     ref,
     *,
     object_set=False,
+    max_workers=None,
     **kwargs,
 ):
     """Split the triple into per-image ``(Z, Y, X)`` views and map each through ``build``.
@@ -248,7 +251,8 @@ def _featurize(
     ``build(result)`` picks one image's feature arrays from the kernel tuple. ``unwrap`` then collapses a single image to that
     dict, or returns the list for a batch — matching the numba intensity backend.
     ``object_set`` ranks RWC over each image's whole object set (CellProfiler's
-    ``rank_scope="object_set"``) instead of per object.
+    ``rank_scope="object_set"``) instead of per object. ``max_workers`` caps the
+    batch thread pool.
     """
     precision = kwargs.get("precision", "input")
     validate_precision(precision)
@@ -323,6 +327,7 @@ def _featurize(
                 map_images(
                     lambda k: rank(*channels[k]),
                     unique,
+                    max_workers=max_workers,
                     pixels=sum(channels[k][0].size for k in unique),
                 ),
             )
@@ -330,7 +335,10 @@ def _featurize(
         found = [tuple(shared.get(key) for key in pair) for pair in keys]
         ranks = [r if None not in r else (None, None) for r in found]
     staged = map_images(
-        compute, list(zip(items, ranks)), pixels=sum(m.size for m, _, _ in items)
+        compute,
+        list(zip(items, ranks)),
+        max_workers=max_workers,
+        pixels=sum(m.size for m, _, _ in items),
     )
     return unwrap([finish(s) for s in staged])
 
@@ -339,6 +347,8 @@ def get_correlation_pearson(
     pixels_1: NDArray[numpy.floating],
     pixels_2: NDArray[numpy.floating],
     masks: NDArray[numpy.integer],
+    *,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Per-object Pearson correlation and slope; see the NumPy API for details."""
 
@@ -353,6 +363,7 @@ def get_correlation_pearson(
         False,
         build,
         reference.get_correlation_pearson,
+        max_workers=max_workers,
     )
 
 
@@ -363,6 +374,7 @@ def get_correlation_manders_fold(
     thr: int = 15,
     *,
     precision: Precision = "input",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Measure per-object Manders fold coefficients.
 
@@ -384,6 +396,7 @@ def get_correlation_manders_fold(
         False,
         build,
         reference.get_correlation_manders_fold,
+        max_workers=max_workers,
         thr=thr,
         precision=precision,
     )
@@ -397,6 +410,7 @@ def get_correlation_rwc(
     *,
     precision: Precision = "input",
     rank_scope: str = "object",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Rank-weighted colocalization; both rank scopes run in the fused kernel.
 
@@ -421,6 +435,7 @@ def get_correlation_rwc(
         build,
         reference.get_correlation_rwc,
         object_set=rank_scope == "object_set",
+        max_workers=max_workers,
         thr=thr,
         precision=precision,
         rank_scope=rank_scope,
@@ -446,6 +461,7 @@ def _featurize_pairs(
     precision: Precision = "input",
     rank_scope: str = "object",
     costes: dict | None = None,
+    max_workers: int | None = None,
 ) -> list[dict[str, dict | tuple]]:
     """Featurizer-only: Pearson, Manders fold, RWC, Overlap/K and Costes of channel
     pairs.
@@ -464,7 +480,7 @@ def _featurize_pairs(
     ``costes`` (the keyword arguments of :func:`get_correlation_costes`, at its
     default Faster search, object scope and float64 precision) adds ``"costes"``:
     after the other families, each pair runs the Costes search on the shared grouped
-    pixels.
+    pixels. ``max_workers`` caps the batch thread pool.
     """
     validate_precision(precision)
     if rank_scope not in ("object", "object_set"):
@@ -591,9 +607,14 @@ def _featurize_pairs(
     # the batch's foreground: a mask broadcast over the batch, or one dense mask
     # among sparse ones, spreads over the threads instead of running as one task.
     # The pool hands out tasks in order, so the heaviest parts go first.
-    cpus = _usable_cpus()
+    cpus = _usable_cpus() if max_workers is None else min(max_workers, _usable_cpus())
     firsts = [items[group[0]][0] for group in by_mask.values()]
-    counts = map_images(numpy.count_nonzero, firsts, pixels=sum(m.size for m in firsts))
+    counts = map_images(
+        numpy.count_nonzero,
+        firsts,
+        max_workers=max_workers,
+        pixels=sum(m.size for m in firsts),
+    )
     fg = dict(zip(by_mask, counts))
     total = sum(fg[k] * len(g) for k, g in by_mask.items()) or 1
     weighted = [
@@ -605,7 +626,12 @@ def _featurize_pairs(
     ]
     groups = [part for _, part in sorted(weighted, key=lambda w: -w[0])]
     results: list = [None] * len(items)
-    outs = map_images(compute_mask, groups, pixels=sum(m.size for m, _, _ in items))
+    outs = map_images(
+        compute_mask,
+        groups,
+        max_workers=max_workers,
+        pixels=sum(m.size for m, _, _ in items),
+    )
     for group, out in zip(groups, outs):
         for i, features in zip(group, out):
             results[i] = features
@@ -624,6 +650,7 @@ def get_correlation_overlap(
     *,
     precision: Precision = "input",
     empty_intersection: str = "object",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Measure per-object overlap and k1/k2 coefficients.
 
@@ -657,6 +684,7 @@ def get_correlation_overlap(
         False,
         build,
         reference.get_correlation_overlap,
+        max_workers=max_workers,
         thr=thr,
         precision=precision,
         empty_intersection=empty_intersection,
@@ -723,6 +751,7 @@ def get_correlation_costes(
     scipy_ties: bool = False,
     precision: Precision = "float64",
     scope: str = "object",
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.float64]] | list[dict[str, NDArray[numpy.float64]]]:
     """Costes coefficients using the current NumPy scale and warning contracts.
 
@@ -766,7 +795,7 @@ def get_correlation_costes(
         # final division runs under the caller's error policy.
         and numpy.geterr()["under"] == "ignore"
     ):
-        return _compat_image_costes(pixels_1, pixels_2, masks, scale_max)
+        return _compat_image_costes(pixels_1, pixels_2, masks, scale_max, max_workers)
     if precision == "input" or scope == "image":
         return reference.get_correlation_costes(
             pixels_1,
@@ -823,9 +852,12 @@ def get_correlation_costes(
             compute(((pixels_1, pixels_2, masks), _NO_OFFSETS)), fast_costes, chunk
         )
     items = _costes_items(pixels_1, pixels_2, masks, scale_max)
-    offsets = _mask_offsets([m for _, _, m in items])
+    offsets = _mask_offsets([m for _, _, m in items], max_workers)
     staged = map_images(
-        compute, list(zip(items, offsets)), pixels=sum(m.size for _, _, m in items)
+        compute,
+        list(zip(items, offsets)),
+        max_workers=max_workers,
+        pixels=sum(m.size for _, _, m in items),
     )
     return [_finish_costes(s, fast_costes, chunk) for s in staged]
 
@@ -834,7 +866,7 @@ def get_correlation_costes(
 _NO_OFFSETS = numpy.empty(0, numpy.int64)
 
 
-def _mask_offsets(masks):
+def _mask_offsets(masks, max_workers):
     """Object offsets (:func:`group_offsets`) of each mask in a batch, computed once
     per mask: the featurizer passes the same mask view for every channel pair, and
     the label pass is a large share of grouping a pair. Masks the kernels reject get
@@ -857,6 +889,7 @@ def _mask_offsets(masks):
             map_images(
                 offsets,
                 list(distinct.values()),
+                max_workers=max_workers,
                 pixels=sum(m.size for m in distinct.values()),
             ),
         )
@@ -915,21 +948,27 @@ def _costes_items(pixels_1, pixels_2, masks, scale_max):
     return items
 
 
-def _compat_image_costes(pixels_1, pixels_2, masks, scale_max):
+def _compat_image_costes(pixels_1, pixels_2, masks, scale_max, max_workers):
     """CellProfiler-compatible image-wide Faster Costes, one image per thread.
 
     Images the kernel cannot decide like the reference go to the reference, which
     also emits its warnings. Results, warnings and errors follow batch order.
     """
     if not is_batch(masks):
-        shared = _compat_costes_shared([pixels_1], [pixels_2], [[masks]], scale_max)
+        shared = _compat_costes_shared(
+            [pixels_1], [pixels_2], [[masks]], scale_max, max_workers=max_workers
+        )
         return shared[0][0]()
     p1, p2, m = zip(*_costes_items(pixels_1, pixels_2, masks, scale_max))
-    shared = _compat_costes_shared(p1, p2, [[x] for x in m], scale_max)
+    shared = _compat_costes_shared(
+        p1, p2, [[x] for x in m], scale_max, max_workers=max_workers
+    )
     return [finish() for (finish,) in shared]
 
 
-def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
+def _compat_costes_shared(
+    pixels_1, pixels_2, mask_lists, scale_max, *, max_workers=None
+):
     """:func:`_compat_image_costes` of several mask types per image pair: per pair,
     one function per mask in ``mask_lists[i]`` returning its ``{feature: values}``.
 
@@ -979,7 +1018,7 @@ def _compat_costes_shared(pixels_1, pixels_2, mask_lists, scale_max):
         staged = map_images(
             compute,
             items,
-            max_workers=1 if serial else None,
+            max_workers=1 if serial else max_workers,
             pixels=sum(numpy.size(p) for p in pixels_1),
         )
     return [

@@ -96,6 +96,7 @@ def _radial_and_shape_zernikes(
     zernike_degree: int = 9,
     *,
     legacy_boundary: bool = False,
+    max_workers: int | None = None,
 ):
     """Featurizer-only: :func:`get_radial_zernikes` of every entry and the numba
     ``get_zernike`` of its mask, from one basis pass per mask (the shape moments are
@@ -110,6 +111,7 @@ def _radial_and_shape_zernikes(
         lambda vr, vi, _radii, counts, indexes: _radial_zernike_block(
             vr, vi, counts, indexes
         ),
+        max_workers=max_workers,
         legacy_boundary=legacy_boundary,
         shape=lambda vr, vi, radii, _counts, indexes: _zernike_block(
             vr, vi, radii, indexes
@@ -128,6 +130,7 @@ def get_radial_distribution(
     center_tie_break: str = "first",
     precision: Precision = "float64",
     include_bin_number: bool = True,
+    max_workers: int | None = None,
 ):
     """Radial intensity distribution per object, with one-based BinNumber by default.
 
@@ -140,6 +143,8 @@ def get_radial_distribution(
     use the NumPy reference and inherit its result or exception.
     Non-default center or accumulation options use the full-field NumPy
     implementation. See its docstring for the version-specific policies.
+    ``max_workers`` caps the batch thread pool (default: the CPUs this process may
+    use).
     """
     return feature_dicts(
         _radial_distribution_blocks(
@@ -151,6 +156,7 @@ def get_radial_distribution(
             center_tie_break=center_tie_break,
             precision=precision,
             include_bin_number=include_bin_number,
+            max_workers=max_workers,
         )
     )
 
@@ -165,6 +171,7 @@ def _radial_distribution_blocks(
     center_tie_break="first",
     precision="float64",
     include_bin_number=True,
+    max_workers=None,
 ):
     """:func:`get_radial_distribution` before the dict step: each measured 2D
     result is ``(names, (features, objects) array)`` (the featurizer's form). The
@@ -212,6 +219,7 @@ def _radial_distribution_blocks(
         map_images(
             one,
             grouped,
+            max_workers=max_workers,
             pixels=sum(volumes[i][0].size for items in grouped for i in items),
         ),
     ):
