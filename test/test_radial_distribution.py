@@ -15,12 +15,12 @@ from conftest import (
 )
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
-from cp_measure.featurizer import featurize
-from cp_measure.primitives import parallel
 from cp_measure.core.measureobjectintensitydistribution import (
     _center_distances,
     get_radial_distribution as numpy_radial,
 )
+from cp_measure.featurizer import featurize
+from cp_measure.primitives import parallel
 
 RTOL, ATOL = 1e-6, 1e-8  # Numba against NumPy
 
@@ -457,12 +457,12 @@ def test_object_chunks_match_one_task_per_image(monkeypatch, masks_fn):
     masks = masks_fn()
     one = (masks == masks.max()).astype(masks.dtype)  # an image with one object
     pixels = random_pixels((2, *masks.shape))
-    ranges = []
+    objects_per_range = []
     radial_objects = backend.radial_objects
 
-    def record(labels, pix, boxes, lo, hi, *args):
-        ranges.append((labels.max(), lo, hi))
-        radial_objects(labels, pix, boxes, lo, hi, *args)
+    def record(labels, *args):
+        objects_per_range.append(labels.max())
+        radial_objects(labels, *args)
 
     def measure(**kwargs):
         return (
@@ -486,8 +486,9 @@ def test_object_chunks_match_one_task_per_image(monkeypatch, masks_fn):
     finally:
         pool.shutdown()
 
-    # 4 threads: 2 masks, so 2 ranges each, in the radial call; 3 or 4 in featurize
-    assert sum(r[0] > 1 for r in ranges) >= 5
+    # 4 threads: 2 groups (masks twice, one), so 2 ranges of masks in the radial
+    # call; 1 group, so 3 or 4 ranges in featurize
+    assert sum(n > 1 for n in objects_per_range) >= 5
     for got_dict, want in zip(got[0], expected[0], strict=True):
         assert_results_equal(got_dict, want)
     np.testing.assert_array_equal(got[1][0], expected[1][0])

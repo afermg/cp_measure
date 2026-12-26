@@ -335,8 +335,8 @@ def _radial_chunked(
 
     def measure(task):
         g, lo, hi = task
-        _, (labels, pix, _, scaled, bins, radius), boxes, out = prepared[g]
-        radial_objects(labels, pix, boxes, lo, hi, scaled, bins, radius, out)
+        _, (labels, pix, _, *options), boxes, out = prepared[g]
+        radial_objects(labels, pix, boxes, lo, hi, *options, out)
 
     map_images(measure, tasks, **kw)
 

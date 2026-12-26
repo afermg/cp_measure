@@ -51,7 +51,7 @@ _THREAD_PREFIX = "cp_measure"
 
 
 def pool_workers(max_workers: int | None = None, pixels: int | None = None) -> int:
-    """The threads :func:`map_images` uses for a batch of at least that many items
+    """The threads :func:`map_images` uses for a batch of that many items or more
     (see there): ``max_workers`` or the usable CPUs, at most one per
     :data:`PIXELS_PER_WORKER` of ``pixels``, and 1 inside a pool task."""
     if max_workers is not None and max_workers < 1:
