@@ -34,7 +34,7 @@ _M3D[3, 10:14, 10:14] = 9
         (np.zeros((8, 8), dtype=">u8"), [], []),
         (np.array([[False, True], [True, False]]), [1], [1]),  # bool -> one object
         (
-            np.array([[0, 4], [2, 0]], np.uint16),
+            np.array([[0, 4], [2, 0]], np.uint64),
             [1, 2],
             [2, 4],
         ),  # largest label == size
@@ -49,9 +49,11 @@ def test_sanitize_relabels(mask, clean, ids, numba_path, monkeypatch):
     # must give the same result.
     monkeypatch.setattr(_sanitize, "HAS_NUMBA", numba_path and _sanitize.HAS_NUMBA)
     out, out_ids = sanitize_masks(mask)
-    assert out.dtype != bool and out.dtype != np.uint64
+    signed = mask.dtype == bool or mask.dtype.type is np.uint64
+    assert out.dtype == (np.intp if signed else mask.dtype.newbyteorder("="))
     assert sorted(set(np.unique(out)) - {0}) == clean
     assert out_ids.tolist() == ids
+    np.testing.assert_array_equal(np.insert(out_ids, 0, 0)[out], mask)
 
 
 @pytest.mark.parametrize("readonly", [False, True])

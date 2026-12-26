@@ -472,18 +472,12 @@ def relabel_by_table(flat, mx, out):
     seen = np.zeros(mx + 1, np.bool_)
     for v in flat:
         seen[v] = True
-    rank = np.zeros(mx + 1, out.dtype)
-    n = 0
-    for v in range(1, mx + 1):
-        if seen[v]:
-            n += 1
-            rank[v] = n
-    ids = np.empty(n, np.int64)
-    for v in range(1, mx + 1):
-        if seen[v]:
-            ids[rank[v] - 1] = v
-    if n == mx:
+    seen[0] = False
+    ids = np.flatnonzero(seen)
+    if ids.size == mx:
         return ids, False
+    rank = np.zeros(mx + 1, out.dtype)
+    rank[ids] = np.arange(1, ids.size + 1)
     for i in range(flat.size):
         out[i] = rank[flat[i]]
     return ids, True
