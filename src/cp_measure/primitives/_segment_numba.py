@@ -459,3 +459,31 @@ def numpy_mean_var(a, chunk):
         d = a[i] - mean
         sq[i] = d * d
     return mean, a.dtype.type(numpy_sum(sq, chunk) / (n - 1))
+
+
+@njit(cache=True, nogil=True)
+def relabel_by_table(flat, mx, out):
+    """Renumber the labels of ``flat`` (all in ``0..mx``) to ``1..n`` in label order.
+
+    Returns the sorted nonzero labels present (int64) and whether ``out`` was
+    written: when the labels are already ``1..n`` nothing is written and the
+    caller keeps its input. ``out`` has ``flat``'s size and dtype.
+    """
+    seen = np.zeros(mx + 1, np.bool_)
+    for v in flat:
+        seen[v] = True
+    rank = np.zeros(mx + 1, out.dtype)
+    n = 0
+    for v in range(1, mx + 1):
+        if seen[v]:
+            n += 1
+            rank[v] = n
+    ids = np.empty(n, np.int64)
+    for v in range(1, mx + 1):
+        if seen[v]:
+            ids[rank[v] - 1] = v
+    if n == mx:
+        return ids, False
+    for i in range(flat.size):
+        out[i] = rank[flat[i]]
+    return ids, True
