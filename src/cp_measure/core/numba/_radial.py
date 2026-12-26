@@ -10,6 +10,9 @@ Kernels backing :func:`cp_measure.core.numba.measureobjectintensitydistribution.
 - :func:`radial_object`: one fused pass per crop computing the centre, the
   geodesic, the per-bin histograms and the per-(bin, wedge) sums that replace the
   reference's repeated ``scipy.sparse.coo_matrix(...).toarray()`` builds.
+- :func:`radial_all`: :func:`radial_object` for every object of an image;
+  :func:`radial_boxes` and :func:`radial_objects` are its two passes, so a range of
+  an image's labels can run as its own task.
 
 - :func:`radial_cv`: ``RadialCV`` from the per-(bin, wedge) sums, reproducing the
   reference's ``numpy.ma`` expression value for value.
@@ -156,27 +159,30 @@ def radial_object(m, pix, d_to_edge, scaled, bin_count, maximum_radius):
     return frac_at_d, mean_frac, wsum, wcnt
 
 
-@njit(cache=True, nogil=True, error_model="numpy")
-def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
-    """:func:`radial_object` for every label ``1..n`` of a 2D image in one call, for
-    each channel of ``pixels`` (a tuple of ``(H, W)`` images) measured with these
-    labels.
+@njit(cache=True, nogil=True)
+def radial_outputs(C, n, bin_count):
+    """Zeroed ``(frac_at_d, mean_frac, wedge_sums, wedge_counts, fallback)`` for ``n``
+    objects measured in ``C`` channels, as :func:`radial_all` returns them."""
+    nb = bin_count + 1
+    return (
+        np.zeros((C, n, nb)),
+        np.zeros((C, n, nb)),
+        np.zeros((C, n, nb, 8)),
+        np.zeros((C, n, nb, 8)),
+        np.zeros(n, np.bool_),
+    )
 
-    Each object is cropped to its bounding box grown by 1 pixel and clipped to the
-    image, as the host loop did (the margin gives the distance transform its
-    background edge, the clip keeps the image border from counting as one). The
-    distance to edge is the exact EDT (:func:`squared_edt_2d`, then ``sqrt``, as
-    scipy forms it). A crop without background, which scipy measures differently,
-    is flagged in ``fallback`` for the host to measure. Absent labels stay zero.
-    The crops and distance transforms depend only on the labels, so they are built
-    once per object for all channels. Returns ``(frac_at_d, mean_frac, wedge_sums,
-    wedge_counts, fallback)``, the first four with a leading channel axis.
-    """
+
+@njit(cache=True, nogil=True)
+def radial_boxes(labels, n):
+    """Bounding box ``(r0, r1, c0, c1)`` and pixel count of labels ``1..n`` of a 2D
+    image. An absent label keeps ``r1 == -1`` and a count of 0."""
     H, W = labels.shape
     r0 = np.full(n, H, np.int64)
     r1 = np.full(n, -1, np.int64)
     c0 = np.full(n, W, np.int64)
     c1 = np.full(n, -1, np.int64)
+    count = np.zeros(n, np.int64)
     for r in range(H):
         for c in range(W):
             k = np.int64(labels[r, c]) - 1  # unsigned labels must not wrap
@@ -185,14 +191,22 @@ def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
                 r1[k] = max(r1[k], r)
                 c0[k] = min(c0[k], c)
                 c1[k] = max(c1[k], c)
-    nb = bin_count + 1
-    C = len(pixels)
-    frac_at_d = np.zeros((C, n, nb))
-    mean_frac = np.zeros((C, n, nb))
-    wedge_sums = np.zeros((C, n, nb, 8))
-    wedge_counts = np.zeros((C, n, nb, 8))
-    fallback = np.zeros(n, np.bool_)
-    for k in range(n):
+                count[k] += 1
+    return r0, r1, c0, c1, count
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def radial_objects(
+    labels, pixels, boxes, lo, hi, scaled, bin_count, maximum_radius, out
+):
+    """The per-object loop of :func:`radial_all` for labels ``lo + 1..hi``, given
+    the image's :func:`radial_boxes`. Writes their rows of ``out`` (from
+    :func:`radial_outputs`) and no other, so ranges of one image can run on
+    separate threads."""
+    r0, r1, c0, c1, _ = boxes
+    frac_at_d, mean_frac, wedge_sums, wedge_counts, fallback = out
+    H, W = labels.shape
+    for k in range(lo, hi):
         if r1[k] < 0:
             continue
         a, b = max(r0[k] - 1, 0), min(r1[k] + 2, H)
@@ -209,7 +223,7 @@ def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
             continue
         d_to_edge = np.sqrt(squared_edt_2d(m).astype(np.float64))
         pix = np.empty((b - a, d - c))
-        for ch in range(C):
+        for ch in range(len(pixels)):
             chan = pixels[ch]
             for r in range(a, b):
                 for q in range(c, d):
@@ -220,7 +234,37 @@ def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
                 wedge_sums[ch, k],
                 wedge_counts[ch, k],
             ) = radial_object(m, pix, d_to_edge, scaled, bin_count, maximum_radius)
-    return frac_at_d, mean_frac, wedge_sums, wedge_counts, fallback
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
+    """:func:`radial_object` for every label ``1..n`` of a 2D image in one call, for
+    each channel of ``pixels`` (a tuple of ``(H, W)`` images) measured with these
+    labels.
+
+    Each object is cropped to its bounding box grown by 1 pixel and clipped to the
+    image, as the host loop did (the margin gives the distance transform its
+    background edge, the clip keeps the image border from counting as one). The
+    distance to edge is the exact EDT (:func:`squared_edt_2d`, then ``sqrt``, as
+    scipy forms it). A crop without background, which scipy measures differently,
+    is flagged in ``fallback`` for the host to measure. Absent labels stay zero.
+    The crops and distance transforms depend only on the labels, so they are built
+    once per object for all channels. Returns ``(frac_at_d, mean_frac, wedge_sums,
+    wedge_counts, fallback)``, the first four with a leading channel axis.
+    """
+    out = radial_outputs(len(pixels), n, bin_count)
+    radial_objects(
+        labels,
+        pixels,
+        radial_boxes(labels, n),
+        0,
+        n,
+        scaled,
+        bin_count,
+        maximum_radius,
+        out,
+    )
+    return out
 
 
 # numpy.ma's _DomainSafeDivide tolerance: a / b is masked when |a| * tiny >= |b|.

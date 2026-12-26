@@ -3,7 +3,9 @@
 A measurement's batch dispatch builds a list of per-image work items, then calls
 :func:`map_images` to run the per-image function over them. For a real batch the
 work runs across a thread pool; for a single image it runs serially, with no pool
-overhead. Order is preserved and exceptions propagate.
+overhead. Order is preserved and exceptions propagate. A family whose images do
+not fill the pool may split each image into chunks of objects (:func:`chunk_cuts`)
+and map those instead.
 
 Parallelism only materialises when ``func``'s heavy work releases the GIL — the
 numba kernels it calls must be ``@njit(nogil=True)`` (numpy's large array ops also
@@ -16,6 +18,8 @@ import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TypeVar
+
+import numpy
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -44,6 +48,33 @@ def _usable_cpus() -> int:
 
 
 _THREAD_PREFIX = "cp_measure"
+
+
+def pool_workers(max_workers: int | None = None, pixels: int | None = None) -> int:
+    """The threads :func:`map_images` uses for a batch of that many items or more
+    (see there): ``max_workers`` or the usable CPUs, at most one per
+    :data:`PIXELS_PER_WORKER` of ``pixels``, and 1 inside a pool task."""
+    if max_workers is not None and max_workers < 1:
+        raise ValueError("max_workers must be greater than 0")
+    if threading.current_thread().name.startswith(_THREAD_PREFIX):
+        return 1
+    workers = max_workers if max_workers is not None else _usable_cpus()
+    if pixels is not None:
+        workers = min(workers, max(1, pixels // PIXELS_PER_WORKER))
+    return workers
+
+
+def chunk_cuts(work, chunks: int) -> numpy.ndarray:
+    """Cut positions of up to ``chunks`` contiguous chunks of about equal summed
+    ``work`` (one entry per item, at least one item): chunk ``j`` is ``cuts[j]:cuts[j
+    + 1]``. An item belongs to the chunk its midpoint of the running sum falls in;
+    no chunk is empty."""
+    ends = numpy.cumsum(work, dtype=numpy.float64)
+    targets = ends[-1] * numpy.arange(1, chunks) / chunks
+    inner = numpy.searchsorted(ends - numpy.asarray(work) / 2, targets)
+    return numpy.unique(numpy.concatenate(([0], inner, [ends.size]))).astype(
+        numpy.int64
+    )
 
 
 _POOLS: dict[int, ThreadPoolExecutor] = {}
@@ -88,15 +119,8 @@ def map_images(
     pool never waits on itself. Parallelism requires ``func`` to release the GIL
     during its heavy work.
     """
-    if max_workers is not None and max_workers < 1:
-        raise ValueError("max_workers must be greater than 0")
-    workers = max_workers if max_workers is not None else _usable_cpus()
-    if pixels is not None:
-        workers = min(workers, max(1, pixels // PIXELS_PER_WORKER))
-    if workers:
-        workers = min(workers, len(items))
-    nested = threading.current_thread().name.startswith(_THREAD_PREFIX)
-    if len(items) <= 1 or workers == 1 or nested:
+    workers = min(pool_workers(max_workers, pixels), len(items))
+    if workers <= 1:
         return [func(x) for x in items]
     # ``workers`` runner tasks take the next item until none is left, so this call
     # uses at most ``workers`` pool threads and slow images do not hold up a queue.
