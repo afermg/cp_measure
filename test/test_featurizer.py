@@ -1,7 +1,10 @@
 """The featurizer: configuration, validation, naming, batching and values."""
 
 import sys
+import threading
+import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from itertools import permutations
 
 import numpy as np
@@ -577,6 +580,82 @@ def test_batch_matrix_is_c_ordered_rows_in_image_order():
     total = data[:, columns.index("Intensity_IntegratedIntensity__DNA")]
     expected = [image[b, 0][masks[b, 0] == label].sum() for b, _, label in rows]
     np.testing.assert_allclose(total, expected, rtol=1e-6)
+
+
+@pytest.fixture
+def peak_tasks(monkeypatch):
+    """Run every batch on a fresh 4-thread pool, one worker per pixel; yields a
+    function returning the most pool tasks that ran at once since its last call."""
+    pool = ThreadPoolExecutor(4, thread_name_prefix=parallel._THREAD_PREFIX)
+    lock, running, peak = threading.Lock(), [0], [0]
+    submit = pool.submit
+
+    def tracked(fn):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        # Held 5 ms, all tasks of one map_images call overlap: peak = its threads.
+        time.sleep(0.005)
+        try:
+            fn()
+        finally:
+            with lock:
+                running[0] -= 1
+
+    def read():
+        value, peak[0] = peak[0], 0
+        return value
+
+    pool.submit = lambda fn: submit(tracked, fn)
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)
+    monkeypatch.setattr(parallel, "_usable_cpus", lambda: 4)
+    monkeypatch.setattr(parallel, "_pool", lambda pid: pool)
+    yield read
+    pool.shutdown()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"radial_zernikes": True},
+        {
+            "correlation_costes_params": {"scope": "image", "precision": "input"},
+            "correlation_manders_fold_params": {"precision": "float64"},
+            "correlation_rwc_params": {"precision": "float64"},
+        },
+        {"costes_pair_mode": "ordered"},
+    ],
+    ids=["fused", "shared-costes", "separate-costes"],
+)
+def test_max_workers_bounds_threads_and_keeps_values(accelerator, peak_tasks, options):
+    # Each config reaches different fused or separate numba paths. uint16 images
+    # are scaled on the pool too.
+    image = np.random.default_rng(7).integers(0, 2**16, (4, 2, 40, 40), np.uint16)
+    masks = np.zeros((4, 2, 40, 40), np.int32)
+    masks[:, 0, 4:16, 5:18] = 1
+    masks[:, 0, 22:36, 8:30] = 2
+    masks[:, 1, 2:38, 2:38] = 7
+    config = make_featurizer_config(
+        ["DNA", "ER"], objects=["nuclei", "cells"], **options
+    )
+    results, peaks = {}, {}
+    for k in (None, 1, 2):
+        results[k] = featurize(image, masks, config, max_workers=k)
+        peaks[k] = peak_tasks()
+    assert peaks[None] > 2  # unbounded, the batch fills the 4-thread pool
+    for k in (1, 2):
+        assert peaks[k] <= k
+        np.testing.assert_array_equal(results[k][0], results[None][0])
+        assert results[k][1:] == results[None][1:]
+
+
+@pytest.mark.parametrize(
+    "max_workers, error",
+    [(0, ValueError), (-2, ValueError), (True, TypeError), (2.0, TypeError)],
+)
+def test_invalid_max_workers_raise(image, masks, max_workers, error):
+    with pytest.raises(error, match="max_workers"):
+        featurize(image, masks, CONFIG_2CH, max_workers=max_workers)
 
 
 @pytest.mark.parametrize("extra", [-1, 1])

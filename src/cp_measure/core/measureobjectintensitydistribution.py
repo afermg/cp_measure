@@ -168,6 +168,7 @@ def get_radial_distribution(
     center_tie_break: str = "first",
     precision: Precision = "float64",
     include_bin_number: bool = True,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """
     Radial features (2D calculations, including singleton-Z volumes).
@@ -225,6 +226,9 @@ def get_radial_distribution(
         Emit CellProfiler f4f7a371's one-based BinNumber per object and bin
         (including ``bin_count + 1`` for unscaled overflow), as float64. On by
         default, as in CellProfiler; pass False for CellProfiler 4.2.8's columns.
+
+    max_workers : int, keyword-only
+        The NumPy backend ignores it. It only caps the numba backend's threads.
 
     Use ``center_tie_break="global_quicksort"`` and ``precision="input"``
     together with the original masks and normalized float32 images to match

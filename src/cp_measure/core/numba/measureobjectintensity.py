@@ -138,6 +138,7 @@ def get_intensity(
     *,
     ieee_zero_mass: bool = False,
     indexed_maximum: bool = False,
+    max_workers: int | None = None,
 ):
     """Per-object intensity features for 2D or 3D images, individually or in batches.
 
@@ -148,7 +149,8 @@ def get_intensity(
     Quartiles, median and MAD follow CellProfiler's convention (see the NumPy
     backend). ``ieee_zero_mass=True`` divides weighted coordinate sums by zero at
     zero mass instead of masking all axes. ``indexed_maximum`` has the NumPy
-    backend's semantics.
+    backend's semantics. ``max_workers`` caps the batch thread pool (default: the
+    CPUs this process may use).
     """
     return feature_dicts(
         _intensity_blocks(
@@ -157,6 +159,7 @@ def get_intensity(
             edge_measurements,
             ieee_zero_mass=ieee_zero_mass,
             indexed_maximum=indexed_maximum,
+            max_workers=max_workers,
         )
     )
 
@@ -168,6 +171,7 @@ def _intensity_blocks(
     *,
     ieee_zero_mass=False,
     indexed_maximum=False,
+    max_workers=None,
 ):
     """:func:`get_intensity` before the dict step: each 2D result is
     ``(names, (features, objects) array)`` (the featurizer's form), each volume's a
@@ -186,6 +190,7 @@ def _intensity_blocks(
             map_images(
                 lambda m: _layout_2d(m, edge_measurements),
                 list(flat.values()),
+                max_workers=max_workers,
                 pixels=sum(m.size for m in flat.values()),
             ),
         )
@@ -215,7 +220,10 @@ def _intensity_blocks(
     # Volumes are independent and the segment kernels release the GIL, so
     # map_images runs a batch on threads.
     results = map_images(
-        one, range(len(items)), pixels=sum(m.size for m, _, _ in items)
+        one,
+        range(len(items)),
+        max_workers=max_workers,
+        pixels=sum(m.size for m, _, _ in items),
     )
     return unwrap(results)
 

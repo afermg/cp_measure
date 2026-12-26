@@ -131,10 +131,12 @@ def get_intensity(
     *,
     ieee_zero_mass: bool = False,
     indexed_maximum: bool = False,
+    max_workers: int | None = None,
 ) -> dict[str, NDArray[numpy.floating]] | list[dict[str, NDArray[numpy.floating]]]:
     """Per-object intensity features.
 
     Labels must be contiguous ``1..N`` (see :func:`cp_measure._sanitize.sanitize`).
+    ``max_workers`` is ignored here and only caps the numba backend's threads.
 
     Walks each object on its ``scipy.ndimage.find_objects`` bounding box rather
     than the full image; for each label the per-pixel reductions, quantiles, MAD,
