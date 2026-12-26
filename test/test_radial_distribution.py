@@ -1,12 +1,22 @@
 """Radial distribution: per-object independence, centres, input checks and Numba edge cases."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 import scipy.ndimage
 
-from conftest import assert_results_equal, forbid, record_warnings, requires_numba
+from conftest import (
+    assert_results_equal,
+    featurizer_config,
+    forbid,
+    record_warnings,
+    requires_numba,
+)
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
+from cp_measure.featurizer import featurize
+from cp_measure.primitives import parallel
 from cp_measure.core.measureobjectintensitydistribution import (
     _center_distances,
     get_radial_distribution as numpy_radial,
@@ -423,3 +433,62 @@ def test_numpy_center_distances_match_centrosome(seed):
     np.testing.assert_array_equal(got_centers, (i, j))
     np.testing.assert_array_equal(got_cl, cl)
     np.testing.assert_array_equal(got_d_from_center[cl > 0], d_from_center[cl > 0])
+
+
+def many_objects_masks():
+    """Objects of very different sizes, some cut by the border, with absent ids."""
+    masks = np.zeros((96, 96), np.int32)
+    masks[0:40, 0:50] = 1  # large, in a corner
+    for k, (r, c) in enumerate(np.ndindex(5, 5), start=2):
+        masks[45 + 10 * r : 49 + 10 * r + r, 4 + 10 * c : 7 + 10 * c + c] = k
+    masks[60:96, 60:96] = 40  # ids 27..39 are absent
+    masks[10:12, 90:96] = 41
+    masks[20, 70] = 43  # single pixel; 42 absent
+    return masks
+
+
+@requires_numba
+@pytest.mark.parametrize("masks_fn", [many_objects_masks, border_masks])
+def test_object_chunks_match_one_task_per_image(monkeypatch, masks_fn):
+    """Splitting an image's objects across pool tasks keeps every value bit-identical."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    set_accelerator("numba")
+    masks = masks_fn()
+    one = (masks == masks.max()).astype(masks.dtype)  # an image with one object
+    pixels = random_pixels((2, *masks.shape))
+    ranges = []
+    radial_objects = backend.radial_objects
+
+    def record(labels, pix, boxes, lo, hi, *args):
+        ranges.append((labels.max(), lo, hi))
+        radial_objects(labels, pix, boxes, lo, hi, *args)
+
+    def measure(**kwargs):
+        return (
+            radial([masks, masks, one], [pixels[0], pixels[1], pixels[0]], **kwargs),
+            featurize(
+                pixels[None],
+                masks[None, None],
+                featurizer_config(["a", "b"], "radial_distribution"),
+                **kwargs,
+            ),
+        )
+
+    expected = measure(max_workers=1)
+    pool = ThreadPoolExecutor(4, thread_name_prefix=parallel._THREAD_PREFIX)
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)
+    monkeypatch.setattr(parallel, "_usable_cpus", lambda: 4)
+    monkeypatch.setattr(parallel, "_pool", lambda pid: pool)
+    monkeypatch.setattr(backend, "radial_objects", record)
+    try:
+        got = measure()
+    finally:
+        pool.shutdown()
+
+    # 4 threads: 2 masks, so 2 ranges each, in the radial call; 3 or 4 in featurize
+    assert sum(r[0] > 1 for r in ranges) >= 5
+    for got_dict, want in zip(got[0], expected[0], strict=True):
+        assert_results_equal(got_dict, want)
+    np.testing.assert_array_equal(got[1][0], expected[1][0])
+    assert got[1][1:] == expected[1][1:]

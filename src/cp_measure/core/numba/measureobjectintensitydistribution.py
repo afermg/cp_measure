@@ -15,11 +15,14 @@ reductions, fused into one per-crop kernel
 distance transform is the bit-identical numba port in
 :mod:`cp_measure.primitives._edt_numba`, and ``RadialCV`` is
 :func:`cp_measure.core.numba._radial.radial_cv`, a port of the reference's ``numpy.ma``
-expression with identical results, run per image on the batch threads.
+expression with identical results, run per image on the batch threads. When a
+call has fewer 2D images than threads, each image's objects are split into label
+ranges that run as separate tasks, with the same results.
 Results match the NumPy reference, which is label-independent since #96 (Issue #22).
 """
 
 import functools
+import itertools
 import operator
 
 import numpy
@@ -42,8 +45,11 @@ from cp_measure.core.measureobjectintensitydistribution import (
 )
 from cp_measure.core.numba._radial import (
     radial_all,
+    radial_boxes,
     radial_cv,
     radial_object,
+    radial_objects,
+    radial_outputs,
 )
 from cp_measure.core.measureobjectsizeshape import _zernike_block
 from cp_measure.core.numba._zernike import (
@@ -52,7 +58,7 @@ from cp_measure.core.numba._zernike import (
 )
 from cp_measure.primitives._edt_numba import distance_transform_edt
 from cp_measure.primitives._segment_numba import numpy_sum_chunk
-from cp_measure.primitives.parallel import map_images
+from cp_measure.primitives.parallel import chunk_cuts, map_images, pool_workers
 from cp_measure.primitives.shapes import each_volume, feature_dicts, memory_key, native
 
 
@@ -211,18 +217,27 @@ def _radial_distribution_blocks(
         )
 
     # Groups are independent and the per-object kernel releases the GIL, so
-    # map_images runs a batch on threads.
+    # map_images runs a batch on threads. Fewer groups than threads would leave
+    # threads idle: each group's objects are then split into label ranges.
     measured: list = [{} for _ in volumes]
     grouped = list(groups.values())
-    for items, outs in zip(
-        grouped,
-        map_images(
-            one,
+    pixels = sum(volumes[i][0].size for items in grouped for i in items)
+    chunks = -(-pool_workers(max_workers, pixels) // len(grouped)) if grouped else 1
+    if chunks > 1:
+        results = _radial_chunked(
+            volumes,
             grouped,
+            scaled,
+            bin_count,
+            maximum_radius,
+            include_bin_number,
+            chunks=chunks,
             max_workers=max_workers,
-            pixels=sum(volumes[i][0].size for items in grouped for i in items),
-        ),
-    ):
+            pixels=pixels,
+        )
+    else:
+        results = map_images(one, grouped, max_workers=max_workers, pixels=pixels)
+    for items, outs in zip(grouped, results):
         for i, out in zip(items, outs):
             measured[i] = out
     return unwrap(measured)
@@ -267,6 +282,80 @@ def _radial_measure(
 ) -> list:
     """The ``(names, values)`` result of each channel image measured with
     ``labels_zyx``."""
+    results, kernel_args = _radial_prepare(
+        labels_zyx, channels, scaled, bin_count, maximum_radius, include_bin_number
+    )
+    if kernel_args is None:
+        return results
+    return _radial_finish(
+        channels, kernel_args, radial_all(*kernel_args), include_bin_number
+    )
+
+
+def _radial_chunked(
+    volumes,
+    grouped,
+    scaled,
+    bin_count,
+    maximum_radius,
+    include_bin_number,
+    *,
+    chunks,
+    max_workers,
+    pixels,
+) -> list:
+    """:func:`_radial_measure` of each group of entries of ``volumes``, with the
+    group's objects split into up to ``chunks`` label ranges of about equal pixel
+    count and one pool task per (group, range). A group's kernel inputs, bounding
+    boxes and outputs are built once, before its ranges run; a range writes only its
+    own objects' rows, so the results equal :func:`_radial_measure`'s."""
+
+    def prepare(items):
+        results, args = _radial_prepare(
+            volumes[items[0]][0],
+            [volumes[i][1] for i in items],
+            scaled,
+            bin_count,
+            maximum_radius,
+            include_bin_number,
+        )
+        if args is None:
+            return results, None, None, None
+        labels, pix, n, _, bins, _ = args
+        return None, args, radial_boxes(labels, n), radial_outputs(len(pix), n, bins)
+
+    kw = {"max_workers": max_workers, "pixels": pixels}
+    prepared = map_images(prepare, grouped, **kw)
+    tasks = [
+        (g, lo, hi)
+        for g, (_, args, boxes, _) in enumerate(prepared)
+        if args is not None
+        for lo, hi in itertools.pairwise(chunk_cuts(boxes[4], chunks))
+    ]
+
+    def measure(task):
+        g, lo, hi = task
+        _, (labels, pix, _, scaled, bins, radius), boxes, out = prepared[g]
+        radial_objects(labels, pix, boxes, lo, hi, scaled, bins, radius, out)
+
+    map_images(measure, tasks, **kw)
+
+    def finish(g):
+        results, args, _, out = prepared[g]
+        if args is None:
+            return results
+        channels = [volumes[i][1] for i in grouped[g]]
+        return _radial_finish(channels, args, out, include_bin_number)
+
+    return map_images(finish, range(len(grouped)), **kw)
+
+
+def _radial_prepare(
+    labels_zyx, channels, scaled, bin_count, maximum_radius, include_bin_number
+):
+    """Validate the options and return ``(results, None)`` when no object needs the
+    kernel, else ``(None, args)`` with ``args`` the inputs of :func:`radial_all`:
+    ``(labels, pixels, n, scaled, bin_count, radius)``."""
     # Validate before the empty-image path and allocation. Unlike int(), index()
     # rejects fractional bin counts instead of silently changing the requested bins.
     bin_count = operator.index(bin_count)
@@ -279,7 +368,7 @@ def _radial_measure(
     n = int(labels.max()) if labels.size else 0
     names = _radial_names(bool(scaled), bin_count, bool(include_bin_number))
     if n == 0:  # no objects (fringe) -> empty array per key
-        return [{name: numpy.zeros(0) for name in names} for _ in channels]
+        return [{name: numpy.zeros(0) for name in names} for _ in channels], None
 
     # Fixed scalar types keep the cached kernel to one compiled signature; the
     # radius is unused (and may be None, as NumPy allows) when scaled.
@@ -298,7 +387,7 @@ def _radial_measure(
                 include_bin_number=include_bin_number,
             )
             for p in channels
-        ]
+        ], None
     # Per-channel (H, W) views, no (C, H, W) copy. numba has no float16, so widen it
     # exactly to float64 first (the kernel reads float64 either way); _pixel_tuple then
     # makes the channels one numba type (same-dtype views, or float64 copies for a
@@ -307,10 +396,17 @@ def _radial_measure(
         p[0].astype(numpy.float64) if p.dtype == numpy.float16 else p[0]
         for p in channels
     ]
-    pix_tuple = _pixel_tuple(chans)
-    frac_at_d, mean_frac, wedge_sums, wedge_counts, fallback = radial_all(
-        numpy.ascontiguousarray(native(labels)), pix_tuple, n, scaled, bin_count, radius
-    )
+    labels = numpy.ascontiguousarray(native(labels))
+    return None, (labels, _pixel_tuple(chans), n, scaled, bin_count, radius)
+
+
+def _radial_finish(channels, kernel_args, kernel_out, include_bin_number) -> list:
+    """The ``(names, values)`` result of each channel image from the
+    :func:`radial_all` inputs and outputs: objects the kernel flagged for the
+    fallback, ``RadialCV`` and the feature layout."""
+    labels, _, n, scaled, bin_count, radius = kernel_args
+    frac_at_d, mean_frac, wedge_sums, wedge_counts, fallback = kernel_out
+    names = _radial_names(scaled, bin_count, bool(include_bin_number))
     # A crop without background (an object filling its image-clipped box) gets
     # scipy's distance transform, whose result for that case differs.
     if fallback.any():
