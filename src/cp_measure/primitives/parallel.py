@@ -81,8 +81,9 @@ def map_images(
     use (see :func:`_usable_cpus`) and is
     capped at ``len(items)``, and at the size of the process's shared pool (an
     explicit value below 1 is rejected).
-    Without ``max_workers``, ``pixels`` (the batch's total pixel count) also caps
-    it at one worker per :data:`PIXELS_PER_WORKER`; one worker runs serially.
+    ``max_workers`` is an upper bound: ``pixels`` (the batch's total pixel count)
+    also caps the workers at one per :data:`PIXELS_PER_WORKER`; one worker runs
+    serially.
     A call from inside a pool task runs serially on that task's thread, so a full
     pool never waits on itself. Parallelism requires ``func`` to release the GIL
     during its heavy work.
@@ -90,7 +91,7 @@ def map_images(
     if max_workers is not None and max_workers < 1:
         raise ValueError("max_workers must be greater than 0")
     workers = max_workers if max_workers is not None else _usable_cpus()
-    if max_workers is None and pixels is not None:
+    if pixels is not None:
         workers = min(workers, max(1, pixels // PIXELS_PER_WORKER))
     if workers:
         workers = min(workers, len(items))

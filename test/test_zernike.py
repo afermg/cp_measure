@@ -12,6 +12,7 @@ from skimage.measure import label
 
 from conftest import ALL_OFF, assert_results_equal, onto_unit_disk, requires_numba
 from cp_measure import set_accelerator
+from cp_measure.primitives import parallel
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measureobjectintensitydistribution import (
     M_CATEGORY,
@@ -237,8 +238,9 @@ def test_default_boundary_keeps_more_pixels_than_legacy(accelerator, feature, sc
 @pytest.mark.parametrize("feature", FEATURES)
 @pytest.mark.parametrize("legacy_boundary", [False, True])
 def test_batch_items_are_independent_of_mode_and_each_other(
-    accelerator, feature, scene, legacy_boundary
+    accelerator, feature, scene, legacy_boundary, monkeypatch
 ):
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)  # threads for a tiny batch
     masks, pixels = scene
     other_pixels = pixels * 0.5
     for array in (masks, pixels, other_pixels):

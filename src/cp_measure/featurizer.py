@@ -319,12 +319,15 @@ def _featurize_batch(
     """
     n_ch = len(channels)
     block_forms = _block_forms()
-    # Every family takes max_workers (the NumPy ones ignore it). Unset here, a
-    # family's own max_workers (in its params) is kept.
-    bound = {} if max_workers is None else {"max_workers": max_workers}
 
+    # Every family takes max_workers (the NumPy ones ignore it). A family's own
+    # max_workers (in its params) applies within the call's budget.
     def call(func, *args, **params):
-        return func(*args, **{**params, **bound})
+        own = params.pop("max_workers", None)
+        budget = [w for w in (own, max_workers) if w is not None]
+        if budget:
+            params["max_workers"] = min(budget)
+        return func(*args, **params)
 
     batch_idx = range(image.shape[0])
     out: list[tuple[list[np.ndarray], list[tuple]]] = [([], []) for _ in batch_idx]
