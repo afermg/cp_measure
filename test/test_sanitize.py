@@ -5,7 +5,6 @@ import pytest
 from conftest import requires_numba
 
 import cp_measure
-from cp_measure import _sanitize
 from cp_measure._sanitize import sanitize, sanitize_masks
 from cp_measure.bulk import get_core_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
@@ -43,11 +42,9 @@ _M3D[3, 10:14, 10:14] = 9
         (np.array([[0, 2**63 + 9], [5, 0]], np.uint64), [1, 2], [5, 2**63 + 9]),
     ],
 )
-@pytest.mark.parametrize("numba_path", [True, False])
-def test_sanitize_relabels(mask, clean, ids, numba_path, monkeypatch):
-    # The numba kernel and the NumPy fallback (no numba, huge or non-native labels)
-    # must give the same result.
-    monkeypatch.setattr(_sanitize, "HAS_NUMBA", numba_path and _sanitize.HAS_NUMBA)
+def test_sanitize_relabels(mask, clean, ids, accelerator):
+    # Both backends relabel: a numba kernel, or the NumPy fallback that also
+    # covers huge and non-native labels.
     out, out_ids = sanitize_masks(mask)
     signed = mask.dtype == bool or mask.dtype.type is np.uint64
     assert out.dtype == (np.intp if signed else mask.dtype.newbyteorder("="))

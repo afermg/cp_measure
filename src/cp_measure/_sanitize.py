@@ -10,8 +10,6 @@ from typing import Callable
 import numpy
 from numpy.typing import NDArray
 
-from cp_measure._detect import HAS_NUMBA
-
 # Argument names that hold the label image across the ``get_*`` functions.
 _MASK_PARAMS = ("masks", "labels", "mask")
 
@@ -44,7 +42,14 @@ def sanitize_masks(
     # A presence table is faster than unique but needs a bounded range; fall back
     # for huge labels. Setting flags by label holds the GIL far shorter than bincount.
     small = mx <= masks.size
-    if small and HAS_NUMBA and masks.dtype != bool and masks.dtype.isnative:
+    from cp_measure import _ACCELERATOR
+
+    if (
+        _ACCELERATOR == "numba"
+        and small
+        and masks.dtype != bool
+        and masks.dtype.isnative
+    ):
         # One GIL-free kernel marks, ranks and rewrites; it writes nothing
         # when the labels are already 1..N.
         from cp_measure.primitives._segment_numba import relabel_by_table
