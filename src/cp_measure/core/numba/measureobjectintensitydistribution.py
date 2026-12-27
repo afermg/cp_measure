@@ -10,8 +10,9 @@ coordinates are numba kernels too. Batch handling is :func:`cp_measure.core.numb
 ``get_radial_distribution`` processes each object on its bounding-box crop,
 grown by one pixel and clipped to the image. It replaces the NumPy
 backend's geodesic distance with a numba chamfer geodesic plus centre and histogram/wedge
-reductions, fused into one per-crop kernel
-(:func:`cp_measure.core.numba._radial.radial_object`). The exact Euclidean
+reductions (:func:`cp_measure.core.numba._radial.radial_all`), with each object's
+centre, distances, bins and wedges computed once for all channels measured with
+its mask. The exact Euclidean
 distance transform is the bit-identical numba port in
 :mod:`cp_measure.primitives._edt_numba`, and ``RadialCV`` is
 :func:`cp_measure.core.numba._radial.radial_cv`, a port of the reference's ``numpy.ma``
@@ -200,7 +201,8 @@ def _radial_distribution_blocks(
     # each_volume also checks that labels and pixels match in shape and rank.
     volumes, unwrap = each_volume(labels, pixels)
     # Images that share a mask (the featurizer passes one mask per channel) are
-    # measured together, so each object's crop and distance transform are built once.
+    # measured together, so each object's centre, distances, bins and wedges are
+    # computed once.
     groups: dict = {}
     for i, (m, _, _) in enumerate(volumes):
         if m.shape[0] == 1:
