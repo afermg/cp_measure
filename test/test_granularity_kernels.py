@@ -210,16 +210,16 @@ def test_granularity_matches_reconstruction_cascade(monkeypatch, resampling):
         assert_same_bits(got[name], expected[name])
 
 
-@pytest.mark.parametrize("ng", [1, 4, 5, 17])
-def test_spectrum_sums_are_swept_in_blocks(monkeypatch, ng):
-    """Past the byte budget of the sweep array the steps are taken four at a time
-    (17 = 4 + 4 + 4 + 4 + 1), NaN pixels included. The budget is a constant of the
-    compiled kernel, so it is lowered for the kernel's Python body."""
-    monkeypatch.setattr(kernels, "_SWEEP_BYTES", 1)
+@pytest.mark.parametrize("ng, width", [(1, 1), (5, 1), (5, 3), (17, 4)])
+def test_spectrum_sums_are_swept_in_blocks(monkeypatch, ng, width):
+    """A byte budget below the whole sweep array takes the steps ``width`` at a
+    time (17 = 4 + 4 + 4 + 4 + 1), NaN pixels included. The budget is a constant of
+    the compiled kernel, so it is lowered for the kernel's Python body."""
     spectrum = getattr(kernels.spectrum_sums_2d, "py_func", kernels.spectrum_sums_2d)
     rng = numpy.random.default_rng(7)
     pixels = rng.integers(0, 6, (31, 29)).astype(numpy.float32)
     pixels[rng.random(pixels.shape) < 0.05] = numpy.nan
+    monkeypatch.setattr(kernels, "_SWEEP_BYTES", width * pixels.nbytes)
     tables = every_pixel_tables(pixels.size, rng)
     expected = cascade_sums(pixels, ng, *tables, geodesic_reconstruction)
     assert_same_bits(spectrum(pixels, ng, *tables), expected)

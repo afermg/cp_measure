@@ -344,10 +344,9 @@ def _pad_edge(a, r):
 
 _RADIX_BITS = 11
 # The spectrum steps are swept over the tree in blocks, on an array of one value per
-# pixel and step: every step at once while that array fits ``_SWEEP_BYTES``, and
-# ``_MIN_SWEEP_STEPS`` at a time past it (see :func:`spectrum_sums_2d`).
+# pixel and step: as many steps at once as fit ``_SWEEP_BYTES``, and one at a time
+# past it (see :func:`spectrum_sums_2d`).
 _SWEEP_BYTES = 64 << 20
-_MIN_SWEEP_STEPS = 4
 
 
 @njit(cache=True, nogil=True)
@@ -573,12 +572,11 @@ def spectrum_sums_2d(pixels, ng, starts, cells, values):
     label's products are added in table order, so the sums are the same floats. A
     NaN pixel stays NaN and passes nothing on.
 
-    The sweeps take ``width`` steps at a time on an ``(N, width)`` array: every step
-    while that fits ``_SWEEP_BYTES``, else ``_MIN_SWEEP_STEPS`` of them, which trades
-    memory for time. Measured on a 4,096 x 4,096 float32 working image, four steps
-    at a time take two thirds to three quarters of the time of single steps, and the
-    peak memory of the call rises from about 33 to about 49 bytes per pixel (from 49
-    to 73 for float64).
+    The sweeps take ``width`` steps at a time on an ``(N, width)`` array: as many as
+    fit ``_SWEEP_BYTES``, and one at a time for larger images. That bounds the
+    sweep array, so a large image needs no more memory than a reconstruction per
+    step did (about 33 bytes per pixel for float32 and 49 for float64, measured on
+    a 4,096 x 4,096 working image).
     """
     H, W = pixels.shape
     N = H * W
@@ -592,7 +590,7 @@ def spectrum_sums_2d(pixels, ng, starts, cells, values):
     row_of = np.empty(cells.size, np.int32)  # the rank of each readback cell
     for j in range(cells.size):
         row_of[j] = rank[cells[j]]
-    width = min(ng, max(_MIN_SWEEP_STEPS, _SWEEP_BYTES // (N * pixels.itemsize)))
+    width = min(ng, max(1, _SWEEP_BYTES // (N * pixels.itemsize)))
     rows = np.empty((N, width), pixels.dtype)
     acc = np.empty(width)
     eroded = np.empty((H, W), pixels.dtype)
