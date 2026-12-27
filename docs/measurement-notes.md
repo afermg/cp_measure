@@ -132,8 +132,8 @@ how the results can differ. Runtime depends on the workload and on `scale_max`
 in both backends, because `Fast` and `Accurate` test up to one threshold per
 grid level. The test field was one synthetic 1,080 px image with 300 cells and float32
 pixels, with two channels of median per-object Pearson 0.75, run on an Apple M1
-Pro. At `scale_max=65535` the Numba backend took 34 ms for `Faster`, 154 ms for
-`Fast` and 320 ms for `Accurate`, and at `scale_max=255` it took 27, 49 and
+Pro. At `scale_max=65535` the Numba backend took 23 ms for `Faster`, 152 ms for
+`Fast` and 301 ms for `Accurate`, and at `scale_max=255` it took 23, 50 and
 149 ms. The NumPy backend took 0.15, 3.3 and 13 s at `scale_max=65535`, and
 0.12, 0.12 and 0.22 s at `scale_max=255`.
 
@@ -532,23 +532,29 @@ further workloads show large numerical discrepancies, a speed penalty, or no
 useful speedup from keeping these steps in Numba. This setting neither removes
 SciPy as a dependency nor disables unrelated exceptional-case reference fallbacks.
 
-The fused searches share #167's exact positive-slope entry calculation: a
-pixel joins the sorted background at the first representable threshold that
-satisfies the original strict comparisons. For positive slopes, Bisection
-answers its steps from a grid over each object's own entry steps (binned so it
-has at most one row per pixel) for objects with at least 64 pixels and an
-acquisition scale up to 2**20; other objects use its one-pass moment scan. The
-float32-rounded thresholds of the image-wide CellProfiler recipe need
-full-scale tables, so there the grid needs at least 32768 pixels and an
-acquisition scale small enough relative to the object's size.
-Sorting ordinary objects slowed Faster mode relative to the fused scan in
-matched tests, so that #167 dispatch is deliberately not carried over.
-Long linear searches retain
+For positive slopes, Bisection sorts each object of at least 64 pixels once
+into coarse bins, about one bin per two pixels, ordered by the step at which a
+pixel enters the background. The sort keeps an index into the pixels, not a
+copy of them. It allocates 8 bytes per pixel of the object and keeps 4 of them
+until the object's search ends. The scratch does not depend on the acquisition
+scale, so the bins serve every scale. At each step, the pixels in bins below both
+thresholds' bins are background and the pixels in bins above both are not.
+Only the pixels of the bins in between take the original strict comparisons, so
+the bins themselves decide no pixel and each step's count is exact. The
+float32-rounded thresholds of the image-wide CellProfiler recipe therefore use
+the same search. A step's correlation is computed from floating-point sums over
+the bins. When the correlation is within the reduction-error bound of zero, the
+original pass over the object decides the step, as on the other paths. Other
+objects use the one-pass moment scan. The full sort of #167 slowed Faster mode relative
+to the fused scan in matched tests, so that dispatch is not carried over.
+Long linear searches keep #167's exact positive-slope entry calculation, where
+a pixel joins the sorted background at the first representable threshold that
+satisfies the original strict comparisons, and they retain
 their delayed sort and guarded negative-slope sweep. All paths use the same
 rounding guard, mode-specific cutoffs and `scipy_ties` replay policy; acceleration
-does not change the policy or introduce image-wide thresholds. Sorted scratch
-is capped at 2^22 pixels and grid scratch at scale 2^20; larger inputs scan when
-neither bounded path is eligible. Dispatch constants are frozen in Numba's
+does not change the policy or introduce image-wide thresholds. The sorted
+scratch of the linear searches is capped at 2^22 pixels, and larger objects
+scan. Dispatch constants are frozen in Numba's
 compiled kernels, not runtime tuning parameters.
 
 Both backends apply the same per-object normalization canonicalization before

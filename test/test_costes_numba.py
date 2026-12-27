@@ -77,9 +77,9 @@ def undefined_case(case):
         a[:] = b[:] = 0
     elif case == "constant":
         a[:] = 0.1
-    elif case == "tiny":
+    elif case in ("tiny", "single"):
         masks[:] = 0
-        masks[0, :2] = 1
+        masks[0, : 2 if case == "tiny" else 1] = 1
     elif case in ("nan", "inf"):
         a[0, 1] = np.nan if case == "nan" else np.inf
     elif case == "covariance":
@@ -106,6 +106,7 @@ def undefined_case(case):
         "zero",
         "constant",
         "tiny",
+        "single",
         "nan",
         "inf",
         "covariance",
@@ -389,7 +390,7 @@ def test_compiled_fit_stays_compiled_under_other_errstates(monkeypatch, policy):
 
 
 def test_correlated_objects_match_numpy():
-    """Correlated channels take the grid search, down to steps with at most two
+    """Correlated channels take the binned search, down to steps with at most two
     background pixels."""
     rng = np.random.default_rng(57127)
     masks = [np.zeros((24, 24), np.int32) for _ in range(2)]
