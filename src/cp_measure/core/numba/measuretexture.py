@@ -2,26 +2,39 @@
 
 Drop-in for :func:`cp_measure.core.measuretexture.get_texture`, which documents
 what the measurement is. This backend computes the co-occurrence matrices and
-features with one fused Numba kernel per object,
-:func:`cp_measure.core.numba._texture.haralick_object`.
+features with one Numba kernel per image,
+:func:`cp_measure.core.numba._texture.haralick_all`.
 
-Host preparation and output packing are the numpy backend's ``_prep_levels``/``_haralick_block``,
+Validation and output packing are the numpy backend's ``_prep_pixels``/``_haralick_block``,
 so both backends resolve dimensionality and name their features identically.
 Values agree with mahotas to ~1e-5 relative — see ``_texture`` for the two
 expressions where they differ, and why.
 """
 
 import numpy
+import skimage.util
 from numpy.typing import NDArray
 
 from cp_measure.core.measuretexture import (
     _empty_pair_value,
     _haralick_block,
-    _prep_levels,
+    _prep_pixels,
+    _rescale_levels,
 )
-from cp_measure.core.numba._texture import DELTAS_2D, DELTAS_3D, haralick_all
+from cp_measure.core.numba._texture import (
+    DELTAS_2D,
+    DELTAS_3D,
+    haralick_all,
+    object_runs,
+    quantise,
+)
 from cp_measure.primitives.parallel import map_images
-from cp_measure.primitives.shapes import _reject_ragged, feature_dicts, native
+from cp_measure.primitives.shapes import (
+    _reject_ragged,
+    feature_dicts,
+    memory_key,
+    native,
+)
 
 
 def get_texture(
@@ -72,14 +85,28 @@ def _texture_blocks(masks, pixels, scale=3, gray_levels=256, empty_pair_policy="
     if len(masks) == 0:
         raise ValueError("a batch must contain at least one image")
 
+    # The label scan depends on the mask alone and the featurizer passes one mask
+    # for every channel, so each distinct mask is scanned once.
+    masks = [numpy.asarray(m) for m in masks]
+    distinct = {memory_key(m): m for m in masks}
+    total = sum(m.size for m in distinct.values())
+    runs = dict(
+        zip(distinct, map_images(_label_runs, list(distinct.values()), pixels=total))
+    )
+
     def one(item):
         mask, image = item
         return _texture_image(
-            numpy.asarray(mask), numpy.asarray(image), scale, gray_levels, empty_value
+            mask,
+            numpy.asarray(image),
+            scale,
+            gray_levels,
+            empty_value,
+            runs[memory_key(mask)],
         )
 
-    # Images are independent and the Haralick kernel releases the GIL, so
-    # map_images runs a batch on threads.
+    # Images are independent and the kernels release the GIL, so map_images runs
+    # a batch on threads.
     return map_images(
         one,
         list(zip(masks, pixels)),
@@ -93,17 +120,44 @@ def _texture_image(
     scale: int,
     gray_levels: int,
     empty_value: float,
+    runs: tuple | None = None,
 ) -> tuple[tuple[str, ...], NDArray[numpy.floating]]:
-    levels, n_directions = _prep_levels(masks, pixels, scale, gray_levels)
+    """One image's block; ``runs`` is its mask's :func:`_label_runs`, if a batch
+    has found them already."""
+    pixels, n_directions = _prep_pixels(masks, pixels, scale, gray_levels)
+    levels = _grey_levels(pixels)
+    if gray_levels != 256:  # the rescaling is fixed, so a table of it serves
+        table = _rescale_levels(numpy.arange(256, dtype=numpy.uint8), gray_levels)
+        levels = table[levels]
+    if runs is None:
+        runs = _label_runs(masks)
     deltas = DELTAS_2D if n_directions == 4 else DELTAS_3D
-    offsets = numpy.ascontiguousarray(scale * deltas)
-    labels = native(masks)
-    if labels.ndim == 2:  # the kernel always takes (Z, Y, X)
-        labels, levels = labels[numpy.newaxis], levels[numpy.newaxis]
+    if levels.ndim == 2:  # the kernel always takes (Z, Y, X)
+        levels = levels[numpy.newaxis]
     features = haralick_all(
-        numpy.ascontiguousarray(labels),
         numpy.ascontiguousarray(levels),
-        offsets,
+        *runs,
+        numpy.ascontiguousarray(scale * deltas),
         empty_value,
     )
     return _haralick_block(features, scale, gray_levels)
+
+
+def _grey_levels(pixels):
+    """``skimage.util.img_as_ubyte(pixels)``. Unlike the numpy backend's
+    ``_prep_levels`` the levels are not zeroed outside the objects: the Haralick
+    kernel reads an object's own pixels only."""
+    if pixels.dtype.type in (numpy.float32, numpy.float64):
+        levels = numpy.empty(pixels.shape, numpy.uint8)
+        if quantise(numpy.ravel(native(pixels)), levels.reshape(-1)):
+            return levels
+    # Every other dtype, and the images img_as_ubyte raises or warns about.
+    return skimage.util.img_as_ubyte(pixels)
+
+
+def _label_runs(masks):
+    """:func:`object_runs` of a 2D or 3D label image."""
+    labels = native(masks)
+    if labels.ndim == 2:  # the kernel always takes (Z, Y, X)
+        labels = labels[numpy.newaxis]
+    return object_runs(numpy.ascontiguousarray(labels))

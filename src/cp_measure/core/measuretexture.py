@@ -179,6 +179,17 @@ def _prep_levels(masks, pixels, scale, gray_levels):
     """Validate, then return the image as ``uint8`` grey levels
     ``0..gray_levels - 1``, zero outside the objects, and the direction count
     (4 in 2D, 13 in 3D)."""
+    pixels, n_directions = _prep_pixels(masks, pixels, scale, gray_levels)
+    pixels = skimage.util.img_as_ubyte(pixels, force_copy=True)
+    pixels[~masks.astype(bool)] = 0
+    if gray_levels != 256:
+        pixels = _rescale_levels(pixels, gray_levels)
+    return pixels, n_directions
+
+
+def _prep_pixels(masks, pixels, scale, gray_levels):
+    """Validate, then return the image, an integer one scaled to ``[0, 1]`` by
+    its dtype's range, and the direction count (4 in 2D, 13 in 3D)."""
     if scale < 1:
         raise ValueError(f"scale must be at least 1 pixel, got {scale}")
     if not 2 <= gray_levels <= 256:  # the levels are stored as uint8
@@ -199,13 +210,14 @@ def _prep_levels(masks, pixels, scale, gray_levels):
             float(info.max) - info.min,
             dtype=numpy.float32,
         )
-    pixels = skimage.util.img_as_ubyte(pixels, force_copy=True)
-    pixels[~masks.astype(bool)] = 0
-    if gray_levels != 256:
-        pixels = skimage.exposure.rescale_intensity(
-            pixels, in_range=(0, 255), out_range=(0, gray_levels - 1)
-        ).astype(numpy.uint8)
     return pixels, n_directions
+
+
+def _rescale_levels(levels, gray_levels):
+    """``uint8`` grey levels ``0..255`` as levels ``0..gray_levels - 1``."""
+    return skimage.exposure.rescale_intensity(
+        levels, in_range=(0, 255), out_range=(0, gray_levels - 1)
+    ).astype(numpy.uint8)
 
 
 @functools.cache
