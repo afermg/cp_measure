@@ -9,7 +9,7 @@ import pytest
 import scipy.ndimage
 import skimage.morphology
 
-from conftest import ALL_OFF, assert_results_equal, requires_numba
+from conftest import ALL_OFF, assert_results_equal, forbid, requires_numba
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measuregranularity import get_granularity as numpy_granularity
@@ -569,3 +569,73 @@ def test_numba_mixed_dtype_batch_uses_common_precision(precision):
         # The float32 item is measured in float64, unlike a call on its own.
         alone = granularity(mask, first, **params)
         assert any(not numpy.array_equal(batch[0][k], alone[k]) for k in alone)
+
+
+def _direct_masks():
+    """Three 53 x 50 masks: objects on every border, two one-pixel objects (one in
+    the last corner), a label in two patches and an absent label; one object
+    covering the image; no objects."""
+    objects = numpy.zeros((53, 50), numpy.int32)
+    objects[0:9, 0:12] = 1
+    objects[20:31, 38:50] = 2
+    objects[44:53, 10:30] = 3
+    objects[15, 15] = 4
+    objects[52, 49] = 5
+    objects[12:18, 20:26] = objects[35:40, 2:8] = 6
+    objects[25:35, 12:30] = 8
+    return [objects, numpy.ones_like(objects), numpy.zeros_like(objects)]
+
+
+def _direct_image(kind):
+    """A 53 x 50 image, a size that no subsampling here divides; object 3 of
+    :func:`_direct_masks` has no signal."""
+    rng = numpy.random.default_rng(5)
+    texture = scipy.ndimage.gaussian_filter(rng.random((53, 50)), 1)
+    texture += 0.5 * rng.random(texture.shape)
+    texture[44:53, 8:32] = 0
+    if kind == "float64":
+        return texture
+    if kind == "uint16-derived":  # as featurize scales uint16 images
+        raw = (30000 * texture).astype(numpy.uint16)
+        return raw.astype(numpy.float32) / numpy.float32(65535)
+    pixels = texture.astype(numpy.float32)
+    if kind in ("constant", "zero"):
+        pixels[:] = 0.25 if kind == "constant" else 0
+    elif kind != "float32":
+        pixels[30, 3] = float(kind)
+    return pixels
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(),
+        dict(resampling="cellprofiler", zero_signal_policy="epsilon_floor"),
+        dict(resampling="cellprofiler", subsample_size=0.3, image_sample_size=0.4),
+        dict(
+            zero_signal_policy="epsilon_floor",
+            subsample_size=0.5,
+            image_sample_size=1.0,
+            element_size=1,
+            granular_spectrum_length=7,
+        ),
+        dict(subsample_size=1.0, image_sample_size=0.5, element_size=3),
+    ],
+    ids=["defaults", "matched", "cellprofiler-0.3", "floor-0.5", "no-subsampling"],
+)
+@pytest.mark.parametrize(
+    "kind", ["float32", "float64", "uint16-derived", "constant", "zero", "nan", "inf"]
+)
+def test_numba_direct_readback_matches_numpy_bit_for_bit(kind, options, monkeypatch):
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    masks, pixels = _direct_masks(), _direct_image(kind)
+    params = dict(element_size=2, granular_spectrum_length=4, readback="direct")
+    params.update(options)
+    expected = [numpy_granularity(mask, pixels, **params) for mask in masks]
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    got = granularity(masks, [pixels] * len(masks), **params)
+    for result, reference in zip(got, expected, strict=True):
+        assert_results_equal(result, reference)

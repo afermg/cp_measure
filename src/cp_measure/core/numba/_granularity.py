@@ -615,6 +615,78 @@ def _spectrum_values(sums, steps, counts, epsilon_floor):
     return out
 
 
+@njit(cache=True, nogil=True)
+def spectrum_steps_2d(pixels, ng):
+    """The reconstruction of every spectrum step, ``(ng, H, W)`` in ``pixels``'
+    dtype, in one GIL-free call: the steps of :func:`spectrum_sums_2d`, kept for
+    :func:`granularity_spectrum_direct_2d` instead of read back. Erosion and
+    reconstruction only select values of ``pixels``, so its dtype holds them
+    exactly; it is the dtype ``skimage.morphology.reconstruction`` returns."""
+    H, W = pixels.shape
+    out = np.empty((ng, H, W), pixels.dtype)
+    if ng == 0:
+        return out
+    ero = _plus_reduce(_pad_edge(pixels, 1), H, W, False)
+    rec = reconstruction_by_dilation_2d(ero, pixels)
+    out[0] = rec
+    for g in range(1, ng):
+        ero = _plus_reduce(_pad_edge(ero, 1), H, W, False)
+        rec = reconstruction_by_dilation_2d(ero, rec)
+        out[g] = rec
+    return out
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
+def granularity_spectrum_direct_2d(
+    steps, mask, n, orig_pixels, scale_y, scale_x, clamp=False, epsilon_floor=False
+):
+    """Granularity values ``(ng, n)`` for labels ``1..n`` with the baseline's
+    ``readback="direct"``, in one GIL-free pass over ``mask``.
+
+    The baseline restores each step reconstruction (``steps``, from
+    :func:`spectrum_steps_2d`) to ``mask``'s shape with ``map_coordinates(step,
+    (y * scale_y, x * scale_x), order=1)``, whose output keeps the step's dtype,
+    and takes its ``scipy.ndimage.mean``. Here every object pixel is interpolated
+    with the arithmetic of :func:`bilinear_resample_2d`, rounded to that dtype and
+    added to its label's sum in raster order, as ``bincount`` adds it, so the
+    values are the baseline's bit for bit. Samples outside the grid are 0, and
+    ``clamp`` is as in :func:`_coordinate`. The start means and the assembly are
+    those of :func:`granularity_spectrum_2d`.
+    """
+    ng, H, W = steps.shape
+    Y, X = mask.shape
+    x0 = np.empty(X, np.int64)
+    x1 = np.empty(X, np.int64)
+    wx0 = np.empty(X)
+    wx1 = np.empty(X)
+    for x in range(X):
+        x0[x], x1[x], wx0[x], wx1[x] = _order1_taps(
+            _coordinate(x, scale_x, W, clamp), W
+        )
+    counts = np.zeros(n)
+    sums = np.zeros((n + 1, ng))  # one label's steps side by side
+    for y in range(Y):
+        y0, y1, wy0, wy1 = _order1_taps(_coordinate(y, scale_y, H, clamp), H)
+        for x in range(X):
+            lab = mask[y, x]
+            if lab <= 0:
+                continue
+            counts[lab - 1] += 1
+            xa, xb, wa, wb = x0[x], x1[x], wx0[x], wx1[x]
+            if y0 < 0 or xa < 0:
+                continue
+            for g in range(ng):
+                acc = 0.0
+                acc += np.float64(steps[g, y0, xa]) * wy0 * wa
+                acc += np.float64(steps[g, y0, xb]) * wy0 * wb
+                acc += np.float64(steps[g, y1, xa]) * wy1 * wa
+                acc += np.float64(steps[g, y1, xb]) * wy1 * wb
+                sums[lab, g] += np.float64(steps.dtype.type(acc))
+    return _spectrum_values(
+        label_sums(mask, orig_pixels, n), sums.T, counts, epsilon_floor
+    )
+
+
 # --- 3D ------------------------------------------------------------------------
 # The same morphology one dimension up: ``ball`` footprints instead of ``disk``,
 # 6-connectivity instead of 4. The per-object means follow the baseline's 3D
