@@ -18,7 +18,6 @@ from conftest import (
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measureobjectintensitydistribution import (
-    _NEIGHBORS,
     _center_distances,
     get_radial_distribution as numpy_radial,
 )
@@ -509,7 +508,8 @@ def plain_radial(labels, pixels, scaled, bin_count, maximum_radius):
         mask = labels == k + 1
         d_to_edge = scipy.ndimage.distance_transform_edt(mask)
         ci, cj = np.unravel_index(np.argmax(d_to_edge), mask.shape)
-        steps = MCP_Geometric(np.where(mask, 1.0, np.inf), offsets=_NEIGHBORS)
+        # 8-connected steps of 1 and sqrt(2) within the mask, as the NumPy backend
+        steps = MCP_Geometric(np.where(mask, 1.0, np.inf))
         d_from_centre = steps.find_costs([(ci, cj)])[0]
         hist, number = np.zeros((2, nb))
         sums, counts = np.zeros((2, nb, 8))
@@ -523,7 +523,7 @@ def plain_radial(labels, pixels, scaled, bin_count, maximum_radius):
             sums[b, wedge] += pixels[i, j]
             counts[b, wedge] += 1
         with np.errstate(invalid="ignore"):
-            frac_at_d[k] = hist / sum(hist)
+            frac_at_d[k] = hist / sum(hist)  # built-in sum: left to right
             mean_frac[k] = frac_at_d[k] / (number / number.sum() + np.finfo(float).eps)
             means = np.ma.MaskedArray(sums / counts, counts == 0)
             cv = np.std(means, 1) / np.mean(means, 1)
@@ -532,6 +532,8 @@ def plain_radial(labels, pixels, scaled, bin_count, maximum_radius):
     return frac_at_d, mean_frac, radial_cv
 
 
+# Run as Python, the kernel's ``.sum()`` is NumPy's pairwise sum, whose last bits
+# differ from the compiled left-to-right sum from 8 bins on.
 @requires_jit
 @requires_numba
 @pytest.mark.parametrize("scaled", [True, False])

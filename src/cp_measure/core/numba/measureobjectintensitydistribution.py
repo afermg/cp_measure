@@ -12,9 +12,8 @@ grown by one pixel and clipped to the image. It replaces the NumPy
 backend's geodesic distance with a numba chamfer geodesic plus centre and histogram/wedge
 reductions (:func:`cp_measure.core.numba._radial.radial_all`), with each object's
 centre, distances, bins and wedges computed once for all channels measured with
-its mask. The exact Euclidean
-distance transform is the bit-identical numba port in
-:mod:`cp_measure.primitives._edt_numba`, and ``RadialCV`` is
+its mask. The exact Euclidean distance transform is the bit-identical numba port
+in :mod:`cp_measure.primitives._edt_numba`, and ``RadialCV`` is
 :func:`cp_measure.core.numba._radial.radial_cv`, a port of the reference's ``numpy.ma``
 expression with identical results, run per image on the batch threads. When a
 call has fewer 2D images than threads, each image's objects are split into label

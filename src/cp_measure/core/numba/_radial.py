@@ -50,8 +50,9 @@ def geodesic_chamfer_fifo(dist, stride, seed, queue, queued):
     The order of the visits cannot change a bit of the result. On the pixels the
     seed reaches, the final distances solve ``d[v] = min(fl(d[u] + w))`` over the
     neighbours ``u`` of ``v``, with ``d[seed] = 0``. A rounded step ``fl(d[u] + w)``
-    grows with ``d[u]`` and exceeds it, so the only solution is each pixel's
-    smallest rounded path length. This is also why the result is bit-exact to
+    never decreases when ``d[u]`` grows and always exceeds ``d[u]``, so the only
+    solution is each pixel's smallest path length, summed with rounding from the
+    seed outwards. This is also why the result is bit-exact to
     ``centrosome.propagate.propagate(zeros, seed, mask, 1)``.
     """
     cap = len(queue)
