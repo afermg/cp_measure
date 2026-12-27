@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import scipy.ndimage
 import skimage.measure
+import skimage.segmentation
 from conftest import assert_results_equal, record_warnings, requires_numba
 
 import cp_measure
@@ -65,6 +66,11 @@ def _scene(name):
         return _disks(128, [(cy, cx, rng.integers(40, 160)) for cy, cx in centers])
     if name == "speckle":
         return np.random.default_rng(78).integers(0, 4, (40, 40), dtype=np.int32)
+    if name == "noise":
+        # No pixel shares a label with its row neighbours: every pixel is a run of its
+        # own, every object is in fragments and touches every border.
+        noise = np.random.default_rng(5).integers(1, 4, (24, 31))
+        return (noise + 3 * (np.arange(31) % 2)).astype(np.int32)
     masks = np.zeros((64, 64), np.int32)
     if name == "edge_touching":
         masks[0:20, 0:20] = 1
@@ -87,6 +93,19 @@ def _scene(name):
         masks[20:34, 20:34] = 2
         masks[23:31, 23:31] = 0
         masks[25:29, 25:29] = 3
+    elif name == "split":
+        # Sparse labels. Label 3 is in three parts, with rows and columns of its box
+        # that it does not touch and notches in the box's first and last row; label 7
+        # is a ring open to one side (rows in two runs, no hole); label 9 has 60
+        # pixels whose two middle radii differ.
+        masks[4:9, 4:12] = 3
+        masks[14:20, 6:9] = 3
+        masks[14:20, 20:30] = 3
+        masks[4, 6:8] = masks[19, 23:26] = 0
+        masks[30:50, 30:50] = 7
+        masks[34:46, 34:46] = 0
+        masks[39:41, 46:50] = 0
+        masks[55:60, 2:14] = 9
     elif name == "mixed":
         # A 1-px object, 1-px lines in three directions, an off-grid disk, an
         # L-shape and boxes touching every image border.
@@ -185,10 +204,86 @@ def _assert_matches_regionprops(got, masks, rtol=1e-12):
 _SCENES = ["squares", "disk", "edge_touching", "degenerate", "ring", "holes"]
 
 
-@pytest.mark.parametrize("scene", [*_SCENES, "irregular", "speckle", "mixed", "empty"])
+_MORE_SCENES = ["irregular", "speckle", "noise", "split", "mixed", "empty"]
+
+
+@pytest.mark.parametrize("scene", [*_SCENES, *_MORE_SCENES])
 def test_2d_matches_regionprops(sizeshape, scene):
     masks = _scene(scene)
     _assert_matches_regionprops(sizeshape(masks, None), masks)
+
+
+# Columns both backends take from integers or sum in the same order. The others differ
+# by the order of a float sum (skimage's, BLAS's) and are compared with regionprops above.
+_SAME_ON_BOTH_BACKENDS = [
+    "Area", "BoundingBoxArea", "ConvexArea", "EquivalentDiameter", "Center_X",
+    "Center_Y", "BoundingBoxMinimum_X", "BoundingBoxMaximum_X", "BoundingBoxMinimum_Y",
+    "BoundingBoxMaximum_Y", "Extent", "Solidity", "EulerNumber", "MaximumRadius",
+    "MeanRadius", "MedianRadius", "FilledArea",
+]  # fmt: skip
+
+
+def _serial_moments(mask, shift_r=0.0, shift_c=0.0):
+    """``sum y**p * x**q`` over one object's box mask as plain serial float sums, in
+    the order the numba backend keeps: x powers along a row, then weighted by the
+    row's y powers and added over rows."""
+    sums = np.zeros((4, 4))
+    for r in np.flatnonzero(mask.any(axis=1)):
+        x = np.flatnonzero(mask[r]) - shift_c
+        row_sums = [np.cumsum(v)[-1] for v in (x**0, x, x * x, x * x * x)]
+        y = r - shift_r
+        for p, y_pow in enumerate((1.0, y, y * y, y * y * y)):
+            for q in range(4):
+                sums[p, q] += y_pow * row_sums[q]
+    return sums
+
+
+def _assert_serial_moments(got, masks):
+    boxes = [box for box in scipy.ndimage.find_objects(masks) if box is not None]
+    for i, (label, box) in enumerate(zip(np.unique(masks[masks > 0]), boxes)):
+        mask = masks[box] == label
+        raw = _serial_moments(mask)
+        central = _serial_moments(mask, raw[1, 0] / raw[0, 0], raw[0, 1] / raw[0, 0])
+        for p, q in product(range(3), range(4)):
+            assert got[f"SpatialMoment_{p}_{q}"][i] == raw[p, q], (label, p, q)
+            assert got[f"CentralMoment_{p}_{q}"][i] == central[p, q], (label, p, q)
+
+
+@requires_numba
+@pytest.mark.parametrize("scene", [*_SCENES, *_MORE_SCENES])
+def test_numba_2d_matches_numpy_exactly(scene):
+    """The numba backend measures each object from its row runs. What the NumPy backend
+    measures exactly must come out bit for bit, and the moments as serial sums."""
+    masks = _scene(scene)
+    contiguous = skimage.segmentation.relabel_sequential(masks)[0]
+    expected = get_sizeshape_numpy(contiguous, None)
+    cp_measure.set_accelerator("numba")
+    measure = get_core_measurements(sanitize=False)["sizeshape"]
+    got = measure(masks, None, calculate_advanced=True)
+    assert_results_equal(
+        {key: got[key] for key in _SAME_ON_BOTH_BACKENDS},
+        {key: expected[key] for key in _SAME_ON_BOTH_BACKENDS},
+    )
+    _assert_serial_moments(got, masks)
+    default = measure(masks, None)
+    assert_results_equal(default, {key: got[key] for key in default})
+
+
+@requires_numba
+def test_numba_raw_moments_of_wide_objects_are_serial_sums():
+    """A row's sum of x**3 is an exact float only up to 2**53, a 13,777 px wide box.
+    Up to there the numba backend takes row sums from closed forms; past it they
+    would differ from the pixel-by-pixel sums, which round."""
+    widths = [13_777, 13_778, 30_000, 30_000]
+    masks = np.zeros((2 * len(widths) + 1, 30_002), np.int32)
+    for label, width in enumerate(widths, 1):
+        masks[2 * label - 1, 1 : width + 1] = label
+    masks[7, 100:200] = 0  # the last object's row is two runs
+    cp_measure.set_accelerator("numba")
+    measure = get_core_measurements(sanitize=False)["sizeshape"]
+    got = measure(masks, None, calculate_advanced=True)
+    _assert_serial_moments(got, masks)
+    assert got["SpatialMoment_0_3"][2] != (30_000 * 29_999 // 2) ** 2  # the closed form
 
 
 def test_orientation_at_90_degrees(sizeshape):

@@ -1,15 +1,16 @@
 """Numba 2D size/shape geometry.
 
-Accelerates convex hull construction and rasterization, label-aware perimeter/topology
-reductions, and a per-object bbox pass (bbox, centroid, filled area, Euclidean distance
-radii) that replaces regionprops and scipy's distance transform with bit-identical results.
+Reads the label image into row runs grouped by object, then takes every 2D measurement per
+object from its runs (bbox, centroid, filled area, Euclidean distance radii, convex hull
+area, perimeter, topology and moments), replacing regionprops and scipy's distance
+transform with bit-identical results.
 Spatial moments are summed in the NumPy backend's separable order (per row, then over
 rows) without the GIL; they match it to round-off, as BLAS may reorder the NumPy sums.
 Volumes use the NumPy backend, except for the convex volume (and so solidity), which
 :func:`convex_volume_3d` counts with skimage's rule in a numba kernel.
 """
 
-from typing import NamedTuple, cast
+from typing import cast
 
 import numba
 import numpy
@@ -29,315 +30,187 @@ from cp_measure.primitives._moments import (
 )
 
 
-class _Prep(NamedTuple):
-    """Label lookup and foreground counts shared by the geometry kernels."""
-
-    lut: NDArray[numpy.int64]
-    n: int
-    offsets: NDArray[numpy.int64]
-
-
 def _as_int64(labels: NDArray[numpy.integer]) -> NDArray[numpy.int64]:
     """Native-endian, C-contiguous int64 labels: the one signature the kernels compile for.
     No copy when ``labels`` already is."""
     return numpy.ascontiguousarray(labels, dtype=numpy.int64)
 
 
-def _foreground_prep(labels: NDArray[numpy.integer]) -> _Prep:
-    """One counting pass; geometry primitives also accept sparse positive labels."""
-    lut, n, offsets = _prep_kernel(_as_int64(labels).ravel())
-    return _Prep(lut, n, offsets)
+# --- Row runs --------------------------------------------------------------------------------
+# The label image is only read here, into row runs grouped by object. Every 2D measurement
+# below is taken from one object's runs, in its bounding-box frame, and from a small mask
+# painted from them.
 
 
 @numba.njit(cache=True, nogil=True)
-def _prep_kernel(flat):
-    """Count the foreground labels, then build a label -> object lookup (-1 if absent) and
-    the CSR offsets of each present label's pixel count, in ascending label order. Rejects
-    negative labels with ``numpy.bincount``'s error, as before."""
-    top = -1
-    for v in flat:
-        if v < 0:
-            raise ValueError("'list' argument must have no negative elements")
-        top = max(top, v)
-    counts = numpy.zeros(top + 1, numpy.int64)
-    for v in flat:
-        if v > 0:  # background is unused; counting it serializes on one counter
-            counts[v] += 1
-    lut = numpy.full(top + 1, -1, numpy.int64)
-    n = 0
-    for lab in range(1, top + 1):
-        if counts[lab] > 0:
-            lut[lab] = n
-            n += 1
-    offsets = numpy.zeros(n + 1, numpy.int64)
-    for lab in range(1, top + 1):
-        if counts[lab] > 0:
-            offsets[lut[lab] + 1] = offsets[lut[lab]] + counts[lab]
-    return lut, n, offsets
+def _row_runs(labels):
+    """Row runs of the positive labels, grouped by object in ascending label order and, within
+    an object, in raster order.
+
+    Returns ``(run_row, run_start, run_end, offsets)``: object ``o`` owns the runs
+    ``offsets[o]:offsets[o + 1]``, each covering columns ``run_start..run_end - 1`` of row
+    ``run_row``. One pass counts each label's runs and the next stores them at their place,
+    so the arrays hold exactly the image's runs. Rejects negative labels with
+    ``numpy.bincount``'s error, as before.
+    """
+    height, width = labels.shape
+    low = top = 0
+    for r in range(height):
+        for c in range(width):
+            if labels[r, c] < low:
+                low = labels[r, c]
+            if labels[r, c] > top:
+                top = labels[r, c]
+    if low < 0:
+        raise ValueError("'list' argument must have no negative elements")
+    cursor = numpy.zeros(top + 1, numpy.int64)  # per label: run count, then next slot
+    for pass_ in range(2):
+        if pass_ == 1:
+            present = numpy.flatnonzero(cursor)
+            offsets = numpy.zeros(present.size + 1, numpy.int64)
+            for o in range(present.size):
+                offsets[o + 1] = offsets[o] + cursor[present[o]]
+                cursor[present[o]] = offsets[o]
+            run_row = numpy.empty(offsets[-1], numpy.int64)
+            run_start = numpy.empty(offsets[-1], numpy.int64)
+            run_end = numpy.empty(offsets[-1], numpy.int64)
+        for r in range(height):
+            c = 0
+            while c < width:
+                lab = labels[r, c]
+                start = c
+                c += 1
+                while c < width and labels[r, c] == lab:
+                    c += 1
+                if lab > 0:
+                    if pass_ == 1:
+                        k = cursor[lab]
+                        run_row[k], run_start[k], run_end[k] = r, start, c
+                    cursor[lab] += 1
+    return run_row, run_start, run_end, offsets
 
 
 # --- Convex hull (area_convex / solidity) --------------------------------------------------
 # skimage's `area_convex` is the pixel count inside the convex hull of each object's pixels,
 # where each pixel contributes its 4 edge-midpoints (±0.5 "diamond" offsets) and the count comes
 # from `grid_points_in_poly`. We replace the per-region hull construction (scipy QHull) with a
-# fused numba monotone-chain over each object's BOUNDARY pixels (hull(boundary) ==
-# hull(object); ~6-17x fewer points), and the raster with an exact integer scanline count that
-# keeps skimage's pixel-inclusion convention (inside, vertex or edge). Coordinates are scaled x2
-# so offsets are integers and the hull is exact.
+# numba monotone-chain over the midpoints of each row's first and last pixel (no other pixel's
+# can be hull vertices), and the raster with an exact integer scanline count that keeps
+# skimage's pixel-inclusion convention (inside, vertex or edge). Coordinates are bbox-local and
+# scaled x2, so offsets are integers and the hull is exact.
 
 
 @numba.njit(cache=True, nogil=True)
-def _label_at(labels, r, c):
-    """``labels[r, c]``, or background (0) outside the image."""
-    height, width = labels.shape
-    if 0 <= r < height and 0 <= c < width:
-        return labels[r, c]
-    return 0
+def _convex_area(rows, starts, ends, height, width):
+    """``area_convex`` of one object from its runs in its ``height`` x ``width`` bbox frame.
 
-
-@numba.njit(cache=True, nogil=True)
-def _is_boundary(labels, r, c):
-    """Whether foreground pixel ``(r, c)`` has an 8-neighbour of a different label (or the
-    image edge)."""
-    lab = labels[r, c]
-    for d_row in range(-1, 2):
-        for d_col in range(-1, 2):
-            if _label_at(labels, r + d_row, c + d_col) != lab:
-                return True
-    return False
-
-
-@numba.njit(cache=True, nogil=True)
-def _boundary_points(labels, lut, n):
-    """Diamond hull points of every object's boundary pixels, grouped by object, plus each
-    object's bbox.
-
-    The convex hull of the boundary pixels equals the hull of the whole object (interior pixels
-    are never hull vertices), so this shrinks the hull input dramatically. Each boundary pixel
-    contributes its 4 edge-midpoints, x2-scaled to integers. Within an object, points are ordered
-    by offset (up, down, left, right) and then in raster order.
+    The hull points are collected line by line (a pixel row, or the half-row between two),
+    two per line, so they are already sorted for Andrew's monotone chain.
     """
-    height, width = labels.shape
-    m = 0
-    for r in range(height):
-        for c in range(width):
-            if labels[r, c] > 0 and _is_boundary(labels, r, c):
-                m += 1
-    rows = numpy.empty(m, numpy.int64)
-    cols = numpy.empty(m, numpy.int64)
-    obj = numpy.empty(m, numpy.int64)
-    k = 0
-    for r in range(height):
-        for c in range(width):
-            if labels[r, c] > 0 and _is_boundary(labels, r, c):
-                rows[k] = r
-                cols[k] = c
-                obj[k] = lut[labels[r, c]]
-                k += 1
-    # per-object bbox (extremes are boundary pixels, so this equals the full-object bbox)
-    rmin = numpy.full(n, 1 << 30, numpy.int64)
-    cmin = numpy.full(n, 1 << 30, numpy.int64)
-    rmax = numpy.full(n, -1, numpy.int64)
-    cmax = numpy.full(n, -1, numpy.int64)
-    for i in range(m):
-        o = obj[i]
-        rmin[o] = min(rmin[o], rows[i])
-        cmin[o] = min(cmin[o], cols[i])
-        rmax[o] = max(rmax[o], rows[i])
-        cmax[o] = max(cmax[o], cols[i])
-    px = numpy.empty(4 * m, numpy.int64)
-    py = numpy.empty(4 * m, numpy.int64)
-    obj4 = numpy.empty(4 * m, numpy.int64)
-    for i in range(m):
-        r2 = rows[i] * 2
-        c2 = cols[i] * 2
-        px[i], py[i] = r2 - 1, c2
-        px[m + i], py[m + i] = r2 + 1, c2
-        px[2 * m + i], py[2 * m + i] = r2, c2 - 1
-        px[3 * m + i], py[3 * m + i] = r2, c2 + 1
-        for t in range(4):
-            obj4[t * m + i] = obj[i]
-    order, grp = _group_by_object(obj4, n)
-    return px[order], py[order], grp, rmin, cmin, rmax, cmax
-
-
-@numba.njit(cache=True, nogil=True)
-def _hull_kernel(
-    px: NDArray[numpy.int64],
-    py: NDArray[numpy.int64],
-    offsets: NDArray[numpy.int64],
-    n: int,
-    stride: int,
-) -> tuple[NDArray[numpy.float64], NDArray[numpy.float64], NDArray[numpy.int64]]:
-    """Per-object convex hull (Andrew's monotone chain) over grouped integer points.
-
-    Points are the x2-scaled diamond-offset boundary points of each object, grouped by object via
-    ``offsets`` (CSR). Returns the hull vertices (divided back by 2) flat with per-object offsets.
-    """
-    total = px.shape[0]
-    out_x = numpy.empty(total, numpy.float64)
-    out_y = numpy.empty(total, numpy.float64)
-    hull_offsets = numpy.zeros(n + 1, numpy.int64)
-    cur = 0
-    for o in range(n):
-        start = offsets[o]
-        end = offsets[o + 1]
-        m = end - start
-        if m == 0:
-            hull_offsets[o + 1] = cur
+    # first and last column of each bbox row; -1 marks a row without pixels
+    first = numpy.full(height, -1, numpy.int64)
+    last = numpy.empty(height, numpy.int64)
+    for k in range(rows.size):
+        if first[rows[k]] < 0:
+            first[rows[k]] = starts[k]
+        last[rows[k]] = ends[k] - 1
+    ux = numpy.empty(6 * height, numpy.int64)
+    uy = numpy.empty(6 * height, numpy.int64)
+    u = 0
+    for i in range(height):
+        if first[i] < 0:
             continue
-        key = px[start:end] * stride + py[start:end]
-        order = numpy.argsort(key)
-        sx = px[start:end][order]
-        sy = py[start:end][order]
-        # dedup consecutive identical points (sorted -> duplicates are adjacent)
-        ux = numpy.empty(m, numpy.int64)
-        uy = numpy.empty(m, numpy.int64)
-        u = 0
-        for i in range(m):
-            if u == 0 or sx[i] != ux[u - 1] or sy[i] != uy[u - 1]:
-                ux[u] = sx[i]
-                uy[u] = sy[i]
+        lo, hi = first[i], last[i]
+        if i == 0 or first[i - 1] < 0:  # up midpoints, unless added with the row above
+            ux[u], uy[u] = 2 * i - 1, 2 * lo
+            u += 1
+            if hi != lo:
+                ux[u], uy[u] = 2 * i - 1, 2 * hi
                 u += 1
-        if u < 3:
-            for i in range(u):
-                out_x[cur] = ux[i] / 2.0
-                out_y[cur] = uy[i] / 2.0
-                cur += 1
-            hull_offsets[o + 1] = cur
-            continue
-        hx = numpy.empty(2 * u, numpy.int64)
-        hy = numpy.empty(2 * u, numpy.int64)
-        k = 0
-        for i in range(u):  # lower hull
-            while (
-                k >= 2
-                and (hx[k - 1] - hx[k - 2]) * (uy[i] - hy[k - 2])
-                - (hy[k - 1] - hy[k - 2]) * (ux[i] - hx[k - 2])
-                <= 0
-            ):
-                k -= 1
-            hx[k] = ux[i]
-            hy[k] = uy[i]
-            k += 1
-        lower_end = k + 1
-        for i in range(u - 2, -1, -1):  # upper hull
-            while (
-                k >= lower_end
-                and (hx[k - 1] - hx[k - 2]) * (uy[i] - hy[k - 2])
-                - (hy[k - 1] - hy[k - 2]) * (ux[i] - hx[k - 2])
-                <= 0
-            ):
-                k -= 1
-            hx[k] = ux[i]
-            hy[k] = uy[i]
-            k += 1
-        for i in range(k - 1):  # drop the repeated closing vertex
-            out_x[cur] = hx[i] / 2.0
-            out_y[cur] = hy[i] / 2.0
-            cur += 1
-        hull_offsets[o + 1] = cur
-    return out_x[:cur], out_y[:cur], hull_offsets
-
-
-def convex_area_2d(
-    labels: NDArray[numpy.integer], prep: _Prep | None = None
-) -> NDArray[numpy.floating]:
-    """Per-object ``area_convex`` (pixel count inside the convex hull), ordered by ascending
-    label. Matches ``skimage.measure.regionprops`` pixel counts. Reuses ``prep``'s ``lut``/``n``/
-    ``offsets`` when supplied."""
-    if prep is None:
-        prep = _foreground_prep(labels)
-    if prep.n == 0:
-        return numpy.zeros(0)
-    return _convex_area_kernel(_as_int64(labels), prep.lut, prep.n, prep.offsets)
+        ux[u], uy[u] = 2 * i, 2 * lo - 1
+        ux[u + 1], uy[u + 1] = 2 * i, 2 * hi + 1
+        u += 2
+        # down midpoints, on one line with the up midpoints of the row below
+        if i + 1 < height and first[i + 1] >= 0:
+            lo = min(lo, first[i + 1])
+            hi = max(hi, last[i + 1])
+        ux[u], uy[u] = 2 * i + 1, 2 * lo
+        u += 1
+        if hi != lo:
+            ux[u], uy[u] = 2 * i + 1, 2 * hi
+            u += 1
+    hx = numpy.empty(2 * u, numpy.int64)
+    hy = numpy.empty(2 * u, numpy.int64)
+    k = 0
+    for i in range(u):  # lower hull
+        while (
+            k >= 2
+            and (hx[k - 1] - hx[k - 2]) * (uy[i] - hy[k - 2])
+            - (hy[k - 1] - hy[k - 2]) * (ux[i] - hx[k - 2])
+            <= 0
+        ):
+            k -= 1
+        hx[k] = ux[i]
+        hy[k] = uy[i]
+        k += 1
+    lower_end = k + 1
+    for i in range(u - 2, -1, -1):  # upper hull
+        while (
+            k >= lower_end
+            and (hx[k - 1] - hx[k - 2]) * (uy[i] - hy[k - 2])
+            - (hy[k - 1] - hy[k - 2]) * (ux[i] - hx[k - 2])
+            <= 0
+        ):
+            k -= 1
+        hx[k] = ux[i]
+        hy[k] = uy[i]
+        k += 1
+    # drop the repeated closing vertex
+    return _hull_area(hx[: k - 1], hy[: k - 1], height, width)
 
 
 @numba.njit(cache=True, nogil=True)
-def _convex_area_kernel(labels, lut, n, offsets):
-    """Boundary points, hulls and their pixel counts for every object, in one GIL-free call."""
-    px, py, grp, rmin, cmin, rmax, cmax = _boundary_points(labels, lut, n)
-    stride = 4 * max(labels.shape[0], labels.shape[1]) + 10
-    hx, hy, hoff = _hull_kernel(px, py, grp, n, stride)
-    counts = (
-        offsets[1:] - offsets[:-1]
-    )  # full per-object pixel counts (degenerate hulls)
-    return _hull_areas(hx, hy, hoff, rmin, cmin, rmax, cmax, counts)
+def _hull_area(hx, hy, height, width):
+    """Grid-point count of the closed hull polygon with x2-scaled vertices ``(hx, hy)`` in a
+    ``height`` x ``width`` bbox, i.e. skimage's ``grid_points_in_poly(..., binarize=False) >= 1``
+    (inside, vertex or edge).
 
-
-@numba.njit(cache=True, nogil=True)
-def _group_by_object(obj, n):
-    """Stable counting sort by object: the order of ``argsort(obj, kind="stable")``,
-    plus the CSR offsets of each object's group."""
-    grp = numpy.zeros(n + 1, numpy.int64)
-    for o in obj:
-        grp[o + 1] += 1
-    for o in range(n):
-        grp[o + 1] += grp[o]
-    cursor = grp[:-1].copy()
-    order = numpy.empty(obj.size, numpy.int64)
-    for i in range(obj.size):
-        order[cursor[obj[i]]] = i
-        cursor[obj[i]] += 1
-    return order, grp
-
-
-@numba.njit(cache=True, nogil=True)
-def _hull_areas(hx, hy, hoff, rmin, cmin, rmax, cmax, counts):
-    """Per-object grid-point count of the closed hull polygon, i.e. skimage's
-    ``grid_points_in_poly(..., binarize=False) >= 1`` (inside, vertex or edge).
-
-    Hull vertices lie on the half-pixel grid, so doubling them gives integers and each
-    scanline's crossings are exact rationals: per row, the closed polygon spans
+    Each scanline's crossings are exact rationals: per row, the closed polygon spans
     ``[min ceil(crossing), max floor(crossing)]`` over the edges that reach the row.
     """
-    n = hoff.size - 1
-    area = numpy.empty(n)
-    for o in range(n):
-        start, end = hoff[o], hoff[o + 1]
-        nv = end - start
-        if nv < 3:
-            area[o] = counts[o]  # point / line: hull is the pixels themselves
-            continue
-        height = rmax[o] - rmin[o] + 1
-        width = cmax[o] - cmin[o] + 1
-        total = 0
-        for r in range(height):
-            y = 2 * r
-            lo = width
-            hi = -1
-            for e in range(nv):
-                f = start + (e + 1) % nv
-                r1 = int(2 * (hx[start + e] - rmin[o]))
-                c1 = int(2 * (hy[start + e] - cmin[o]))
-                r2 = int(2 * (hx[f] - rmin[o]))
-                c2 = int(2 * (hy[f] - cmin[o]))
-                if (y < r1 and y < r2) or (y > r1 and y > r2):
-                    continue
-                if r1 == r2:  # horizontal edge on this row: both endpoints
-                    a, b = min(c1, c2), max(c1, c2)
-                    col_lo, col_hi = -((-a) // 2), b // 2
-                else:  # doubled crossing column num / den, den > 0
-                    den = r2 - r1
-                    num = c1 * den + (y - r1) * (c2 - c1)
-                    if den < 0:
-                        den, num = -den, -num
-                    col_lo, col_hi = -((-num) // (2 * den)), num // (2 * den)
-                lo = min(lo, col_lo)
-                hi = max(hi, col_hi)
-            lo = max(lo, 0)
-            hi = min(hi, width - 1)
-            if hi >= lo:
-                total += hi - lo + 1
-        area[o] = total
-    return area
+    nv = hx.size
+    total = 0
+    for r in range(height):
+        y = 2 * r
+        lo = width
+        hi = -1
+        for e in range(nv):
+            f = (e + 1) % nv
+            r1, c1, r2, c2 = hx[e], hy[e], hx[f], hy[f]
+            if (y < r1 and y < r2) or (y > r1 and y > r2):
+                continue
+            if r1 == r2:  # horizontal edge on this row: both endpoints
+                a, b = min(c1, c2), max(c1, c2)
+                col_lo, col_hi = -((-a) // 2), b // 2
+            else:  # doubled crossing column num / den, den > 0
+                den = r2 - r1
+                num = c1 * den + (y - r1) * (c2 - c1)
+                if den < 0:
+                    den, num = -den, -num
+                col_lo, col_hi = -((-num) // (2 * den)), num // (2 * den)
+            lo = min(lo, col_lo)
+            hi = max(hi, col_hi)
+        lo = max(lo, 0)
+        hi = min(hi, width - 1)
+        if hi >= lo:
+            total += hi - lo + 1
+    return total
 
 
 # --- Perimeter, perimeter_crofton, euler_number ---------------------------------------------
 # All three are deterministic neighbour-pattern reductions skimage runs per-region with C
-# convolutions. A whole-image label-aware numba pass reproduces their pattern counts: each object's
-# pattern histogram is identical to running skimage on the isolated object (other labels read as
-# background), and skimage's per-region 1-pixel pad is the whole-image edge pad.
+# convolutions. The kernels below count the same patterns on the object's mask, its bbox
+# padded by one background pixel as skimage pads each region.
 
 # perimeter (4-connectivity): skimage convolves the border image with [[10,2,10],[2,1,2],[10,2,10]]
 # and weights the histogram. Only border-centre pixels (odd values) carry nonzero weight; a border
@@ -375,173 +248,66 @@ _EULER_COEFS_8 = numpy.array(
 
 
 @numba.njit(cache=True, nogil=True)
-def _perimeter_kernel(
-    labels: NDArray[numpy.integer],
-    lut: NDArray[numpy.int64],
-    n: int,
-    weights: NDArray[numpy.float64],
-) -> NDArray[numpy.float64]:
-    """Per-object 4-connectivity perimeter (skimage's border-pattern weighting)."""
-    height, width = labels.shape
-    border = numpy.zeros((height, width), numpy.uint8)
-    for r in range(height):
-        for c in range(width):
-            lab = labels[r, c]
-            if lab <= 0:
-                continue
-            same = (
-                (r > 0 and labels[r - 1, c] == lab)
-                and (r < height - 1 and labels[r + 1, c] == lab)
-                and (c > 0 and labels[r, c - 1] == lab)
-                and (c < width - 1 and labels[r, c + 1] == lab)
-            )
-            if not same:
-                border[r, c] = 1
-
-    out = numpy.zeros(n)
-    for r in range(height):
-        for c in range(width):
-            if border[r, c] == 0:
-                continue
-            lab = labels[r, c]
-            edges = 0
-            corners = 0
-            if r > 0 and border[r - 1, c] and labels[r - 1, c] == lab:
-                edges += 1
-            if r < height - 1 and border[r + 1, c] and labels[r + 1, c] == lab:
-                edges += 1
-            if c > 0 and border[r, c - 1] and labels[r, c - 1] == lab:
-                edges += 1
-            if c < width - 1 and border[r, c + 1] and labels[r, c + 1] == lab:
-                edges += 1
-            if r > 0 and c > 0 and border[r - 1, c - 1] and labels[r - 1, c - 1] == lab:
-                corners += 1
-            if (
-                r > 0
-                and c < width - 1
-                and border[r - 1, c + 1]
-                and labels[r - 1, c + 1] == lab
-            ):
-                corners += 1
-            if (
-                r < height - 1
-                and c > 0
-                and border[r + 1, c - 1]
-                and labels[r + 1, c - 1] == lab
-            ):
-                corners += 1
-            if (
-                r < height - 1
-                and c < width - 1
-                and border[r + 1, c + 1]
-                and labels[r + 1, c + 1] == lab
-            ):
-                corners += 1
-            out[lut[lab]] += weights[1 + 2 * edges + 10 * corners]
-    return out
+def _perimeter(mask, border, rows, starts, ends, weights):
+    """4-connectivity perimeter (skimage's border-pattern weighting) of the object in the
+    padded ``mask``, its border pixels marked in ``border`` and weighted in raster order."""
+    h, w = mask.shape
+    border[:, :] = 0
+    for i in range(1, h - 1):
+        for j in range(1, w - 1):
+            inner = mask[i - 1, j] & mask[i + 1, j] & mask[i, j - 1] & mask[i, j + 1]
+            border[i, j] = mask[i, j] & (inner ^ 1)
+    total = 0.0
+    for k in range(rows.size):
+        i = rows[k] + 1
+        for j in range(starts[k] + 1, ends[k] + 1):
+            if border[i, j]:
+                edges = (
+                    border[i - 1, j]
+                    + border[i + 1, j]
+                    + border[i, j - 1]
+                    + border[i, j + 1]
+                )
+                corners = (
+                    border[i - 1, j - 1]
+                    + border[i - 1, j + 1]
+                    + border[i + 1, j - 1]
+                    + border[i + 1, j + 1]
+                )
+                total += weights[1 + 2 * edges + 10 * corners]
+    return total
 
 
 @numba.njit(cache=True, nogil=True)
-def _xf_hist_kernel(
-    labels: NDArray[numpy.integer], lut: NDArray[numpy.int64], n: int
-) -> NDArray[numpy.int64]:
-    """Per-object 2x2 binary-config histogram (16 bins), label-aware over the image padded by
-    one background pixel on each side.
-
-    For each 2x2 window and each distinct positive label in it, the config bit pattern (matching
-    skimage's ``XF`` convolution) is incremented for that label — equal to running skimage's
-    convolution on each isolated, 1-pixel-padded object.
-    """
-    height, width = labels.shape
-    padded = numpy.zeros((height + 2, width + 2), labels.dtype)
-    padded[1:-1, 1:-1] = labels
-    h_pad, w_pad = padded.shape
-    hist = numpy.zeros((n, 16), numpy.int64)
-    for i in range(h_pad):
-        for j in range(w_pad):
-            a = padded[i, j]
-            b = padded[i, j - 1] if j > 0 else 0
-            c = padded[i - 1, j] if i > 0 else 0
-            d = padded[i - 1, j - 1] if (i > 0 and j > 0) else 0
-            # each distinct positive label in the 2x2 window contributes its config once
-            if a > 0:
-                hist[
-                    lut[a],
-                    1
-                    + (4 if b == a else 0)
-                    + (2 if c == a else 0)
-                    + (8 if d == a else 0),
-                ] += 1
-            if b > 0 and b != a:
-                hist[
-                    lut[b],
-                    (1 if a == b else 0)
-                    + 4
-                    + (2 if c == b else 0)
-                    + (8 if d == b else 0),
-                ] += 1
-            if c > 0 and c != a and c != b:
-                hist[
-                    lut[c],
-                    (1 if a == c else 0)
-                    + (4 if b == c else 0)
-                    + 2
-                    + (8 if d == c else 0),
-                ] += 1
-            if d > 0 and d != a and d != b and d != c:
-                hist[
-                    lut[d],
-                    (1 if a == d else 0)
-                    + (4 if b == d else 0)
-                    + (2 if c == d else 0)
-                    + 8,
-                ] += 1
-    return hist
+def _xf_hist(mask, hist):
+    """2x2 binary-config histogram (16 bins, skimage's ``XF`` convolution) of the object in
+    the padded ``mask``, added to ``hist``. Bin 0, the windows without the object, has no
+    weight in either reduction."""
+    h, w = mask.shape
+    for i in range(1, h):
+        config = 0
+        for j in range(1, w):
+            # the window's last column (bits 1, 2) becomes its first (bits 4, 8)
+            config = ((config & 3) << 2) | mask[i, j] | (mask[i - 1, j] << 1)
+            hist[config] += 1
 
 
-def perimeter_2d(
-    labels: NDArray[numpy.integer], prep: _Prep | None = None
-) -> NDArray[numpy.floating]:
-    """Per-object 4-connectivity perimeter, matching skimage to round-off."""
-    if prep is None:
-        prep = _foreground_prep(labels)
-    lut, n = prep.lut, prep.n
-    if n == 0:
-        return numpy.zeros(0)
-    # Numba requires native byte order; signed labels also avoid uint64/int64
-    # promotion to float in the neighbor kernel's background sentinel branches.
-    return _perimeter_kernel(_as_int64(labels), lut, n, _PERIMETER_WEIGHTS)
-
-
-def crofton_euler_2d(
-    labels: NDArray[numpy.integer], prep: _Prep | None = None
-) -> tuple[NDArray[numpy.floating], NDArray[numpy.int64]]:
-    """Per-object ``(perimeter_crofton, euler_number)`` from the shared 2x2-config histogram."""
-    if prep is None:
-        prep = _foreground_prep(labels)
-    lut, n = prep.lut, prep.n
-    if n == 0:
-        return numpy.zeros(0), numpy.zeros(0, dtype=numpy.int64)
-    hist = _xf_hist_kernel(_as_int64(labels), lut, n)
-    return hist @ _CROFTON_COEFS_4, hist @ _EULER_COEFS_8
-
-
-# --- Per-object bbox pass: bbox, centroid, filled area, EDT radii --------------------------
-# Replaces regionprops_table's area / bbox / centroid / area_filled and the per-object scipy
-# EDT radius loop with one pass over each object's bounding box. Every output is bit-identical:
-# EDT distances are sqrt of exact integer squared distances (as scipy's), the centroid is the
-# serial coordinate sum numpy uses for an axis-0 mean, and holes are filled with skimage's full
-# 3x3 structure, and the mean radius is NumPy's pairwise sum (``numpy_sum``) over the count.
+# --- EDT radii and filled area ----------------------------------------------------------------
+# Replace the per-object scipy EDT radius loop and regionprops' area_filled. Both are
+# bit-identical: EDT distances are sqrt of exact integer squared distances (as scipy's), and
+# holes are filled with skimage's full 3x3 structure.
 
 
 @numba.njit(cache=True, nogil=True)
-def _squared_edt_row(g, mask_row, width, v, t, out_row):
-    """Meijster's second phase on one row: squared distance to the nearest background pixel,
-    given ``g`` (per-column vertical distances), written to ``out_row`` where ``mask_row``."""
+def _squared_edt_run(g, lo, hi, v, t, out_row):
+    """Meijster's second phase on columns ``lo + 1..hi - 1`` of one row, a run of object
+    pixels between the background pixels ``lo`` and ``hi``: squared distance to the nearest
+    background pixel, given ``g`` (per-column vertical distances), written to ``out_row``.
+    ``g`` is 0 at ``lo`` and ``hi``, so no column beyond them can be nearer."""
     q = 0
-    v[0] = 0
-    t[0] = 0
-    for u in range(1, width):
+    v[0] = lo
+    t[0] = lo
+    for u in range(lo + 1, hi + 1):
         gu = g[u] * g[u]
         while q >= 0:
             s = v[q]
@@ -554,126 +320,266 @@ def _squared_edt_row(g, mask_row, width, v, t, out_row):
         else:
             s = v[q]
             sep = (u * u - s * s + gu - g[s] * g[s]) // (2 * (u - s)) + 1
-            if sep < width:
+            if sep <= hi:
                 q += 1
                 v[q] = u
                 t[q] = sep
-    for u in range(width - 1, -1, -1):
+    for u in range(hi, lo, -1):
         s = v[q]
-        if mask_row[u]:
-            out_row[u] = (u - s) * (u - s) + g[s] * g[s]
+        out_row[u] = (u - s) * (u - s) + g[s] * g[s]
         if u == t[q]:
             q -= 1
 
 
 @numba.njit(cache=True, nogil=True)
-def _object_geometry(labels, lut, n, chunk):
-    """Per object (ascending label): bbox, pixel count, centroid, filled area, and the max,
-    mean and median EDT radius.
+def _value_at_rank(counts, rank):
+    """The value at 0-based ``rank`` among the sorted values that ``counts`` counts."""
+    value = 0
+    seen = counts[0]
+    while seen <= rank:
+        value += 1
+        seen += counts[value]
+    return value
 
-    The EDT runs on the object's bbox padded by one background pixel, as the numpy backend's
-    ``distance_transform_edt(numpy.pad(image, 1))``; filled area floods the unpadded bbox
-    background from its border with 8-connectivity (skimage's ``image_filled``).
+
+@numba.njit(cache=True, nogil=True)
+def _root(parent, k):
+    """Root of ``k`` in a union-find forest, halving the path on the way."""
+    while parent[k] != k:
+        parent[k] = parent[parent[k]]
+        k = parent[k]
+    return k
+
+
+@numba.njit(cache=True, nogil=True)
+def _hole_pixels(rows, starts, ends, height, width):
+    """Background pixels of an object's ``height`` x ``width`` bbox that are not 8-connected
+    to its border, from its runs: skimage's ``image_filled`` minus the object.
+
+    A hole pixel has the object on both sides of it in its row, so an object with one run
+    per row has none. Otherwise the background runs are joined across rows by union-find,
+    with the bbox border as one more node (the last, which stays a root).
     """
-    height, width = labels.shape
-    r0 = numpy.full(n, height, numpy.int64)
-    c0 = numpy.full(n, width, numpy.int64)
-    r1 = numpy.zeros(n, numpy.int64)
-    c1 = numpy.zeros(n, numpy.int64)
+    split = False
+    for k in range(1, rows.size):
+        if rows[k] == rows[k - 1]:
+            split = True
+            break
+    if not split:
+        return 0
+    most = rows.size + height  # a row has at most one background run more than runs
+    bg_start = numpy.empty(most, numpy.int64)
+    bg_end = numpy.empty(most, numpy.int64)
+    parent = numpy.arange(most + 1)
+    border = most
+    count = 0
+    above = 0  # the first background run of the row above
+    k = 0
+    for i in range(height):
+        first = count
+        col = 0
+        while k < rows.size and rows[k] == i:
+            if starts[k] > col:
+                bg_start[count], bg_end[count] = col, starts[k]
+                count += 1
+            col = ends[k]
+            k += 1
+        if col < width:
+            bg_start[count], bg_end[count] = col, width
+            count += 1
+        for x in range(first, count):
+            if i == 0 or i == height - 1 or bg_start[x] == 0 or bg_end[x] == width:
+                parent[x] = border
+        p, q = above, first
+        while p < first and q < count:
+            # 8-connected: the column ranges overlap or touch diagonally
+            if bg_start[q] <= bg_end[p] and bg_start[p] <= bg_end[q]:
+                a, b = _root(parent, p), _root(parent, q)
+                parent[min(a, b)] = max(a, b)
+            if bg_end[p] < bg_end[q]:
+                p += 1
+            else:
+                q += 1
+        above = first
+    holes = 0
+    for x in range(count):
+        if _root(parent, x) != border:
+            holes += bg_end[x] - bg_start[x]
+    return holes
+
+
+# --- Spatial moments ---------------------------------------------------------------------------
+# The NumPy backend's `spatial_moments_2d` stacks every object's bbox mask in Python and sums
+# with BLAS; this kernel takes the same sums from the object's runs without the GIL. Each sum
+# runs as the NumPy matmuls do: x powers summed along a row, then weighted by that row's y
+# powers and summed over rows.
+
+# Unshifted, a row's sums of x**q are sums of integers. Added pixel by pixel as floats they
+# are exact, and so equal to their closed forms, while none exceeds 2**53. The largest is the
+# sum of x**3 over a full row, (width * (width - 1) / 2)**2: at most 2**53 up to this bbox
+# width. A wider object is summed pixel by pixel, as its sums round.
+_EXACT_ROW_WIDTH = 13_777
+
+
+@numba.njit(cache=True, nogil=True)
+def _moment_sums(rows, starts, ends, shift_r, shift_c, closed_form, sums):
+    """Add ``sum y**p * x**q`` for ``p, q < 4`` to ``sums``, over the pixels of an object's
+    runs, with ``y = row - shift_r`` and ``x = column - shift_c``. ``closed_form`` takes
+    each run's sums of ``x**q`` from their closed forms instead of adding its pixels; it
+    needs zero shifts and a bbox no wider than ``_EXACT_ROW_WIDTH``."""
+    k = 0
+    while k < rows.size:
+        row = rows[k]
+        s0 = s1 = s2 = s3 = 0.0
+        while k < rows.size and rows[k] == row:
+            if closed_form:
+                below = starts[k] - 1  # the run is columns below + 1 .. last
+                last = ends[k] - 1
+                tri_below = below * (below + 1) // 2
+                tri_last = last * (last + 1) // 2
+                s0 += last - below
+                s1 += tri_last - tri_below
+                s2 += (
+                    last * (last + 1) * (2 * last + 1)
+                    - below * (below + 1) * (2 * below + 1)
+                ) // 6
+                s3 += tri_last * tri_last - tri_below * tri_below
+            else:
+                for c in range(starts[k], ends[k]):
+                    x = c - shift_c
+                    x2 = x * x
+                    s0 += 1.0
+                    s1 += x
+                    s2 += x2
+                    s3 += x2 * x
+            k += 1
+        y = row - shift_r
+        y2 = y * y
+        y_pow = (1.0, y, y2, y2 * y)
+        row_sums = (s0, s1, s2, s3)
+        for p in range(4):
+            for q in range(4):
+                sums[p, q] += y_pow[p] * row_sums[q]
+
+
+# --- Per-object pass ---------------------------------------------------------------------------
+# Replaces regionprops_table and the per-object scipy EDT radius loop with one pass over each
+# object's runs. Besides the kernels above it takes the centroid as the serial coordinate sum
+# numpy uses for an axis-0 mean, and the mean radius as NumPy's pairwise sum (``numpy_sum``)
+# over the count; the median and maximum radius are counted over the integer squared distances
+# (sqrt is monotone), so no distance is sorted.
+
+
+@numba.njit(cache=True, nogil=True)
+def _object_geometry(run_row, run_start, run_end, offsets, chunk, weights):
+    """Per object (ascending label), from its runs: bbox, pixel count, centroid, filled area,
+    the max, mean and median EDT radius, convex area, perimeter, 2x2-config histogram and
+    the raw and central moments in the bbox frame.
+
+    The runs are moved to their object's bbox frame in place. The EDT runs on the object's
+    bbox padded by one background pixel, as the numpy backend's
+    ``distance_transform_edt(numpy.pad(image, 1))``.
+    """
+    n = offsets.size - 1
+    r0 = numpy.empty(n, numpy.int64)
+    c0 = numpy.empty(n, numpy.int64)
+    r1 = numpy.empty(n, numpy.int64)
+    c1 = numpy.empty(n, numpy.int64)
     count = numpy.zeros(n, numpy.int64)
-    for r in range(height):
-        for c in range(width):
-            if labels[r, c] > 0:
-                o = lut[labels[r, c]]
-                count[o] += 1
-                r0[o] = min(r0[o], r)
-                c0[o] = min(c0[o], c)
-                r1[o] = max(r1[o], r + 1)
-                c1[o] = max(c1[o], c + 1)
-    offsets = numpy.zeros(n + 1, numpy.int64)
-    max_h = max_w = 1
+    max_h = max_w = max_count = 1
     for o in range(n):
-        offsets[o + 1] = offsets[o] + count[o]
+        a, b = offsets[o], offsets[o + 1]
+        r0[o] = run_row[a]
+        c0[o] = run_start[a:b].min()
+        r1[o] = run_row[b - 1] + 1
+        c1[o] = run_end[a:b].max()
+        for k in range(a, b):
+            count[o] += run_end[k] - run_start[k]
+            run_row[k] -= r0[o]
+            run_start[k] -= c0[o]
+            run_end[k] -= c0[o]
         max_h = max(max_h, r1[o] - r0[o] + 2)
         max_w = max(max_w, c1[o] - c0[o] + 2)
-    dist = numpy.empty(offsets[n])
-    filled = numpy.zeros(n, numpy.int64)
-    max_radius = numpy.zeros(n)
-    median_radius = numpy.zeros(n)
-    mean_radius = numpy.zeros(n)
+        max_count = max(max_count, count[o])
     center_y = numpy.zeros(n)
     center_x = numpy.zeros(n)
-    mask_buf = numpy.zeros((max_h, max_w), numpy.bool_)
+    filled = numpy.zeros(n, numpy.int64)
+    max_radius = numpy.zeros(n)
+    mean_radius = numpy.zeros(n)
+    median_radius = numpy.zeros(n)
+    convex = numpy.zeros(n)
+    perimeter = numpy.zeros(n)
+    xf_hist = numpy.zeros((n, 16), numpy.int64)
+    raw = numpy.zeros((n, 4, 4))
+    central = numpy.zeros((n, 4, 4))
+    dist = numpy.empty(max_count)
+    # A pixel at squared distance d has every lattice point nearer than sqrt(d) inside its
+    # object. Those include the diamond |dy| + |dx| <= k for the largest k with k * k < d,
+    # which has k**2 + (k + 1)**2 >= d points: no squared distance exceeds the pixel count.
+    d2_count = numpy.zeros(max_count + 1, numpy.int64)
+    mask_buf = numpy.zeros((max_h, max_w), numpy.int8)
+    border_buf = numpy.zeros((max_h, max_w), numpy.int8)
     g_buf = numpy.empty((max_h, max_w), numpy.int64)
     d2_row = numpy.empty(max_w, numpy.int64)
-    seen_buf = numpy.zeros((max_h, max_w), numpy.bool_)
-    stack = numpy.empty(max_h * max_w, numpy.int64)
     v = numpy.empty(max_w, numpy.int64)
     t = numpy.empty(max_w, numpy.int64)
     for o in range(n):
-        h = r1[o] - r0[o] + 2  # padded by one pixel on each side
-        w = c1[o] - c0[o] + 2
+        rows = run_row[offsets[o] : offsets[o + 1]]
+        starts = run_start[offsets[o] : offsets[o + 1]]
+        ends = run_end[offsets[o] : offsets[o + 1]]
+        height = r1[o] - r0[o]
+        width = c1[o] - c0[o]
+        h = height + 2  # padded by one pixel on each side
+        w = width + 2
         mask = mask_buf[:h, :w]
-        mask[:, :] = False
-        for i in range(1, h - 1):
-            for j in range(1, w - 1):
-                lab = labels[r0[o] + i - 1, c0[o] + j - 1]
-                mask[i, j] = lab > 0 and lut[lab] == o
+        mask[:, :] = 0
+        for k in range(rows.size):
+            mask[rows[k] + 1, starts[k] + 1 : ends[k] + 1] = 1
         # Meijster phase 1: vertical distance to background per column (padding bounds it)
         g = g_buf[:h, :w]
-        for j in range(w):
-            g[0, j] = 0
-            for i in range(1, h):
+        g[0, :] = 0
+        for i in range(1, h):
+            for j in range(w):
                 g[i, j] = g[i - 1, j] + 1 if mask[i, j] else 0
-            for i in range(h - 2, -1, -1):
+        for i in range(h - 2, -1, -1):
+            for j in range(w):
                 if g[i + 1, j] < g[i, j]:
                     g[i, j] = g[i + 1, j] + 1
-        k = offsets[o]
+        m = 0
+        d2_max = 0
         sum_y = 0.0
         sum_x = 0.0
-        for i in range(h):
-            _squared_edt_row(g[i], mask[i], w, v, t, d2_row)
-            for j in range(w):
-                if mask[i, j]:
-                    dist[k] = numpy.sqrt(numpy.float64(d2_row[j]))
-                    sum_y += r0[o] + i - 1
-                    sum_x += c0[o] + j - 1
-                    k += 1
+        for k in range(rows.size):
+            _squared_edt_run(g[rows[k] + 1], starts[k], ends[k] + 1, v, t, d2_row)
+            for j in range(starts[k] + 1, ends[k] + 1):
+                d2 = d2_row[j]
+                dist[m] = numpy.sqrt(numpy.float64(d2))
+                d2_count[d2] += 1
+                d2_max = max(d2_max, d2)
+                sum_y += r0[o] + rows[k]
+                sum_x += c0[o] + j - 1
+                m += 1
         center_y[o] = sum_y / count[o]
         center_x[o] = sum_x / count[o]
-        inside = dist[offsets[o] : offsets[o + 1]]
-        max_radius[o] = inside.max()
+        max_radius[o] = numpy.sqrt(numpy.float64(d2_max))
         # the numpy backend's ``inside.mean()``: NumPy's pairwise sum over the count
-        mean_radius[o] = numpy_sum(inside, chunk) / count[o]
-        ordered = numpy.sort(inside)
+        mean_radius[o] = numpy_sum(dist[: count[o]], chunk) / count[o]
         mid = count[o] // 2
-        median_radius[o] = (
-            ordered[mid] if count[o] % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
-        )
-        # holes: background of the unpadded bbox not 8-connected to its border
-        bh, bw = h - 2, w - 2
-        seen = seen_buf[:bh, :bw]
-        seen[:, :] = False
-        top = 0
-        for i in range(bh):
-            for j in range(bw):
-                border = i == 0 or j == 0 or i == bh - 1 or j == bw - 1
-                if border and not mask[i + 1, j + 1]:
-                    seen[i, j] = True
-                    stack[top] = i * bw + j
-                    top += 1
-        reached = top
-        while top > 0:
-            top -= 1
-            i, j = stack[top] // bw, stack[top] % bw
-            for a in range(max(i - 1, 0), min(i + 2, bh)):
-                for b in range(max(j - 1, 0), min(j + 2, bw)):
-                    if not seen[a, b] and not mask[a + 1, b + 1]:
-                        seen[a, b] = True
-                        stack[top] = a * bw + b
-                        top += 1
-                        reached += 1
-        filled[o] = bh * bw - reached
+        median_radius[o] = numpy.sqrt(numpy.float64(_value_at_rank(d2_count, mid)))
+        if count[o] % 2 == 0:
+            below = numpy.sqrt(numpy.float64(_value_at_rank(d2_count, mid - 1)))
+            median_radius[o] = (below + median_radius[o]) / 2.0
+        d2_count[: d2_max + 1] = 0
+        filled[o] = count[o] + _hole_pixels(rows, starts, ends, height, width)
+        convex[o] = _convex_area(rows, starts, ends, height, width)
+        perimeter[o] = _perimeter(mask, border_buf[:h, :w], rows, starts, ends, weights)
+        _xf_hist(mask, xf_hist[o])
+        _moment_sums(rows, starts, ends, 0.0, 0.0, width <= _EXACT_ROW_WIDTH, raw[o])
+        # Central moments sum the centred coordinates directly: deriving them from the raw
+        # moments loses precision to cancellation.
+        centre_r = raw[o, 1, 0] / raw[o, 0, 0]
+        centre_c = raw[o, 0, 1] / raw[o, 0, 0]
+        _moment_sums(rows, starts, ends, centre_r, centre_c, False, central[o])
     bbox = (r0, c0, r1, c1)
     return (
         bbox,
@@ -684,97 +590,12 @@ def _object_geometry(labels, lut, n, chunk):
         max_radius,
         mean_radius,
         median_radius,
+        convex,
+        perimeter,
+        xf_hist,
+        raw,
+        central,
     )
-
-
-# --- Spatial moments ---------------------------------------------------------------------------
-# The NumPy backend's `spatial_moments_2d` stacks every object's bbox mask in Python and sums
-# with BLAS; these kernels take the same per-object sums straight from the label image without
-# the GIL. Each sum runs as the NumPy matmuls do: x powers summed along a row, then weighted by
-# that row's y powers and summed over rows.
-
-
-@numba.njit(cache=True, nogil=True)
-def _moment_sums(labels, lut, n, r0, c0, shift_r, shift_c):
-    """Per object, ``sum y**p * x**q`` for ``p, q < 4`` with ``y = (r - r0) - shift_r`` and
-    ``x = (c - c0) - shift_c``: one raster pass, flushing an object's row sums when it moves to a
-    new row."""
-    height, width = labels.shape
-    sums = numpy.zeros((n, 4, 4))
-    row_sums = numpy.zeros((n, 4))
-    last_row = numpy.full(n, -1, numpy.int64)
-    for r in range(height):
-        for c in range(width):
-            lab = labels[r, c]
-            if lab <= 0:
-                continue
-            o = lut[lab]
-            if last_row[o] != r:
-                if last_row[o] >= 0:
-                    _flush_row(sums, row_sums, o, (last_row[o] - r0[o]) - shift_r[o])
-                last_row[o] = r
-            x = (c - c0[o]) - shift_c[o]
-            x2 = x * x
-            row_sums[o, 0] += 1.0
-            row_sums[o, 1] += x
-            row_sums[o, 2] += x2
-            row_sums[o, 3] += x2 * x
-    for o in range(n):  # the last row of every object
-        if last_row[o] >= 0:
-            _flush_row(sums, row_sums, o, (last_row[o] - r0[o]) - shift_r[o])
-    return sums
-
-
-@numba.njit(cache=True, nogil=True)
-def _flush_row(sums, row_sums, o, y):
-    """Add one row's x-power sums, weighted by ``y**p``, to object ``o`` and reset them."""
-    y2 = y * y
-    y_pow = (1.0, y, y2, y2 * y)
-    for p in range(4):
-        for q in range(4):
-            sums[o, p, q] += y_pow[p] * row_sums[o, q]
-    row_sums[o, :] = 0.0
-
-
-@numba.njit(cache=True, nogil=True)
-def _raw_central_moments(labels, lut, n):
-    """Per-object ``(raw, central)`` moments ``(n, 4, 4)`` in each object's bbox frame."""
-    height, width = labels.shape
-    r0 = numpy.full(n, height, numpy.int64)
-    c0 = numpy.full(n, width, numpy.int64)
-    for r in range(height):
-        for c in range(width):
-            if labels[r, c] > 0:
-                o = lut[labels[r, c]]
-                r0[o] = min(r0[o], r)
-                c0[o] = min(c0[o], c)
-    zeros = numpy.zeros(n)
-    raw = _moment_sums(labels, lut, n, r0, c0, zeros, zeros)
-    centre_r = raw[:, 1, 0] / raw[:, 0, 0]
-    centre_c = raw[:, 0, 1] / raw[:, 0, 0]
-    # Central moments sum the centred coordinates directly: deriving them from the raw
-    # moments loses precision to cancellation.
-    central = _moment_sums(labels, lut, n, r0, c0, centre_r, centre_c)
-    return raw, central
-
-
-def spatial_moments_2d(
-    labels: NDArray[numpy.integer], prep: _Prep | None = None
-) -> tuple[
-    NDArray[numpy.floating],
-    NDArray[numpy.floating],
-    NDArray[numpy.floating],
-    NDArray[numpy.floating],
-]:
-    """Per-object ``(raw, central, normalized, hu)`` spatial moments, as the NumPy backend's
-    :func:`cp_measure.primitives._moments.spatial_moments_2d`, ordered by ascending label."""
-    if prep is None:
-        prep = _foreground_prep(labels)
-    if prep.n == 0:
-        empty = numpy.zeros((0, 4, 4))
-        return empty, empty, empty, numpy.zeros((0, 7))
-    raw, central = _raw_central_moments(_as_int64(labels), prep.lut, prep.n)
-    return raw, central, *normalized_and_hu(central)
 
 
 # --- Convex volume (3D area_convex / solidity) ---------------------------------------------
@@ -933,13 +754,12 @@ def _sizeshape_2d(
     calculate_advanced: bool,
     new_features: bool,
 ) -> dict[str, NDArray]:
-    # Convert once: every helper below then gets the labels without a copy.
     labels = _as_int64(labels)
-    prep = _foreground_prep(labels)
+    runs = _row_runs(labels)
     # The pixels are unused, but the NumPy backend's regionprops validates them (only when
     # an object exists); keep that contract and message.
     if (
-        prep.n > 0
+        runs[3].size > 1
         and pixels is not None
         and not (
             numpy.shape(pixels)[: labels.ndim] == labels.shape
@@ -958,16 +778,22 @@ def _sizeshape_2d(
         max_radius,
         mean_radius,
         median_radius,
-    ) = _object_geometry(labels, prep.lut, prep.n, numpy_sum_chunk())
+        area_convex,
+        perimeter,
+        xf_hist,
+        raw,
+        central,
+    ) = _object_geometry(*runs, numpy_sum_chunk(), _PERIMETER_WEIGHTS)
+    crofton, euler = xf_hist @ _CROFTON_COEFS_4, xf_hist @ _EULER_COEFS_8
+    # Of the size of the moments when every pixel is an object: freed before the
+    # arrays derived from those are built.
+    del runs, xf_hist
     # Same scalar expressions as skimage's regionprops (pixel area 1.0).
     area = count * 1.0
     area_bbox = ((max_y - min_y) * (max_x - min_x)) * 1.0
     equivalent_diameter = numpy.array([(2 * 2 * a / numpy.pi) ** (1 / 2) for a in area])
 
-    raw, central, normalized, hu = spatial_moments_2d(labels, prep)
-    area_convex = convex_area_2d(labels, prep)
-    perimeter = perimeter_2d(labels, prep)
-    crofton, euler = crofton_euler_2d(labels, prep)
+    normalized, hu = normalized_and_hu(central)
     inertia = inertia_2d(central)
     axis_major, axis_minor, eccentricity, orientation = axes_eccentricity_orientation(
         inertia
