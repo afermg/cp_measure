@@ -414,44 +414,24 @@ def _hole_pixels(rows, starts, ends, height, width):
 # runs as the NumPy matmuls do: x powers summed along a row, then weighted by that row's y
 # powers and summed over rows.
 
-# Unshifted, a row's sums of x**q are sums of integers. Added pixel by pixel as floats they
-# are exact, and so equal to their closed forms, while none exceeds 2**53. The largest is the
-# sum of x**3 over a full row, (width * (width - 1) / 2)**2: at most 2**53 up to this bbox
-# width. A wider object is summed pixel by pixel, as its sums round.
-_EXACT_ROW_WIDTH = 13_777
-
 
 @numba.njit(cache=True, nogil=True)
-def _moment_sums(rows, starts, ends, shift_r, shift_c, closed_form, sums):
+def _moment_sums(rows, starts, ends, shift_r, shift_c, sums):
     """Add ``sum y**p * x**q`` for ``p, q < 4`` to ``sums``, over the pixels of an object's
-    runs, with ``y = row - shift_r`` and ``x = column - shift_c``. ``closed_form`` takes
-    each run's sums of ``x**q`` from their closed forms instead of adding its pixels; it
-    needs zero shifts and a bbox no wider than ``_EXACT_ROW_WIDTH``."""
+    runs, with ``y = row - shift_r`` and ``x = column - shift_c``. A row's pixels are added
+    one by one in column order, across its runs, before the row is weighted."""
     k = 0
     while k < rows.size:
         row = rows[k]
         s0 = s1 = s2 = s3 = 0.0
         while k < rows.size and rows[k] == row:
-            if closed_form:
-                below = starts[k] - 1  # the run is columns below + 1 .. last
-                last = ends[k] - 1
-                tri_below = below * (below + 1) // 2
-                tri_last = last * (last + 1) // 2
-                s0 += last - below
-                s1 += tri_last - tri_below
-                s2 += (
-                    last * (last + 1) * (2 * last + 1)
-                    - below * (below + 1) * (2 * below + 1)
-                ) // 6
-                s3 += tri_last * tri_last - tri_below * tri_below
-            else:
-                for c in range(starts[k], ends[k]):
-                    x = c - shift_c
-                    x2 = x * x
-                    s0 += 1.0
-                    s1 += x
-                    s2 += x2
-                    s3 += x2 * x
+            for c in range(starts[k], ends[k]):
+                x = c - shift_c
+                x2 = x * x
+                s0 += 1.0
+                s1 += x
+                s2 += x2
+                s3 += x2 * x
             k += 1
         y = row - shift_r
         y2 = y * y
@@ -550,6 +530,7 @@ def _object_geometry(run_row, run_start, run_end, offsets, chunk, weights):
         sum_y = 0.0
         sum_x = 0.0
         for k in range(rows.size):
+            # padded columns: the run is starts + 1..ends, with background at either end
             _squared_edt_run(g[rows[k] + 1], starts[k], ends[k] + 1, v, t, d2_row)
             for j in range(starts[k] + 1, ends[k] + 1):
                 d2 = d2_row[j]
@@ -574,12 +555,12 @@ def _object_geometry(run_row, run_start, run_end, offsets, chunk, weights):
         convex[o] = _convex_area(rows, starts, ends, height, width)
         perimeter[o] = _perimeter(mask, border_buf[:h, :w], rows, starts, ends, weights)
         _xf_hist(mask, xf_hist[o])
-        _moment_sums(rows, starts, ends, 0.0, 0.0, width <= _EXACT_ROW_WIDTH, raw[o])
+        _moment_sums(rows, starts, ends, 0.0, 0.0, raw[o])
         # Central moments sum the centred coordinates directly: deriving them from the raw
         # moments loses precision to cancellation.
         centre_r = raw[o, 1, 0] / raw[o, 0, 0]
         centre_c = raw[o, 0, 1] / raw[o, 0, 0]
-        _moment_sums(rows, starts, ends, centre_r, centre_c, False, central[o])
+        _moment_sums(rows, starts, ends, centre_r, centre_c, central[o])
     bbox = (r0, c0, r1, c1)
     return (
         bbox,
@@ -785,8 +766,8 @@ def _sizeshape_2d(
         central,
     ) = _object_geometry(*runs, numpy_sum_chunk(), _PERIMETER_WEIGHTS)
     crofton, euler = xf_hist @ _CROFTON_COEFS_4, xf_hist @ _EULER_COEFS_8
-    # Of the size of the moments when every pixel is an object: freed before the
-    # arrays derived from those are built.
+    # Free the runs and the histogram before the derived arrays are built: when every
+    # pixel is an object of its own they are as large as the moments.
     del runs, xf_hist
     # Same scalar expressions as skimage's regionprops (pixel area 1.0).
     area = count * 1.0

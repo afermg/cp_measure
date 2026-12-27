@@ -269,23 +269,6 @@ def test_numba_2d_matches_numpy_exactly(scene):
     assert_results_equal(default, {key: got[key] for key in default})
 
 
-@requires_numba
-def test_numba_raw_moments_of_wide_objects_are_serial_sums():
-    """A row's sum of x**3 is an exact float only up to 2**53, a 13,777 px wide box.
-    Up to there the numba backend takes row sums from closed forms; past it they
-    would differ from the pixel-by-pixel sums, which round."""
-    widths = [13_777, 13_778, 30_000, 30_000]
-    masks = np.zeros((2 * len(widths) + 1, 30_002), np.int32)
-    for label, width in enumerate(widths, 1):
-        masks[2 * label - 1, 1 : width + 1] = label
-    masks[7, 100:200] = 0  # the last object's row is two runs
-    cp_measure.set_accelerator("numba")
-    measure = get_core_measurements(sanitize=False)["sizeshape"]
-    got = measure(masks, None, calculate_advanced=True)
-    _assert_serial_moments(got, masks)
-    assert got["SpatialMoment_0_3"][2] != (30_000 * 29_999 // 2) ** 2  # the closed form
-
-
 def test_orientation_at_90_degrees(sizeshape):
     # Ellipses whose axes are exactly vertical, with cancellation-sensitive
     # CentralMoment_2_3.
