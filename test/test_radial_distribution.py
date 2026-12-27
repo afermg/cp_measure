@@ -5,12 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 import scipy.ndimage
+from skimage.graph import MCP_Geometric
 
 from conftest import (
     assert_results_equal,
     featurizer_config,
     forbid,
     record_warnings,
+    requires_jit,
     requires_numba,
 )
 from cp_measure import set_accelerator
@@ -493,3 +495,105 @@ def test_object_chunks_match_one_task_per_image(monkeypatch, masks_fn):
         assert_results_equal(got_dict, want)
     np.testing.assert_array_equal(got[1][0], expected[1][0])
     assert got[1][1:] == expected[1][1:]
+
+
+def plain_radial(labels, pixels, scaled, bin_count, maximum_radius):
+    """``(FracAtD, MeanFrac, RadialCV)`` per object and bin (the last bin is the
+    overflow) of one channel, from the NumPy backend's definition: an object at a
+    time on the whole image, every sum in raster order. An absent label keeps the
+    zeros the Numba backend gives it (the NumPy backend divides 0 by 0 there)."""
+    n, nb = labels.max(), bin_count + 1
+    frac_at_d, mean_frac, radial_cv = np.zeros((3, n, nb))
+    for k in np.unique(labels[labels > 0]) - 1:
+        mask = labels == k + 1
+        d_to_edge = scipy.ndimage.distance_transform_edt(mask)
+        ci, cj = np.unravel_index(np.argmax(d_to_edge), mask.shape)
+        # 8-connected steps of 1 and sqrt(2) within the mask, as the NumPy backend
+        steps = MCP_Geometric(np.where(mask, 1.0, np.inf))
+        d_from_centre = steps.find_costs([(ci, cj)])[0]
+        hist, number = np.zeros((2, nb))
+        sums, counts = np.zeros((2, nb, 8))
+        for i, j in np.argwhere(mask & np.isfinite(d_from_centre)):
+            d = d_from_centre[i, j]
+            radius = d / (d + d_to_edge[i, j] + 0.001) if scaled else d / maximum_radius
+            b = min(int(radius * bin_count), bin_count)
+            wedge = (i > ci) + 2 * (j > cj) + 4 * (abs(i - ci) > abs(j - cj))
+            hist[b] += pixels[i, j]
+            number[b] += 1
+            sums[b, wedge] += pixels[i, j]
+            counts[b, wedge] += 1
+        with np.errstate(invalid="ignore"):
+            frac_at_d[k] = hist / sum(hist)  # built-in sum: left to right
+            mean_frac[k] = frac_at_d[k] / (number / number.sum() + np.finfo(float).eps)
+            means = np.ma.MaskedArray(sums / counts, counts == 0)
+            cv = np.std(means, 1) / np.mean(means, 1)
+        cv[(counts > 0).sum(1) == 0] = 0
+        radial_cv[k] = np.array(cv)
+    return frac_at_d, mean_frac, radial_cv
+
+
+# Run as Python, the kernel's ``.sum()`` is NumPy's pairwise sum, whose last bits
+# differ from the compiled left-to-right sum from 8 bins on.
+@requires_jit
+@requires_numba
+@pytest.mark.parametrize("dtype", [np.float64, np.uint16, np.float32])
+@pytest.mark.parametrize("scaled", [True, False])
+@pytest.mark.parametrize("bin_count", [1, 4, 16])
+def test_numba_equals_plain_reference(scaled, bin_count, dtype):
+    """A label in two parts, crops cut by the image border, a single pixel, absent
+    labels and an object without intensity, in two channels of one mask. The kernel
+    reads uint16 and float32 images as they are and sums their pixels in float64, so
+    the reference measures their exact float64 copy."""
+    masks = many_objects_masks()
+    masks[44:54, 70:80] = 1  # a second part of label 1, out of reach of its centre
+    pixels = random_pixels((2, *masks.shape))
+    if dtype is np.uint16:
+        pixels *= 65535
+    pixels = pixels.astype(dtype)
+    pixels[1][masks == 3] = 0  # NaN fractions, in the second channel only
+    kwargs = dict(scaled=scaled, bin_count=bin_count, maximum_radius=12)
+    set_accelerator("numba")
+    got = radial([masks, masks], list(pixels), include_bin_number=False, **kwargs)
+    bins = bin_count + (not scaled)
+    for result, channel in zip(got, pixels, strict=True):
+        want = plain_radial(masks, channel.astype(np.float64), **kwargs)
+        want = np.stack(want)[..., :bins]
+        # result columns are bin-major: (FracAtD, MeanFrac, RadialCV) of bin 1, ...
+        np.testing.assert_array_equal(
+            np.stack(list(result.values())),
+            want.transpose(2, 0, 1).reshape(3 * bins, -1),
+        )
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    ("scaled", "maximum_radius"),
+    [(True, 100), (False, 10)],
+    ids=["scaled", "unscaled-with-overflow"],
+)
+def test_channels_of_one_mask_equal_separate_calls(scaled, maximum_radius):
+    """Channels that share a mask are summed in one pass over each object; no
+    channel's values may depend on the others."""
+    masks = disconnected_masks()
+    pixels = random_pixels((3, *masks.shape))
+    pixels[1][masks == 2] = 0  # NaN fractions, in the second channel only
+    kwargs = dict(scaled=scaled, maximum_radius=maximum_radius)
+    set_accelerator("numba")
+    together = radial([masks] * 3, list(pixels), **kwargs)
+    for got, channel in zip(together, pixels, strict=True):
+        assert_results_equal(got, radial(masks, channel, **kwargs))
+
+
+@requires_numba
+def test_object_filling_the_image_matches_numpy():
+    """An object with no background in its crop takes the fallback path. Two random
+    channels pin its sums to the NumPy backend's, and to one call per channel."""
+    masks = np.ones((9, 12), np.int32)
+    pixels = random_pixels((2, *masks.shape))
+    set_accelerator(None)
+    expected = [radial(masks, channel) for channel in pixels]
+    set_accelerator("numba")
+    together = radial([masks] * 2, list(pixels))
+    for got, want, channel in zip(together, expected, pixels, strict=True):
+        assert_results_equal(got, want, rtol=1e-6, atol=1e-8)
+        assert_results_equal(got, radial(masks, channel))
