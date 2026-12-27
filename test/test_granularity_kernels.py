@@ -9,6 +9,8 @@ import pytest
 import scipy.ndimage
 import skimage.morphology as M
 
+from conftest import requires_jit
+
 kernels = pytest.importorskip("cp_measure.core.numba._granularity")
 
 
@@ -124,6 +126,119 @@ def test_reconstruction_long_geodesic(offset):
         kernels.reconstruction_by_dilation_2d(seed, mask),
         M.reconstruction(seed, mask, footprint=M.disk(1)),
     )
+
+
+def cascade_sums(pixels, ng, starts, cells, values):
+    """The spectrum sums as computed before the max-tree: per step a cross erosion,
+    its reconstruction under the previous step's and the per-label sums."""
+    labels = numpy.repeat(numpy.arange(starts.size - 1), numpy.diff(starts))
+    out = numpy.zeros((ng, starts.size - 1))
+    eroded = reconstructed = pixels
+    for step in range(ng):
+        eroded = plus_reduce(eroded, False)
+        reconstructed = kernels.reconstruction_by_dilation_2d(eroded, reconstructed)
+        weighted = values * reconstructed.ravel()[cells]
+        out[step] = numpy.bincount(labels, weighted, minlength=starts.size - 1)
+    return out
+
+
+def every_pixel_tables(size, rng):
+    """Readback tables of one label per pixel (weight 1), whose sums are the
+    reconstructions themselves, and one label over all pixels with random weights."""
+    starts = numpy.concatenate([[0], numpy.arange(size + 1), [2 * size]])
+    cells = numpy.tile(numpy.arange(size), 2)
+    values = numpy.concatenate([numpy.ones(size), rng.random(size) + 0.5])
+    return starts, cells, values
+
+
+SHAPE = (17, 23)
+SPECTRUM_IMAGES = {
+    "few_levels": lambda rng: [rng.integers(0, 3, SHAPE)],
+    "plateaus": lambda rng: [
+        numpy.kron(rng.integers(0, 4, (4, 5)), numpy.ones((5, 4)))
+        + numpy.indices((20, 20)).sum(0) / 100
+    ],
+    "constant": lambda rng: [numpy.full(SHAPE, 3.5)],
+    "bright_pixel": lambda rng: [images(0, SHAPE)["single_spike"]],
+    "negative_noise": lambda rng: [rng.normal(size=SHAPE)],
+    "signed_zeros": lambda rng: [
+        numpy.where(rng.random(SHAPE) < 0.5, -0.0, rng.integers(0, 2, SHAPE))
+    ],
+    "nan": lambda rng: [
+        numpy.where(rng.random(SHAPE) < 0.15, numpy.nan, rng.integers(0, 4, SHAPE))
+    ],
+    "inf": lambda rng: [rng.choice([-numpy.inf, -1.0, 0.0, 2.0, numpy.inf], SHAPE)],
+    "thin": lambda rng: [rng.integers(0, 3, s) for s in [(1, 1), (1, 19), (19, 1)]],
+    "random": lambda rng: [
+        rng.integers(0, rng.integers(2, 9), rng.integers(1, 12, 2)) for _ in range(100)
+    ],
+}
+
+
+@pytest.mark.parametrize("dtype", [numpy.float32, numpy.float64])
+@pytest.mark.parametrize("name", SPECTRUM_IMAGES)
+def test_spectrum_sums_match_reconstruction_cascade(name, dtype):
+    """The max-tree spectrum against the per-step cascade, bit for bit, where ties,
+    plateaus, borders or non-finite pixels decide the reconstruction. A zero's sign
+    may differ between the two reconstructions (``signed_zeros``), never a sum."""
+    rng = numpy.random.default_rng(5)
+    for image in SPECTRUM_IMAGES[name](rng):
+        pixels = image.astype(dtype)
+        tables = every_pixel_tables(pixels.size, rng)
+        with numpy.errstate(invalid="ignore"):  # inf - inf in the all-pixel sum
+            expected = cascade_sums(pixels, 5, *tables)
+        assert_same_bits(kernels.spectrum_sums_2d(pixels, 5, *tables), expected)
+
+
+@pytest.mark.parametrize("resampling", ["exact", "cellprofiler"])
+def test_granularity_matches_reconstruction_cascade(monkeypatch, resampling):
+    """``get_granularity`` of a non-square image with the default sizes, against the
+    same call with the per-step cascade in place of the max-tree spectrum."""
+    from cp_measure.core.numba import measuregranularity as backend
+
+    rng = numpy.random.default_rng(6)
+    pixels = scipy.ndimage.gaussian_filter(rng.random((150, 93)), 2)
+    pixels = (pixels + 0.2 * rng.random(pixels.shape)).astype(numpy.float32)
+    mask = numpy.zeros(pixels.shape, numpy.int32)
+    mask[10:60, 5:40], mask[50:95, 45:90], mask[100:149, 20:70] = 1, 2, 3
+    got = backend.get_granularity(mask, pixels, resampling=resampling)
+
+    calls = []
+
+    def cascade_spectrum(
+        pixels, ng, mask, orig_pixels, counts, starts, cells, values, epsilon_floor
+    ):
+        calls.append(ng)
+        sums = kernels.label_sums(mask, orig_pixels, counts.size)
+        steps = cascade_sums(pixels, ng, starts, cells, values)
+        return kernels._spectrum_values(sums, steps, counts, epsilon_floor)
+
+    monkeypatch.setattr(backend, "granularity_spectrum_2d", cascade_spectrum)
+    expected = backend.get_granularity(mask, pixels, resampling=resampling)
+    assert calls == [16]
+    for name in expected:
+        assert numpy.isfinite(expected[name]).all()
+        assert_same_bits(got[name], expected[name])
+
+
+@requires_jit  # 560,000 pixels
+def test_spectrum_sums_of_a_large_image_are_swept_in_blocks():
+    """Past the byte cap of the sweep array, the steps are taken in blocks (14 + 2)."""
+    rng = numpy.random.default_rng(7)
+    pixels = numpy.round(40 * scipy.ndimage.gaussian_filter(rng.random((800, 700)), 2))
+    assert kernels._SWEEP_BYTES // pixels.nbytes == 14
+    rows, cols = numpy.indices(pixels.shape) // 100
+    mask = (7 * rows + cols + 1).astype(numpy.int32)
+    _, *tables = kernels.readback_tables(mask, 56, 1.0, 1.0, *pixels.shape)
+    got = kernels.spectrum_sums_2d(pixels, 16, *tables)
+    assert_same_bits(got, cascade_sums(pixels, 16, *tables))
+
+
+def test_spectrum_rejects_more_pixels_than_int32():
+    pixels = numpy.broadcast_to(numpy.float32(0), (46341, 46341))  # no memory behind
+    tables = every_pixel_tables(0, numpy.random.default_rng(0))
+    with pytest.raises(ValueError, match="exceeds 2\\*\\*31 - 1 pixels"):
+        kernels.spectrum_sums_2d(pixels, 1, *tables)
 
 
 def grid_values(shape, dtype, seed, non_finite):

@@ -9,12 +9,13 @@ allocates its own outputs and only reads its inputs, so concurrent calls are saf
   a **row-decomposed van-Herk/Gil-Werman (VHG)** sliding 1-D min/max over the
   ``2r+1`` disk rows (``O(r·HW)``), matching ``skimage.morphology.erosion/dilation``
   with a ``disk(radius)`` footprint (used once for background opening).
-- :func:`_plus_reduce`: 5-tap (disk(1)/cross)
-  min/max, matching ``skimage`` with a ``disk(1)`` footprint (the per-iteration
-  erosion + the dilation used inside reconstruction).
-- :func:`reconstruction_by_dilation_2d` — morphological reconstruction by dilation
-  (4-connectivity) via the Vincent (1993) FIFO-hybrid, matching
-  ``skimage.morphology.reconstruction(seed, mask, footprint=disk(1))``.
+- :func:`spectrum_sums_2d`: every spectrum step of an image (cross erosion,
+  reconstruction by dilation, per-object sums) from one max-tree of the working
+  image.
+- :func:`_plus_reduce` and :func:`reconstruction_by_dilation_2d`: the per-step
+  5-tap (disk(1)/cross) min/max and Vincent (1993) FIFO-hybrid reconstruction
+  (4-connectivity), matching ``skimage`` with a ``disk(1)`` footprint. The max-tree
+  replaced them in the 2D spectrum; the tests compare it with them.
 - :func:`bilinear_resample_2d` / :func:`trilinear_resample_3d` — bit-exact
   ``scipy.ndimage.map_coordinates`` order 1 on the subsample and background grids.
 
@@ -49,7 +50,7 @@ def readback_tables(mask, n, scale_y, scale_x, H, W, clamp=False):
     are fixed across the spectrum steps, and a label's sum of bilinear samples is
     linear in the grid values, so the corner weights are summed once per label on a
     dense block over its bounding box in the grid. Each step then reads only that
-    block (:func:`readback_sums`) instead of every object pixel.
+    block (:func:`spectrum_sums_2d`) instead of every object pixel.
 
     Returns ``(counts, starts, cells, values)``, indexed by label ``0..n``: pixel
     counts, and label ``L``'s nonzero weights ``values[starts[L]:starts[L + 1]]`` on
@@ -148,20 +149,6 @@ def label_sums(mask, pixels, n):
             if lab > 0:
                 sums[lab] += np.float64(pixels[y, x])
     return sums
-
-
-@njit(cache=True, nogil=True)
-def readback_sums(grid, starts, cells, values):
-    """Per-label sums of the bilinear samples of ``grid``, from :func:`readback_tables`."""
-    flat = grid.ravel()
-    n = starts.size - 2
-    out = np.zeros(n + 1)
-    for lab in range(1, n + 1):
-        acc = 0.0
-        for j in range(starts[lab], starts[lab + 1]):
-            acc += values[j] * flat[cells[j]]
-        out[lab] = acc
-    return out
 
 
 @njit(cache=True, nogil=True)
@@ -552,25 +539,271 @@ def _pad_edge(a, r):
     return P
 
 
+# --- 2D spectrum on a max-tree -------------------------------------------------
+
+_RADIX_BITS = 11
+# Cap of the sweep array (one float per pixel and step). Sweeping all 16 steps at
+# once is fastest while the array fits the cache (256 x 256 float32: 4.3 ms, against
+# 5.2 ms four steps at a time and 9.5 ms one at a time). From 1024 x 1024 on, 4 to 16
+# steps at a time are within 25% of each other and one at a time is 1.5x slower.
+_SWEEP_BYTES = 64 << 20
+
+
+@njit(cache=True, nogil=True)
+def _argsort_pixels(values):
+    """Flat indices of the float64 vector ``values`` in increasing order, NaN first:
+    a stable LSD radix sort on the IEEE bit patterns, in six 11-bit digits. A digit
+    that is the same in every key costs no pass (the low mantissa bits of float32
+    values).
+    """
+    N = values.size
+    bits = values.view(np.uint64)
+    sign = np.uint64(1) << np.uint64(63)
+    digit = np.uint64((1 << _RADIX_BITS) - 1)
+    keys = np.empty(N, np.uint64)
+    order = np.empty(N, np.int32)
+    counts = np.zeros((6, 1 << _RADIX_BITS), np.int64)
+    for i in range(N):
+        # Unsigned keys in the order of the floats: negative values flipped, the
+        # sign bit set on the others (-0.0 sorts below +0.0), 0 for NaN.
+        if values[i] != values[i]:
+            key = np.uint64(0)
+        elif bits[i] & sign:
+            key = ~bits[i]
+        else:
+            key = bits[i] | sign
+        keys[i] = key
+        order[i] = i
+        for d in range(6):
+            counts[d, (key >> np.uint64(d * _RADIX_BITS)) & digit] += 1
+    keys_next = np.empty(N, np.uint64)
+    order_next = np.empty(N, np.int32)
+    for d in range(6):
+        shift = np.uint64(d * _RADIX_BITS)
+        count = counts[d]
+        if count[(keys[0] >> shift) & digit] == N:
+            continue
+        start = 0
+        for b in range(count.size):
+            c = count[b]
+            count[b] = start
+            start += c
+        for i in range(N):
+            key = keys[i]
+            b = (key >> shift) & digit
+            j = count[b]
+            count[b] = j + 1
+            keys_next[j] = key
+            order_next[j] = order[i]
+        keys, keys_next = keys_next, keys
+        order, order_next = order_next, order
+    return order
+
+
+@njit(cache=True, nogil=True)
+def _max_tree_parents(order, H, W):
+    """The 4-connected max-tree of an ``(H, W)`` image whose pixels, in increasing
+    order, are ``order``: ``(parent, rank)``, with ``rank[p]`` the position of pixel
+    ``p`` in ``order`` and ``parent[i] <= i`` the rank of the parent of the pixel of
+    rank ``i`` (the root, rank 0, is its own parent).
+
+    Pixels join from the brightest down (Berger et al. 2007): each one merges the
+    components of its neighbours that joined before it and becomes the parent of
+    their lowest pixels. The components are a union-find over ranks, linked by rank
+    with path halving; linking each component under the new pixel instead makes the
+    build 2x slower on real images.
+    """
+    N = H * W
+    rank = np.empty(N, np.int32)
+    for i in range(N):
+        rank[order[i]] = i
+    parent = np.empty(N, np.int32)
+    root = np.empty(N, np.int32)  # the union-find forest
+    height = np.zeros(N, np.uint8)  # of its trees, for linking by rank
+    lowest = np.empty(N, np.int32)  # per union-find root: its component's lowest pixel
+    for i in range(N - 1, -1, -1):
+        p = order[i]
+        y = p // W
+        x = p - y * W
+        parent[i] = i
+        root[i] = i
+        lowest[i] = i
+        mine = i  # the union-find root of pixel i's component
+        for q, inside in (
+            (p - W, y > 0),
+            (p + W, y < H - 1),
+            (p - 1, x > 0),
+            (p + 1, x < W - 1),
+        ):
+            if not inside or rank[q] < i:
+                continue
+            r = rank[q]
+            while root[r] != r:
+                root[r] = root[root[r]]
+                r = root[r]
+            if r == mine:
+                continue
+            parent[lowest[r]] = i
+            if height[r] > height[mine]:
+                root[mine] = r
+                mine = r
+            else:
+                root[r] = mine
+                if height[r] == height[mine]:
+                    height[mine] += 1
+            lowest[mine] = i
+    return parent, rank
+
+
+@njit(cache=True, nogil=True)
+def _max_tree(pixels):
+    """``(parent, rank, level, n_nan)`` of ``pixels``: its max-tree in rank order
+    (:func:`_max_tree_parents`), the grey level of each rank in ``pixels``' dtype and
+    the number of NaN pixels. Those hold the lowest ranks at level -inf, so nothing
+    propagates through them.
+    """
+    H, W = pixels.shape
+    N = H * W
+    values = np.empty(N, np.float64)
+    for i in range(H):
+        for j in range(W):
+            values[i * W + j] = pixels[i, j]
+    order = _argsort_pixels(values)
+    parent, rank = _max_tree_parents(order, H, W)
+    level = np.empty(N, pixels.dtype)
+    n_nan = 0
+    for i in range(N):
+        v = values[order[i]]
+        if v != v:
+            v = -np.inf
+            n_nan += 1
+        level[i] = v
+    return parent, rank, level, n_nan
+
+
+@njit(cache=True, nogil=True)
+def _cross_erode(src, dst):
+    """5-tap (disk(1)/cross) minimum of ``src`` into ``dst`` with clamped borders:
+    ``_plus_reduce(_pad_edge(src, 1))`` in ``src``'s dtype, without the padded float64
+    copy. The taps are compared in the same order, so a NaN pixel stays NaN and is
+    never a neighbour's minimum.
+    """
+    H, W = src.shape
+    for i in range(H):
+        row = src[i]
+        above = src[max(i - 1, 0)]
+        below = src[min(i + 1, H - 1)]
+        out = dst[i]
+        for j in range(1, W - 1):
+            v = row[j]
+            v = above[j] if above[j] < v else v
+            v = below[j] if below[j] < v else v
+            v = row[j - 1] if row[j - 1] < v else v
+            out[j] = row[j + 1] if row[j + 1] < v else v
+        for j in (0, W - 1):
+            left = row[max(j - 1, 0)]
+            right = row[min(j + 1, W - 1)]
+            v = row[j]
+            v = above[j] if above[j] < v else v
+            v = below[j] if below[j] < v else v
+            v = left if left < v else v
+            out[j] = right if right < v else v
+
+
+@njit(cache=True, nogil=True)
+def _reconstruct_on_tree(rows, steps, parent, level):
+    """Turn the first ``steps`` columns of ``rows`` (one row per rank) from markers
+    into their reconstructions under the image of the max-tree ``parent``, ``level``.
+
+    Leaves to root, each row is maxed into its parent's, which leaves the maximum of
+    the marker over each subtree; root to leaves, each row becomes ``max(parent row,
+    min(level, own row))``. In rank order both sweeps are plain loops over the rows,
+    and the loop over the steps is one LLVM vectorizes (on slices of the flat array;
+    indexing ``rows[i, k]`` is 4x slower).
+    """
+    N, width = rows.shape
+    flat = rows.ravel()
+    for i in range(N - 1, 0, -1):
+        own = flat[i * width : i * width + steps]
+        j = parent[i] * width
+        above = flat[j : j + steps]
+        for k in range(steps):
+            above[k] = max(above[k], own[k])
+    for k in range(steps):
+        flat[k] = min(flat[k], level[0])
+    for i in range(1, N):
+        own = flat[i * width : i * width + steps]
+        j = parent[i] * width
+        above = flat[j : j + steps]
+        for k in range(steps):
+            own[k] = max(above[k], min(own[k], level[i]))
+
+
 @njit(cache=True, nogil=True)
 def spectrum_sums_2d(pixels, ng, starts, cells, values):
     """Readback sums of all ``ng`` spectrum steps, ``(ng, n + 1)``, in one GIL-free
-    call: each step is a :func:`_plus_reduce` erosion of the previous erosion, then
-    :func:`reconstruction_by_dilation_2d` under the previous reconstruction (the
-    first under ``pixels``), then :func:`readback_sums`. Small images spend most
-    of a per-step Python loop holding the GIL, which serializes batch threads."""
+    call. Step ``k`` is the ``k``-fold cross erosion ``e_k`` of the working image
+    ``g = pixels``, reconstructed by dilation (4-connectivity) under the previous
+    step's reconstruction and summed per label over the readback tables
+    (:func:`readback_tables`).
+
+    Reconstructing ``e_k`` under ``g`` itself gives the same image, so every step
+    reads one max-tree of ``g`` (:func:`_max_tree`). A marker value reaches a pixel
+    capped by the lowest ``g`` on its way, and the reconstruction is the highest
+    value that arrives. The pixels that reach a node ``n`` without going below
+    ``level(n)`` are its subtree, so with ``M_k(n)`` the maximum of ``e_k`` over the
+    subtree of ``n``, the reconstruction is
+
+        R_k(n) = max(R_k(parent(n)), min(level(n), M_k(n)))
+
+    in two sweeps over the tree (:func:`_reconstruct_on_tree`). Equal pixels are
+    separate nodes, in sort order; one whose parent has the same level gets the
+    parent's value, so a plateau comes out flat. Only minima and maxima of pixel
+    values are taken, so every reconstruction equals that of
+    :func:`reconstruction_by_dilation_2d` and the sums match it bit for bit.
+    """
     H, W = pixels.shape
-    out = np.empty((ng, starts.size - 1))
-    if ng == 0:
+    N = H * W
+    out = np.zeros((ng, starts.size - 1))
+    if ng == 0 or N == 0:
         return out
-    # the first step's mask is ``pixels`` in its own dtype, the later ones float64
-    ero = _plus_reduce(_pad_edge(pixels, 1), H, W, False)
-    rec = reconstruction_by_dilation_2d(ero, pixels)
-    out[0] = readback_sums(rec, starts, cells, values)
-    for g in range(1, ng):
-        ero = _plus_reduce(_pad_edge(ero, 1), H, W, False)
-        rec = reconstruction_by_dilation_2d(ero, rec)
-        out[g] = readback_sums(rec, starts, cells, values)
+    # The tree indexes pixels in int32, which halves its memory.
+    if N > np.iinfo(np.int32).max:
+        raise ValueError("granularity: the subsampled image exceeds 2**31 - 1 pixels")
+    parent, rank, level, n_nan = _max_tree(pixels)
+    row_of = np.empty(cells.size, np.int32)  # the rank of each readback cell
+    for j in range(cells.size):
+        row_of[j] = rank[cells[j]]
+    # ``width`` steps are swept at a time, one row of them per pixel
+    width = min(ng, max(1, _SWEEP_BYTES // (N * pixels.itemsize)))
+    rows = np.empty((N, width), pixels.dtype)
+    acc = np.empty(width)
+    eroded = np.empty((H, W), pixels.dtype)
+    eroded[:] = pixels
+    spare = np.empty((H, W), pixels.dtype)
+    for first in range(0, ng, width):
+        steps = min(width, ng - first)
+        for k in range(steps):
+            _cross_erode(eroded, spare)
+            eroded, spare = spare, eroded
+            marker = eroded.ravel()
+            for p in range(N):
+                rows[rank[p], k] = marker[p]
+        # NaN pixels (the first ranks) are walls while sweeping and NaN afterwards,
+        # as the per-step reconstruction leaves them.
+        rows[:n_nan] = -np.inf
+        _reconstruct_on_tree(rows, steps, parent, level)
+        rows[:n_nan] = np.nan
+        # Where ``pixels`` mixes -0.0 and +0.0, a reconstructed zero may differ in sign
+        # from the per-step kernel's. No sum can show it: ``acc`` starts at +0.0, and
+        # adding a zero of either sign changes no float.
+        for lab in range(1, starts.size - 1):
+            acc[:] = 0.0
+            for j in range(starts[lab], starts[lab + 1]):
+                row = rows[row_of[j]]
+                for k in range(steps):
+                    acc[k] += values[j] * row[k]
+            out[first : first + steps, lab] = acc[:steps]
     return out
 
 
