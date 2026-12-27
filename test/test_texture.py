@@ -1,5 +1,7 @@
 """Haralick texture: degenerate objects, dimensionality and input validation."""
 
+import hashlib
+
 import numpy as np
 import pytest
 from conftest import (
@@ -56,6 +58,40 @@ def _touching_objects():
     return masks, levels
 
 
+def _volume_objects():
+    """Labels and grey levels of a volume: objects that share faces and bounding
+    boxes and touch the volume's faces, one of a single slice (no pair along z) and
+    a label id gap. Six grey levels besides zero, so the co-occurrence counts differ."""
+    masks = np.zeros((6, 10, 12), np.int32)
+    masks[:, :5, :6] = 1
+    masks[:4, 5:] = 2
+    masks[1:5, 2:7, 3:9] = 4  # inside the bounding boxes of 1 and 2
+    masks[5, 5:, 2:] = 7
+    return masks, (40 * get_rng().integers(0, 7, masks.shape)).astype(np.uint8)
+
+
+def _thin_objects():
+    """Objects 1 and 3 are three pixels thick along one axis only, so a scale of 3
+    leaves them pairs in one direction and none in the others; 2 and 4 (in two
+    parts, around 3) have pairs in all four."""
+    masks = np.zeros((24, 24), np.int32)
+    masks[1:4, 1:15] = 1
+    masks[6:16, 1:11] = 2
+    masks[6:22, 13:16] = 3
+    masks[17:23, 1:11] = masks[19:23, 18:23] = 4
+    return masks, (36 * get_rng().integers(0, 8, masks.shape)).astype(np.uint8)
+
+
+# (dz, dy, dx) of each direction of an image and of a volume, in feature order.
+_DIRECTIONS = {
+    2: [(0, 0, 1), (0, 1, 1), (0, 1, 0), (0, 1, -1)],
+    3: [
+        (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, -1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1),
+        (1, 1, 1), (1, -1, 1), (1, 0, -1), (0, 1, -1), (1, 1, -1), (1, -1, -1),
+    ],
+}  # fmt: skip
+
+
 def _reference_haralick(glcm):
     """The 13 features of a symmetric co-occurrence matrix, as
     ``cp_measure.core._haralick`` defines them."""
@@ -92,23 +128,27 @@ def _reference_haralick(glcm):
 
 
 def _reference_texture(masks, levels, scale):
-    """``(4 * 13, n_objects)``: per object and direction, the features of the
-    co-occurrence matrix of the object's own non-zero levels ``scale`` apart. An
-    object that lacks such a pair in any direction is NaN throughout."""
+    """``(n_directions * 13, n_objects)``: per object and direction (4 in an image,
+    13 in a volume), the features of the co-occurrence matrix of the object's own
+    non-zero levels ``scale`` apart. An object that lacks such a pair in any
+    direction is NaN throughout."""
+    steps = scale * np.array(_DIRECTIONS[masks.ndim])
     objects = []
     for label in np.unique(masks[masks > 0]):
         own = np.where(masks == label, levels, 0).astype(int)
+        own = own.reshape(-1, *own.shape[-2:])  # an image is a volume of one slice
         features = []
-        for dy, dx in ((0, scale), (scale, scale), (scale, 0), (scale, -scale)):
+        for step in steps:
             glcm = np.zeros((own.max() + 1, own.max() + 1))
-            for y, x in np.argwhere(own):
-                y2, x2 = y + dy, x + dx
-                inside = 0 <= y2 < own.shape[0] and 0 <= x2 < own.shape[1]
-                if inside and own[y2, x2]:
-                    glcm[own[y, x], own[y2, x2]] += 1
+            for pixel in np.argwhere(own):
+                other = pixel + step
+                inside = (other >= 0).all() and (other < own.shape).all()
+                if inside and own[tuple(other)]:
+                    glcm[own[tuple(pixel)], own[tuple(other)]] += 1
             glcm += glcm.T
             features += _reference_haralick(glcm) if glcm.any() else [np.nan] * 13
-        objects.append(np.full(52, np.nan) if np.isnan(features).any() else features)
+        empty = np.isnan(features).any()
+        objects.append(np.full(len(features), np.nan) if empty else features)
     return np.array(objects).T
 
 
@@ -140,6 +180,74 @@ def test_matches_direct_cooccurrence_matrices(accelerator, scale, gray_levels):
         assert_results_equal(result, dict(zip(result, expected)), rtol=1e-9, atol=atol)
 
 
+# The numba backend's features that are sums, products and quotients only, recorded
+# from v0.5.0 (2491844): a digest of their bytes per case, and Correlation in the first
+# direction as hex floats, so that a failure names a value. The entropies and the two
+# information measures go through libm's log2 and exp, whose last digits belong to the
+# platform; they sum the same cells in the same order as these.
+_ARITHMETIC = (
+    "AngularSecondMoment", "Contrast", "Correlation", "Variance",
+    "InverseDifferenceMoment", "SumAverage", "SumVariance", "DifferenceVariance",
+)  # fmt: skip
+_V050 = {
+    "image": (
+        "a68913e710c8fabbb62dad55ae223742fce8d1c72d87c33529d674d19ca56409",
+        ["-0x1.104d7bad002ffp-8", "0x1.0000000000000p+0", "-0x1.96e5411d5c6fep-7",
+         "-0x1.87adc517e958ap-7", "nan", "nan", "nan"],
+    ),
+    "volume": (
+        "7e1a8a08e4333860bd8bea8ff08239b0371576d218676c493cd7b382a78118f5",
+        ["-0x1.0d6c2e4843adap-4", "-0x1.aee6c30a0d04cp-4", "0x1.0ea57fc1d8ed0p-6", "nan"],
+    ),
+    "thin": (
+        "4d128ce7f71eb3656e5f3ca5fadf1bbd09bbeceae3066346ab941f3ded15b641",
+        ["nan", "-0x1.8802f3beaa2cfp-3", "nan", "0x1.11a56fc548fccp-5"],
+    ),
+    "thin-zero": (
+        "95b55df9f68706b6e72d95215cc2dc242041f91b9c4ad136658e1e4285ba53ee",
+        ["0x0.0p+0", "-0x1.8802f3beaa2cfp-3", "0x0.0p+0", "0x1.11a56fc548fccp-5"],
+    ),
+}  # fmt: skip
+
+
+@requires_numba
+@pytest.mark.parametrize("case", _V050)
+def test_numba_keeps_v050_bits(case):
+    """The reference tests above allow 1e-9. This holds the last digits: the float
+    sums must keep receiving the co-occurrence cells in the order of v0.5.0."""
+    if case == "image":  # 16 grey levels, so the co-occurrence counts differ
+        masks, levels = _touching_objects()
+        kwargs = dict(scale=1, gray_levels=16)
+    elif case == "volume":
+        masks, levels = _volume_objects()
+        kwargs = dict(scale=2)
+    else:
+        masks, levels = _thin_objects()
+        policy = "zero" if case == "thin-zero" else "nan"
+        kwargs = dict(scale=3, empty_pair_policy=policy)
+    cp_measure.set_accelerator("numba")
+    got = get_core_measurements(sanitize=False)["texture"](masks, levels, **kwargs)
+    digest, correlation = _V050[case]
+    first = next(got[key] for key in got if key.startswith("Correlation"))
+    assert [value.hex() for value in first] == correlation
+    held = [got[key] for key in sorted(got) if key.startswith(_ARITHMETIC)]
+    assert hashlib.sha256(np.array(held).tobytes()).hexdigest() == digest
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_volume_matches_direct_cooccurrence_matrices(accelerator, scale):
+    """The 13 directions of a volume. A pair that leaves its object must not count."""
+    texture = get_core_measurements(sanitize=False)["texture"]  # keep the id gap
+    masks, levels = _volume_objects()
+    got = texture(masks, levels, scale=scale)
+    expected = _reference_texture(masks, levels, scale)
+    assert len(got) == 13 * 13
+    assert np.isfinite(expected).any() and np.isnan(expected).any()
+    # InfoMeas2 amplifies round-off near zero.
+    atol = {k: 1e-7 if k.startswith("InfoMeas2") else 1e-12 for k in got}
+    assert_results_equal(got, dict(zip(got, expected)), rtol=1e-9, atol=atol)
+
+
 @pytest.mark.parametrize(
     "size, scale", [(12, 3), (8, 1), (10, 2)], ids=["T=216", "T=98", "T=162"]
 )
@@ -168,6 +276,19 @@ def test_object_without_pairs_is_nan(texture):
     reported = texture(masks, pixels, empty_pair_policy="zero")
     for key, values in reported.items():
         np.testing.assert_array_equal(values, [0.0, got[key][1]])
+
+
+@pytest.mark.parametrize("policy,empty", [("nan", np.nan), ("zero", 0.0)])
+def test_object_narrower_than_the_scale_is_empty(texture, policy, empty):
+    """An object without a pair in some direction is skipped whole. The objects
+    after it measure as they do without it in the image."""
+    masks, levels = _thin_objects()
+    got = texture(masks, levels, scale=3, empty_pair_policy=policy)
+    thick = texture(np.where(np.isin(masks, [2, 4]), masks, 0), levels, scale=3)
+    for key, values in got.items():
+        np.testing.assert_array_equal(values[[0, 2]], empty, err_msg=key)
+        np.testing.assert_array_equal(values[[1, 3]], thick[key], err_msg=key)
+        assert np.isfinite(thick[key]).all(), key
 
 
 def test_single_slice_volume_measures_13_directions(texture):

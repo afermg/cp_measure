@@ -271,7 +271,10 @@ def haralick_all(levels, start, runs, offsets, empty_value=np.nan):
 
     # One workspace for all objects. The GLCM is symmetric, so ``cmat`` keeps
     # cells (a, b) and (b, a) as one, at [min(a, b), max(a, b)], and ``occ`` lists
-    # it when its count leaves zero.
+    # it when its count leaves zero. Row 0 holds the pairs with a zero level:
+    # ``occ`` never lists its cells, so it is never reset and its counts run on
+    # over directions and objects. The counting loop loads them only to add to
+    # them; no feature reads row 0.
     crop = np.empty(0, np.uint8)  # grown to the largest object
     span = np.empty((most, 2), np.int64)  # a run's first and last + 1 crop index
     cmat = np.zeros((256, 256), np.int64)
