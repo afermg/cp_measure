@@ -516,6 +516,42 @@ def test_numba_run_sums_do_not_depend_on_the_column():
     assert_results_equal(placed(0), placed(5000))
 
 
+@requires_numba
+@pytest.mark.parametrize("degree", [0, 1, 9, 14])
+def test_run_rules_sum_monomials_as_the_pixels_do(degree):
+    """A run's rule sums every monomial ``x^m`` up to the Zernike degree as the run's
+    pixels do: the table's floats against the pixels in exact rational arithmetic.
+
+    The nodes and weights are rounded. A node off by a fraction ``e`` of the run's
+    half length ``h`` moves ``x^m`` by at most ``m e h^m``, and a weight off by a
+    fraction ``e`` moves its term by that fraction. With every node and weight
+    good to four ulp, the sum over a run of ``L`` pixels is therefore good to
+    ``4 (m + 1)`` ulp of ``L h^m``. The table stays within 1.3 ulp for every run
+    length up to 400, samples up to 131,072 and up to eight points.
+    """
+    from fractions import Fraction
+
+    from cp_measure.core.numba._zernike import _run_rules
+
+    points = degree // 2 + 1
+    offsets, weights = _run_rules(16384, points)
+    ulp = Fraction(np.finfo(float).eps)
+    for length in sorted({1, 2, points, points + 1, 37, 1000, 16384}):
+        used = min(length, points)
+        assert np.all(weights[length, :used] > 0), length
+        assert not weights[length, used:].any(), length
+        x = [Fraction(v) for v in offsets[length, :used].tolist()]
+        w = [Fraction(v) for v in weights[length, :used].tolist()]
+        half = Fraction(length - 1, 2)
+        # A rule of q points is exact up to degree 2 q - 1, which is the Zernike
+        # degree or one more.
+        for m in range(2 * points):
+            twice = sum((2 * i - (length - 1)) ** m for i in range(length))
+            got = sum(wj * xj**m for xj, wj in zip(x, w))
+            bound = 4 * (m + 1) * ulp * length * half**m
+            assert abs(got - Fraction(twice, 2**m)) <= bound, (length, m)
+
+
 # _run_rules(1024, 5), the table of the default degree 9: run length, offsets, weights.
 RUN_RULE_BITS = [
     (
