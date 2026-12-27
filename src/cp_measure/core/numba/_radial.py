@@ -99,7 +99,7 @@ def radial_object(
     float32 image with ``precision="input"``; the sums are returned in float64,
     which holds them exactly. ``chunk`` is ``numpy_sum_chunk()`` to add the bins in
     NumPy's order, as the reference does, or negative for the serial total of the
-    default options, which is the same below 8 bins.
+    default options, which is the same for ``bin_count <= 6``.
     """
     if bin_count < 0:
         raise ValueError("bin_count must be >= 0")

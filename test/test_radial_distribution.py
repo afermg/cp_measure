@@ -269,6 +269,38 @@ def test_numba_cellprofiler_options_match_numpy_bitwise(
 
 
 @requires_numba
+def test_numba_default_bin_total_is_serial():
+    """The default options add an object's bins one after another, as in 0.5.0.
+    NumPy adds the ten values here pairwise, which rounds differently."""
+    labels = np.zeros((64, 64), np.int32)
+    for k in range(16):
+        row, column = 2 + 16 * (k // 4), 2 + 16 * (k % 4)
+        labels[row : row + 12, column : column + 12] = k + 1
+    pixels = random_pixels(labels.shape)
+    d_to_edge, _, d_from_center, reached = _center_distances(labels, 16)
+    inside = reached > 0
+    normalized = d_from_center[inside] / (
+        d_from_center[inside] + d_to_edge[inside] + 0.001
+    )
+    # bincount adds each bin's pixels in C order, as the kernel does
+    sums = np.bincount(
+        (normalized * 9).astype(int) + 10 * (labels[inside] - 1),
+        weights=pixels[inside],
+        minlength=160,
+    ).reshape(16, 10)
+    totals = np.zeros(16)
+    for column in sums.T:
+        totals += column
+    assert (totals != sums.sum(axis=1)).any()  # the two orders differ on this image
+    set_accelerator("numba")
+    got = radial(labels, pixels, bin_count=9)
+    for number in range(1, 10):
+        np.testing.assert_array_equal(
+            got[f"RadialDistribution_FracAtD_{number}of9"], sums[:, number - 1] / totals
+        )
+
+
+@requires_numba
 def test_numba_takes_tied_centres_from_scipy(monkeypatch):
     """SciPy's pick among tied maxima follows NumPy's sort; a stand-in that returns
     the last one in C order shows the Numba path uses SciPy's answer as it comes."""
@@ -391,8 +423,16 @@ def test_numba_nonfinite_bin_indexes_match_numpy_outcome(maximum_radius, bin_cou
 @pytest.mark.parametrize("maximum_radius", [0, np.nan])
 @pytest.mark.parametrize("raises", [False, True], ids=["result", "exception"])
 @pytest.mark.parametrize("batch", ["single", "stacked"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(center_tie_break="first", precision="float64"),
+        dict(center_tie_break="scipy", precision="input"),
+    ],
+    ids=["default", "scipy-input"],
+)
 def test_numba_hands_exceptional_radius_to_numpy(
-    monkeypatch, maximum_radius, raises, batch
+    monkeypatch, maximum_radius, raises, batch, options
 ):
     """Both NumPy outcomes are passed through, even where the installed NumPy only
     has one of them."""
@@ -415,7 +455,7 @@ def test_numba_hands_exceptional_radius_to_numpy(
     ):
         calls.append(maximum_radius)
         assert scaled is False and bin_count == 5 and include_bin_number is True
-        assert (center_tie_break, precision) == ("scipy", "input")
+        assert dict(center_tie_break=center_tie_break, precision=precision) == options
         np.testing.assert_array_equal(labels, masks)
         np.testing.assert_array_equal(image, pixels)
         assert labels.dtype == masks.dtype and image.dtype == pixels.dtype
@@ -430,13 +470,9 @@ def test_numba_hands_exceptional_radius_to_numpy(
         if batch == "single"
         else (masks[None, None], pixels[None, None])
     )
-    kwargs = dict(
-        scaled=False,
-        bin_count=np.int32(5),
-        maximum_radius=maximum_radius,
-        center_tie_break="scipy",
-        precision="input",
-    )
+    kwargs = dict(scaled=False, bin_count=np.int32(5), maximum_radius=maximum_radius)
+    if options["center_tie_break"] != "first":  # the default case passes no options
+        kwargs.update(options)
     set_accelerator("numba")
     if raises:
         with pytest.raises(ValueError) as caught:
