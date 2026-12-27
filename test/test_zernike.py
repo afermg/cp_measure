@@ -467,8 +467,8 @@ def rounding_bound(masks, degree, zernike_0_0):
       complex products for ``z^m``, their product and the weight;
     - ``8 degree^2`` ulp from the points: a pixel's offset from the centre takes two
       operations and a Gauss point is good to eight ulp (three operations, and
-      eigh's nodes and weights), while a polynomial of degree ``d`` bounded by one
-      on the disk has slope at most ``d^2`` (Markov).
+      the rule's node and weight), while a polynomial of degree ``d`` bounded by
+      one on the disk has slope at most ``d^2`` (Markov).
     """
     lut = construct_zernike_lookuptable(get_zernike_indexes(degree + 1))
     basis = (2 * lut.shape[1] + 3 * degree + 2) * np.abs(lut).sum(axis=1).max()
@@ -514,6 +514,47 @@ def test_numba_run_sums_do_not_depend_on_the_column():
         return _numba("zernike", masks, None)
 
     assert_results_equal(placed(0), placed(5000))
+
+
+# _run_rules(1024, 5), the table of the default degree 9: run length, offsets, weights.
+RUN_RULE_BITS = [
+    (
+        6,
+        "-0x1.3ee3e076db0f9p+1 -0x1.5c1681521cbe3p+0 0x0.0p+0 "
+        "0x1.5c1681521cbe3p+0 0x1.3ee3e076db0f9p+1",
+        "0x1.091ae2796b1e2p+0 0x1.419719acbcad0p+0 0x1.6a9c07b3b069ep+0 "
+        "0x1.419719acbcad0p+0 0x1.091ae2796b1e2p+0",
+    ),
+    (
+        37,
+        "-0x1.0b9d7ff8f1ebbp+4 -0x1.3db6947decc28p+3 0x0.0p+0 "
+        "0x1.3db6947decc28p+3 0x1.0b9d7ff8f1ebbp+4",
+        "0x1.1b6692ad6a2c7p+2 0x1.1a7c5767cde3ep+3 0x1.4fa0be82fa0c0p+3 "
+        "0x1.1a7c5767cde3ep+3 0x1.1b6692ad6a2c7p+2",
+    ),
+    (
+        1000,
+        "-0x1.c516a811a3941p+8 -0x1.0d3bc269d391ap+8 0x0.0p+0 "
+        "0x1.0d3bc269d391ap+8 0x1.c516a811a3941p+8",
+        "0x1.d9dc42d6770bep+6 0x1.dea06e76b07b5p+7 0x1.1c71701e13feep+8 "
+        "0x1.dea06e76b07b5p+7 0x1.d9dc42d6770bep+6",
+    ),
+]
+
+
+@requires_numba
+def test_run_rules_have_the_same_bits_on_every_platform():
+    """Every shape Zernike value is a sum over this table, so a table that differed
+    in its last bits between platforms, as an eigensolver's does between LAPACK
+    builds, would make the features differ between machines. The table is built
+    from arithmetic that IEEE 754 fixes, so these rows are pinned bit for bit: a
+    platform, NumPy or change of the code that moves a bit must fail here."""
+    from cp_measure.core.numba._zernike import _run_rules
+
+    offsets, weights = _run_rules(1024, 5)
+    for length, want_offsets, want_weights in RUN_RULE_BITS:
+        assert [v.hex() for v in offsets[length].tolist()] == want_offsets.split()
+        assert [v.hex() for v in weights[length].tolist()] == want_weights.split()
 
 
 @requires_numba

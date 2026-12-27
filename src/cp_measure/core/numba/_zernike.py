@@ -387,31 +387,83 @@ def _run_rules(max_len, points):
     polynomial of degree up to ``2 * points - 1``, so Zernike degree ``d`` needs
     ``d // 2 + 1`` points. Runs of at most ``points`` pixels keep their own pixels with
     weight one. Longer runs get the Gauss rule of the uniform measure on ``L``
-    equispaced points (Golub-Welsch): the nodes are the eigenvalues of the Jacobi
-    matrix of its orthogonal polynomials, whose recurrence coefficients are
-    ``k² (L² - k²) / (4 (4 k² - 1))``, and the weights are ``L`` times the squared
-    first components of the eigenvectors.
+    equispaced points. Its nodes are the roots of ``p_points``, where the ``p_k`` are
+    that measure's orthogonal polynomials (:func:`_gram_polynomials`). The roots of
+    ``p_{k-1}`` separate those of ``p_k``, so the roots are found degree by degree,
+    each by bisection between two roots of the degree below. The weights are in
+    proportion to ``1 / sum_k p_k(node)² / (b_1 ... b_k)`` over ``k < points`` (the
+    Christoffel numbers), a sum of positive terms.
+
+    The table has the same bits on every platform: it is built from float64 ``+``,
+    ``-``, ``*`` and ``/`` alone, each a separate NumPy operation (so none is fused
+    with another) whose result IEEE 754 fixes, in a fixed order. An eigensolver's
+    nodes and weights (Golub-Welsch) would differ in the last bits between LAPACK
+    builds, and the features with them.
     """
     offsets = np.zeros((max_len + 1, points))
     weights = np.zeros((max_len + 1, points))
     for length in range(1, min(points, max_len) + 1):
         offsets[length, :length] = np.arange(length) - (length - 1) / 2
         weights[length, :length] = 1.0
-    if max_len > points:
-        L = np.arange(points + 1.0, max_len + 1)
-        k = np.arange(1.0, points)
-        beta = k**2 * (L[:, None] ** 2 - k**2) / (4 * (4 * k**2 - 1))
-        jacobi = np.zeros((L.size, points, points))
-        i = np.arange(points - 1)
-        jacobi[:, i, i + 1] = jacobi[:, i + 1, i] = np.sqrt(beta)
-        nodes, vectors = np.linalg.eigh(jacobi)
-        w = vectors[:, 0, :] ** 2
-        # eigh is right to a few ulp. The rule is symmetric about the midpoint and
-        # its weights add up to L, as the pixels do exactly: restore both.
-        w = w + w[:, ::-1]
-        offsets[points + 1 :] = (nodes - nodes[:, ::-1]) / 2
-        weights[points + 1 :] = w * (L / w.sum(axis=1))[:, None]
+    if max_len <= points:
+        return offsets, weights
+    L = np.arange(points + 1.0, max_len + 1)
+    # Offsets are found as fractions of ``scale``, a power of two with
+    # L / 2 < scale <= L: scaling by it is exact, and the polynomials of a fraction
+    # cannot overflow, as those of an offset in pixels would at high degrees.
+    scale = np.ldexp(1.0, np.frexp(L)[1] - 1)
+    b = [
+        k * k * (L * L - k * k) / ((4 * k * k - 1) * (4 * scale * scale))
+        for k in range(1, points)
+    ]
+    zero = np.zeros((1, L.size))
+    roots = zero[:0]  # the positive roots of p_degree, ascending: p_1 has none
+    for degree in range(2, points + 1):
+        # One positive root of p_degree lies between each two neighbours in this
+        # list: zero if the degree below is odd (zero is then its root), the positive
+        # roots of the degree below, and one, which is beyond the run's end.
+        lo = roots if degree % 2 else np.concatenate([zero, roots])
+        hi = np.concatenate([lo[1:], zero + 1.0])
+        rising = _gram_polynomials(lo, b, degree)[degree] < 0  # through the root
+        # 64 halvings of an interval no longer than one leave two neighbouring
+        # floats, for roots down to 2 ** -11.
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            left = (_gram_polynomials(mid, b, degree)[degree] < 0) == rising
+            lo = np.where(left, mid, lo)
+            hi = np.where(left, hi, mid)
+        # Of the two, the one where the polynomial is closer to zero.
+        at_lo = np.abs(_gram_polynomials(lo, b, degree)[degree])
+        at_hi = np.abs(_gram_polynomials(hi, b, degree)[degree])
+        roots = np.where(at_lo <= at_hi, lo, hi)
+    # Ascending, and symmetric about the midpoint exactly: negation is exact, and the
+    # weights depend on squares.
+    nodes = np.concatenate([-roots[::-1], zero[: points % 2], roots])
+    p = _gram_polynomials(nodes, b, points - 1)
+    inverse = np.ones_like(nodes)
+    norm = 1.0
+    for k in range(1, points):
+        norm = norm * b[k - 1]
+        inverse = inverse + p[k] * p[k] / norm
+    w = 1.0 / inverse
+    total = w[0]  # added in this order, not by numpy.sum, whose order is NumPy's
+    for j in range(1, points):
+        total = total + w[j]
+    offsets[points + 1 :] = (nodes * scale).T
+    # The weights add up to L, as the pixels do.
+    weights[points + 1 :] = (w * (L / total)).T
     return offsets, weights
+
+
+def _gram_polynomials(t, b, degree):
+    """``[p_0(t), ..., p_degree(t)]`` for the monic orthogonal polynomials of the
+    uniform measure on ``L`` equispaced points (discrete Chebyshev, or Gram,
+    polynomials): ``p_{k+1}(t) = t p_k(t) - b_k p_{k-1}(t)``, with ``b[k - 1]`` holding
+    ``b_k = k² (L² - k²) / (4 (4 k² - 1))`` in the units of ``t`` squared."""
+    p = [np.ones_like(t), t]
+    for k in range(1, degree):
+        p.append(t * p[k] - b[k - 1] * p[k - 1])
+    return p[: degree + 1]
 
 
 @njit(cache=True, nogil=True)
