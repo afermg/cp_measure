@@ -19,7 +19,11 @@ from cp_measure.core.measureobjectintensitydistribution import (
 )
 from cp_measure.core.measureobjectsizeshape import get_zernike as numpy_shape
 from cp_measure.featurizer import featurize, make_featurizer_config
-from cp_measure.utils import masks_to_ijv
+from cp_measure.utils import (
+    construct_zernike_lookuptable,
+    get_zernike_indexes,
+    masks_to_ijv,
+)
 
 FEATURES = ["zernike", "radial_zernikes"]
 # (rtol, atol) against centrosome or NumPy; Numba sums in another order.
@@ -409,6 +413,109 @@ def test_numba_shape_zernike_ignores_pixels():
     assert_zernike_equal(got, expected, rtol=1e-6, atol=1e-8)
 
 
+def run_scene():
+    """Objects for the row-run sums: smooth blobs, some on the border; a disc inside a
+    ring (two runs per row); lines one pixel thin; a single pixel and a pair; a bar
+    3000 pixels long on the border; label 2 is absent."""
+    from skimage.draw import line
+
+    rng = np.random.default_rng(5)
+    masks = np.zeros((120, 3300), np.int32)
+    blobs = scipy.ndimage.gaussian_filter(rng.random((120, 160)), 3) > 0.51
+    masks[:, :160] = label(blobs)
+    n = masks.max()
+    yy, xx = np.mgrid[:120, :120]
+    r = np.hypot(yy - 60, xx - 60)
+    masks[:, 170:290][r < 40] = n + 1
+    masks[:, 170:290][(r > 45) & (r < 58)] = n + 2
+    masks[10, 300:400] = n + 3
+    masks[20:110, 310] = n + 4
+    masks[line(20, 320, 110, 390)] = n + 5
+    masks[60, 400] = n + 6
+    masks[60, 410:412] = n + 7
+    masks[117:, 300:] = n + 8
+    masks[masks > 1] += 1
+    return masks
+
+
+def per_pixel_shape(masks, degree):
+    """Numba shape Zernikes summed pixel by pixel: the fused pass with the radial
+    Zernikes measures them as a weight row of ones."""
+    from cp_measure.core.numba.measureobjectintensitydistribution import (
+        _radial_and_shape_zernikes,
+    )
+
+    with np.errstate(all="ignore"):  # the radial features of an absent label
+        _, shape = _radial_and_shape_zernikes([masks], [np.zeros(masks.shape)], degree)
+    names, values = shape[0]
+    return dict(zip(names, values))
+
+
+def rounding_bound(masks, degree, zernike_0_0):
+    """Most that rounding can separate two ways of summing an object's shape Zernike
+    features over the same enclosing circle, per object and to first order.
+
+    A feature is ``|sum of V| / (pi r^2)`` over the object's ``N`` pixels, with
+    ``|V| <= 1``: ``Zernike_0_0 = N / (pi r^2)`` times a mean of ``V``. Counting one
+    ulp for an operation of both evaluations (half an ulp each), the mean is off by
+    at most
+
+    - ``N`` ulp from the summation (Higham, Accuracy and Stability of Numerical
+      Algorithms, section 4.2);
+    - ``2 terms + 3 degree + 2`` ulp of the largest absolute coefficient sum from
+      the basis: Horner over ``terms`` coefficients (section 5.1), up to ``degree``
+      complex products for ``z^m``, their product and the weight;
+    - ``8 degree^2`` ulp from the points: a pixel's offset from the centre takes two
+      operations and a Gauss point is good to eight ulp (three operations, and
+      eigh's nodes and weights), while a polynomial of degree ``d`` bounded by one
+      on the disk has slope at most ``d^2`` (Markov).
+    """
+    lut = construct_zernike_lookuptable(get_zernike_indexes(degree + 1))
+    basis = (2 * lut.shape[1] + 3 * degree + 2) * np.abs(lut).sum(axis=1).max()
+    pixels = np.bincount(masks.ravel(), minlength=zernike_0_0.size + 1)[1:]
+    return np.finfo(float).eps * zernike_0_0 * (pixels + basis + 8 * degree**2)
+
+
+# Zernike degree d needs d // 2 + 1 points per run: 9 is the last degree that five
+# points sum exactly, and the scene has runs on both sides of every point count.
+@requires_numba
+@pytest.mark.parametrize("degree", [0, 1, 9, 10, 14])
+def test_numba_run_sums_equal_pixel_sums(degree):
+    """Alone, numba's shape sums come from a few points per row run. They equal the
+    sums over every pixel to rounding, and the NumPy backend's as closely as the
+    two backends' enclosing circles agree."""
+    masks = run_scene()
+    with np.errstate(all="ignore"):
+        expected = numpy_shape(masks, None, degree)
+    got = _numba("zernike", masks, None, degree)
+    rtol, atol = TOLERANCE["numba"]
+    assert_zernike_equal(got, expected, rtol=rtol, atol=atol)
+    pixel = per_pixel_shape(masks, degree)
+    bound = rounding_bound(masks, degree, pixel["Zernike_0_0"])
+    assert list(got) == list(pixel)
+    for key in got:
+        defined = ~np.isnan(pixel[key])
+        np.testing.assert_array_equal(np.isnan(got[key]), ~defined, err_msg=key)
+        difference = np.abs(got[key] - pixel[key])[defined]
+        assert np.all(difference <= bound[defined]), key
+
+
+@requires_numba
+def test_numba_run_sums_do_not_depend_on_the_column():
+    """This ellipse's enclosing circle passes through its two tips and is centred on
+    a pixel, so its coordinates are exact wherever it lies and its features must be
+    too: the run points are placed from the centre, not from the column."""
+    yy, xx = np.mgrid[:41, :101]
+    ellipse = ((yy - 20) / 20) ** 2 + ((xx - 50) / 50) ** 2 <= 1
+
+    def placed(col):
+        masks = np.zeros((43, col + 102), np.int32)
+        masks[1:42, col : col + 101] = ellipse
+        return _numba("zernike", masks, None)
+
+    assert_results_equal(placed(0), placed(5000))
+
+
 @requires_numba
 @pytest.mark.parametrize(
     "batch,empty,pixel_shape",
@@ -494,7 +601,8 @@ labels = numpy.zeros((96, 96), numpy.intp)
 for k, (cy, cx, r) in enumerate([(20, 20, 15), (60, 30, 18), (40, 70, 22), (80, 80, 9)]):
     labels[(yy - cy) ** 2 + (xx - cx) ** 2 <= r * r] = k + 1
 coeffs = _zernike.zernike_coeffs(centrosome.zernike.get_zernike_indexes(10))
-vr, vi, _, _ = _zernike._shape_sums(labels, *coeffs)
+rules = _zernike._run_rules(96, 5)
+vr, vi, _, _ = _zernike._shape_sums(labels, *coeffs, *rules)
 numpy.save(sys.argv[1], numpy.concatenate([vr, vi]))
 """
     # x86-64's generic CPU (as CI sets) has no FMA, so compile for the host CPU; and

@@ -3,9 +3,11 @@
 Mirrors the NumPy ``_zernike_scores`` flow but replaces its per-moment array
 operations and ``bincount`` reductions with the single fused kernel
 (:func:`cp_measure.core.numba._zernike.zernike_moments`). This is the UNWEIGHTED
-case (binary shape, ``weights ≡ 1``); the normalisation denominator is the
-enclosing-circle area ``π·r²`` (vs the radial backend's pixel count), and only the
-magnitude is emitted.
+case (binary shape, ``weights ≡ 1``), so with the default boundary the kernel sums a
+few Gauss points per row run of pixels instead of every pixel
+(:func:`cp_measure.core.numba._zernike._shape_sums`); the normalisation denominator
+is the enclosing-circle area ``π·r²`` (vs the radial backend's pixel count), and
+only the magnitude is emitted.
 
 The radial LUT (degree-only) comes from :mod:`cp_measure.utils`; the enclosing
 circles and pixel coordinates are numba kernels too.

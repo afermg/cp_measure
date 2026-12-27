@@ -349,10 +349,22 @@ and radial sums equal the NumPy backend's to rounding but not bit for bit (they 
 differ in the last bits from releases before this change, and can differ in the last
 bits between CPU types). A moment whose real part is zero by symmetry, as for a
 mirror-symmetric object of constant intensity, can then report a phase of `pi` where
-the other gives `-pi`, so compare phases modulo `2*pi`. With the Numba
-backend, `featurize` measures shape `zernike` as one more weight row of ones in the
-`radial_zernikes` pass when both use the same degree and boundary mode; the result
-equals separate calls exactly.
+the other gives `-pi`, so compare phases modulo `2*pi`.
+
+With the default boundary, the Numba backend does not visit every pixel for shape
+`zernike`. The basis is a polynomial of the coordinates, so the sum over a row run of
+an object's pixels equals a weighted sum over at most `zernike_degree // 2 + 1` points,
+which is a Gauss rule with five points at the default degree 9. The values equal the
+per-pixel sums to rounding. On a Cell Painting field of 204 objects they differ from
+release 0.5.0 by less than `1e-15`, and by less than `1e-12` of the value.
+`legacy_boundary=True` sums every pixel, because its strict cutoff can drop single
+pixels of a run.
+
+With the Numba backend, `featurize` measures shape `zernike` as one more weight row
+of ones in the `radial_zernikes` pass when both use the same degree and boundary
+mode. The radial result equals a separate call exactly. The shape result equals a
+separate call to rounding, because the separate call sums row runs, and it equals a
+separate call exactly with `legacy_boundary=True`.
 
 Backend parity tests compare finite moments' phases only when their magnitude exceeds `1e-9` times the largest finite magnitude **of the same object**, with wrapped angular tolerance `1e-6` radians. This object-local threshold prevents a bright or nonfinite object from hiding phase errors in another object. Magnitudes and phase NaN patterns are checked regardless of the threshold. These are comparison rules only: returned phases are not rounded, zeroed, or masked.
 

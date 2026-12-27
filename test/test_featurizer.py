@@ -625,6 +625,9 @@ MISMATCHED_ZERNIKES = [
 def test_fused_numba_zernikes_equal_separate_calls(options):
     # Shape Zernike rides in the radial pass as a weight row of ones, so each
     # family's output equals measuring it alone, on read-only, strided images too.
+    # Alone, the default shape sums come from row runs, not from every pixel: those
+    # equal the fused ones to rounding, under 1e-11 for these objects by
+    # test_zernike.rounding_bound.
     cp_measure.set_accelerator("numba")
     image = np.random.default_rng(3).random((2, 40, 44, 3))
     image = np.moveaxis(image, -1, 1)  # channel-last memory
@@ -654,9 +657,11 @@ def test_fused_numba_zernikes_equal_separate_calls(options):
     for family in ("zernike", "radial_zernikes"):
         _, (alone, alone_columns, alone_rows) = run(family)
         assert alone_rows == rows
-        np.testing.assert_array_equal(
-            alone, data[:, [columns.index(c) for c in alone_columns]]
-        )
+        fused = data[:, [columns.index(c) for c in alone_columns]]
+        if family == "zernike" and not options:
+            np.testing.assert_allclose(alone, fused, rtol=0, atol=1e-11)
+        else:
+            np.testing.assert_array_equal(alone, fused)
 
 
 @requires_numba

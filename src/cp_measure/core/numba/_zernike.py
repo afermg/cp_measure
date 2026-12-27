@@ -4,7 +4,7 @@ Both Zernike features — shape (`get_zernike`, weight=1) and intensity-weighted
 (`get_radial_zernikes`, weight=pixel) — reduce to the same per-object
 weighted-complex sum of the Zernike polynomial basis ``V_nm`` over the object's
 pixels. One ``@njit`` kernel evaluates the basis for blocks of pixels and adds it
-into each object (no ``(M, K)`` intermediate); the shape case passes weights of one.
+into each object (no ``(M, K)`` intermediate).
 The sums equal the NumPy backend's to rounding, not bit for bit. Meaningful phases
 agree modulo 2π; phases of near-zero moments are numerically unstable (see
 ``docs/measurement-notes.md``).
@@ -25,7 +25,17 @@ The polynomial *coefficients* come from
 Pixel coordinates come from :func:`_object_coords`, a numba port of the NumPy
 backend's :func:`cp_measure.utils._zernike_coords` with the same arithmetic; the
 minimum enclosing circle is the numba :func:`enclosing_circles`.
+
+The shape case has weights of one, and with the default boundary it does not visit
+every pixel. ``V_nm`` is a polynomial of degree ``n`` in the coordinates, so its sum
+over a row run of an object's pixels equals a Gauss rule's weighted sum over a few
+points (:func:`_run_rules`); the kernel sums those points with their weights
+(:func:`_shape_sums`). This is the same sum to rounding. The legacy boundary's
+strict cutoff drops single pixels, so legacy mode, like the weighted case, sums
+every pixel.
 """
+
+import functools
 
 import numba
 import numpy as np
@@ -367,14 +377,129 @@ def _object_coords(labels):
     return seg, rows, cols, ym, xm, radii, counts
 
 
+@functools.cache
+def _run_rules(max_len, points):
+    """Gauss rules for the sum over a run of pixels, for every run length up to
+    ``max_len``: ``(offsets, weights)`` of shape ``(max_len + 1, points)``.
+
+    Row ``L`` holds ``min(L, points)`` points, as column offsets from the run's
+    midpoint. Their weighted sum equals the sum over the run's ``L`` pixels for every
+    polynomial of degree up to ``2 * points - 1``, so Zernike degree ``d`` needs
+    ``d // 2 + 1`` points. Runs of at most ``points`` pixels keep their own pixels with
+    weight one. Longer runs get the Gauss rule of the uniform measure on ``L``
+    equispaced points (Golub-Welsch): the nodes are the eigenvalues of the Jacobi
+    matrix of its orthogonal polynomials, whose recurrence coefficients are
+    ``k² (L² - k²) / (4 (4 k² - 1))``, and the weights are ``L`` times the squared
+    first components of the eigenvectors.
+    """
+    offsets = np.zeros((max_len + 1, points))
+    weights = np.zeros((max_len + 1, points))
+    for length in range(1, min(points, max_len) + 1):
+        offsets[length, :length] = np.arange(length) - (length - 1) / 2
+        weights[length, :length] = 1.0
+    if max_len > points:
+        L = np.arange(points + 1.0, max_len + 1)
+        k = np.arange(1.0, points)
+        beta = k**2 * (L[:, None] ** 2 - k**2) / (4 * (4 * k**2 - 1))
+        jacobi = np.zeros((L.size, points, points))
+        i = np.arange(points - 1)
+        jacobi[:, i, i + 1] = jacobi[:, i + 1, i] = np.sqrt(beta)
+        nodes, vectors = np.linalg.eigh(jacobi)
+        w = vectors[:, 0, :] ** 2
+        # eigh is right to a few ulp. The rule is symmetric about the midpoint and
+        # its weights add up to L, as the pixels do exactly: restore both.
+        w = w + w[:, ::-1]
+        offsets[points + 1 :] = (nodes - nodes[:, ::-1]) / 2
+        weights[points + 1 :] = w * (L / w.sum(axis=1))[:, None]
+    return offsets, weights
+
+
 @njit(cache=True, nogil=True)
-def _shape_sums(labels, lut, nterms, m_arr):
+def _label_runs(labels):
+    """The row runs of each label ``1..n``, from one pass over the image:
+    ``(starts, runs)`` with ``runs[i]`` the row, first column and last column of a
+    run, and label ``lab`` owning ``runs[starts[lab]:starts[lab + 1]]`` in raster
+    order."""
+    H, W = labels.shape
+    found = np.empty((1024, 4), np.int64)  # as ``runs``, plus the label
+    m = 0
+    n = 0
+    for r in range(H):
+        c = 0
+        while c < W:
+            lab = labels[r, c]
+            first = c
+            c += 1
+            while c < W and labels[r, c] == lab:
+                c += 1
+            if lab > 0:
+                if m == found.shape[0]:
+                    grown = np.empty((2 * m, 4), np.int64)
+                    grown[:m] = found
+                    found = grown
+                found[m, 0] = r
+                found[m, 1] = first
+                found[m, 2] = c - 1
+                found[m, 3] = lab
+                m += 1
+                n = max(n, lab)
+    starts = np.zeros(n + 2, np.int64)  # counting sort by label
+    for i in range(m):
+        starts[found[i, 3] + 1] += 1
+    for lab in range(n + 1):
+        starts[lab + 1] += starts[lab]
+    fill = starts[:-1].copy()
+    runs = np.empty((m, 3), np.int64)
+    for i in range(m):
+        lab = found[i, 3]
+        runs[fill[lab]] = found[i, :3]
+        fill[lab] += 1
+    return starts, runs
+
+
+# error_model="numpy": NaN coordinates for a single-pixel object, as _object_coords.
+@njit(cache=True, nogil=True, error_model="numpy")
+def _run_points(starts, runs, centers, radii, offsets, weights):
+    """Each run as the points of its rule (:func:`_run_rules`) in its object's
+    normalised frame: ``(seg, ym, xm, w)`` as :func:`zernike_moments` takes them,
+    and the ``(n,)`` pixel counts."""
+    points = offsets.shape[1]
+    size = 0
+    for i in range(runs.shape[0]):
+        size += min(runs[i, 2] - runs[i, 1] + 1, points)
+    seg = np.empty(size, np.int64)
+    ym = np.empty(size)
+    xm = np.empty(size)
+    w = np.empty(size)
+    counts = np.zeros(radii.size)
+    p = 0
+    for o in range(radii.size):
+        for i in range(starts[o + 1], starts[o + 2]):
+            length = runs[i, 2] - runs[i, 1] + 1
+            counts[o] += length
+            y = (runs[i, 0] - centers[o, 0]) / radii[o]
+            # The run's midpoint from the centre first: an offset added to the
+            # column itself would be rounded at the column's magnitude.
+            mid = 0.5 * (runs[i, 1] + runs[i, 2]) - centers[o, 1]
+            for k in range(min(length, points)):
+                seg[p] = o
+                ym[p] = y
+                xm[p] = (mid + offsets[length, k]) / radii[o]
+                w[p] = weights[length, k]
+                p += 1
+    return seg, ym, xm, w, counts
+
+
+@njit(cache=True, nogil=True)
+def _shape_sums(labels, lut, nterms, m_arr, offsets, weights):
     """Unweighted (shape) Zernike sums ``(vr, vi)`` of shape ``(n, K)``, the radii and
-    the pixel counts, in one call."""
-    seg, _rows, _cols, ym, xm, radii, counts = _object_coords(labels)
-    vr, vi = zernike_moments(
-        np.ones(seg.size), xm, ym, seg, lut, nterms, m_arr, radii.size
-    )
+    the pixel counts, in one call, from the image's row runs. ``offsets`` and
+    ``weights`` are :func:`_run_rules` for runs up to the image's width, at least,
+    and the basis's degree."""
+    starts, runs = _label_runs(labels)
+    centers, radii = _segment_circles(starts, runs[:, 0], runs[:, 1], runs[:, 2])
+    seg, ym, xm, w, counts = _run_points(starts, runs, centers, radii, offsets, weights)
+    vr, vi = zernike_moments(w, xm, ym, seg, lut, nterms, m_arr, radii.size)
     return vr, vi, radii, counts
 
 
@@ -411,7 +536,8 @@ def zernike_moments_per_object(
 
     Same contract as :func:`cp_measure.utils._zernike_scores` for every intensity image
     in ``pixels`` (a list; the weighted, radial case) or for ``None`` (the unweighted
-    shape case). The coordinates and the basis are computed once for all images.
+    shape case, summed over row runs: :func:`_shape_sums`). The coordinates and the
+    basis are computed once for all images.
     ``ones_row`` (weighted only) adds the unweighted sums after the images'.
     ``coeffs`` is :func:`zernike_coeffs`. Returns ``(vr, vi, radii, counts)`` with
     ``vr``/``vi`` of shape ``(C, n, K)``.
@@ -430,7 +556,12 @@ def zernike_moments_per_object(
         for c, image in enumerate(() if pixels is None else pixels):
             weights[c] = image[keep]
     elif pixels is None:
-        vr, vi, radii, counts = _shape_sums(labels, lut, nterms, m_arr)
+        # A degree-d basis has d // 2 + 1 radial terms, the points a run needs. The
+        # rules go up to the image width's next power of two, so that images of many
+        # widths share a few cached tables.
+        longest = 1 << (labels.shape[1] - 1).bit_length()
+        rules = _run_rules(longest, lut.shape[1])
+        vr, vi, radii, counts = _shape_sums(labels, lut, nterms, m_arr, *rules)
         return vr[None], vi[None], radii, counts
     else:
         seg, ym, xm, radii, counts, weights = _weighted_coords(
@@ -627,14 +758,28 @@ def enclosing_circles(labels, n):
                     mincol[idx] = c
                 if c > maxcol[idx]:
                     maxcol[idx] = c
+    return _segment_circles(starts, rows, mincol, maxcol)
+
+
+@njit(cache=True, nogil=True)
+def _segment_circles(starts, rows, mincol, maxcol):
+    """:func:`enclosing_circles` from row segments: label ``lab`` owns entries
+    ``starts[lab]:starts[lab + 1]``, in raster order, each the first and last column
+    of a stretch of the label in row ``rows``. Only the convex hull's vertices reach
+    the circle, so a row given as several runs yields the same circle, bit for bit,
+    as its one extent."""
+    n = starts.size - 2
+    most = 0
+    for lab in range(1, n + 1):
+        most = max(most, starts[lab + 1] - starts[lab])
     centers = np.full((n, 2), np.nan)
     radii = np.zeros(n)
-    px = np.empty(2 * H)
-    py = np.empty(2 * H)
-    hx = np.empty(4 * H + 2)
-    hy = np.empty(4 * H + 2)
+    px = np.empty(2 * most)
+    py = np.empty(2 * most)
+    hx = np.empty(4 * most + 2)
+    hy = np.empty(4 * most + 2)
     for lab in range(1, n + 1):
-        m = 0  # extreme pixels per occupied row, in (row, col) order
+        m = 0  # each segment's end pixels, in (row, col) order
         for idx in range(starts[lab], starts[lab + 1]):
             px[m] = rows[idx]
             py[m] = mincol[idx]
