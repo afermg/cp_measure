@@ -362,10 +362,10 @@ therefore the same on every platform, and the values do not depend on the NumPy
 build or on its linear algebra library.
 
 The values equal the per-pixel sums to rounding. On 90 real Cell Painting fields
-with 88,953 objects, they differ from release 0.5.0 by at most `3.91e-15`. Relative
-to the value, the largest difference is `9.27e-11`, and it belongs to a moment near
-zero, a value of `2.1e-6` that differs by `2.0e-16`. For values of `1e-3` and above,
-the largest relative difference is `4.91e-13`. `legacy_boundary=True` sums every
+with 88,953 objects, they differ from release 0.5.0 by at most `1.55e-15`. Relative
+to the value, the largest difference is `6.27e-11`, and it belongs to a moment near
+zero, a value of `2.5e-6` that differs by `1.6e-16`. For values of `1e-3` and above,
+the largest relative difference is `4.33e-13`. `legacy_boundary=True` sums every
 pixel, because its strict cutoff can drop single pixels of a row run.
 
 With the Numba backend, `featurize` measures shape `zernike` and `radial_zernikes` in
