@@ -535,6 +535,141 @@ def test_bins_decide_no_membership(kind):
             assert count == scan
 
 
+def _kernel_bisection(first, second, slope, intercept, scale):
+    """The kernel's thresholds for a given line, SciPy deciding the ambiguous steps
+    (the resume path)."""
+    from cp_measure.core.numba import _costes as kernel
+    from cp_measure.core.numba import measurecolocalization as numba_backend
+    from cp_measure.primitives._segment_numba import numpy_sum_chunk
+
+    size = first.size
+    state = kernel._bisection_state(slope, intercept, float(scale))
+    totals = kernel._moment_totals(first, second, 0, size)
+    search = (first, second, 0, size, float(scale), state, totals, True)
+    if kernel._bisection_steps(*search) == kernel.STEPS_AMBIGUOUS:
+        chunk = numpy_sum_chunk()
+        numba_backend._resume_bisection(first, second, 0, size, scale, state, chunk)
+    return kernel._bisection_end(float(scale), state)
+
+
+# (slope, intercept, one bin). Lines the fitted one seldom gives: gentle and steep
+# slopes (a steep one has a large intercept), slopes so small that one channel
+# alone orders the pairs, and thresholds past [0, 1]. Without a usable float32
+# key the sort leaves one bin: the key's scale underflows for the tiniest slope,
+# and a huge intercept gives every pair the same entry step.
+LINES = [
+    (0.01, 0.3, False),
+    (0.5, 0.1, False),
+    (3.0, -0.9, False),
+    (250.0, -120.0, False),
+    (1e-12, 0.3, False),
+    (1e-40, 0.3, False),
+    (0.5, 40.0, False),
+    (1e-50, 0.3, True),
+    (1.0, 1e17, True),
+]
+
+
+@requires_numba
+@pytest.mark.parametrize("slope, intercept, one_bin", LINES)
+def test_binned_search_equals_plain_bisection_on_any_line(slope, intercept, one_bin):
+    """On any positive line the bins count like the scan at thresholds on the pixel
+    values of either channel and their float neighbours, each step decides like the
+    scan, and the search ends at the definition's thresholds, bit for bit."""
+    from cp_measure.core.numba import _costes as kernel
+
+    scale = 65535
+    x, y = _signal_on_noise(np.random.default_rng(1), 300)
+    first, second = np.rint(x * scale) / scale, np.rint(y * scale) / scale
+    size = first.size
+    totals = kernel._moment_totals(first, second, 0, size)
+    edges = np.r_[first[:20], (second[:20] - intercept) / slope]
+    # Run as Python (NUMBA_DISABLE_JIT), the keys' float32 overflows warn.
+    with np.errstate(all="ignore"):
+        bins = kernel._sort_bins(first, second, 0, size, slope, intercept, totals)
+        assert (bins[1].size == 2) == one_bin
+        walk = kernel._walk_ends(totals, size)
+        for t in np.r_[edges, np.nextafter(edges, -np.inf), np.nextafter(edges, 2)]:
+            other = slope * t + intercept
+            count, expected = kernel._count_pearson_combt(
+                first, second, 0, size, t, other, kernel._SIGN_CUTOFF, False
+            )
+            binned_count, actual = kernel._binned_count_pearson(
+                first, second, 0, size, t, other, totals, bins, walk, False
+            )
+            assert binned_count == count
+            if count > 2:
+                _same_decisions(actual, expected, kernel._SIGN_CUTOFF)
+        expected = _plain_bisection(first, second, slope, intercept, scale)
+        assert _kernel_bisection(first, second, slope, intercept, scale) == expected
+
+
+@requires_numba
+def test_search_paused_repeatedly_resumes_to_the_plain_thresholds(monkeypatch):
+    """Several candidates of this search have the whole uncorrelated lattice as
+    background (r is 0 up to rounding). SciPy decides each one, the kernel resumes
+    after each, and the search ends at the definition's thresholds."""
+    first, second = _borderline_obj("zero_r", 0)
+    slope, intercept = _regression(first, second)
+    original = ref._costes_background_correlation
+    decided = []
+
+    def counted(fi, si, selected):
+        decided.append(np.count_nonzero(selected))
+        return original(fi, si, selected)
+
+    monkeypatch.setattr(ref, "_costes_background_correlation", counted)
+    actual = _kernel_bisection(first, second, slope, intercept, 255)
+    # How many candidates fall on the lattice depends on the sign SciPy gives r.
+    assert len(decided) >= 2 and set(decided) == {400}
+    assert actual == _plain_bisection(first, second, slope, intercept, 255)
+
+
+@requires_numba
+def test_shared_channel_statistics_with_zeros():
+    """A channel's statistics serve every pair it is in, in either order. With zeros
+    in one channel, in both at the same pixels (which the line leaves out) and in
+    both at different pixels, the coefficients are the definition's bit for bit."""
+    from cp_measure.core.numba import _costes as kernel
+    from cp_measure.primitives._segment_numba import numpy_sum_chunk
+
+    scale, size = 255, 300
+    rng = np.random.default_rng(2)
+    objects = []
+    for zeros in ("first", "same", "different", "none"):
+        x, y = _signal_on_noise(rng, size)
+        a, b, c = (
+            np.maximum(np.rint(v * scale), 1) / scale for v in (x, y, 0.5 * (x + y))
+        )
+        if zeros != "none":
+            a[::4] = 0
+        if zeros == "same":
+            b[::4] = 0
+        elif zeros == "different":
+            b[1::4] = 0
+        objects.append((a, b, c))
+    channels = [np.concatenate(channel) for channel in zip(*objects)]
+    offsets = np.arange(0, size * len(objects) + 1, size)
+    chunk = numpy_sum_chunk()
+    stats = [kernel.costes_channel_stats(g, offsets, chunk) for g in channels]
+    assert [int(s[:, kernel._ZEROS].sum()) for s in stats] == [225, 150, 0]
+    for i, j in ((0, 1), (1, 0), (0, 2), (2, 1)):
+        expected = np.empty((2, len(objects)))
+        for k, pixels in enumerate(objects):
+            fi, si = pixels[i], pixels[j]
+            line = _plain_line(fi, si)
+            assert line[0] > 0  # the binned search
+            thresholds = _plain_bisection(fi, si, *line, scale)
+            expected[:, k] = _plain_coefficients(fi, si, *thresholds)
+        for shared in ((), (stats[i], stats[j])):
+            c1, c2, status, _ = kernel.costes_faster(
+                channels[i].copy(), channels[j].copy(), offsets, float(scale), False,
+                chunk, *shared,
+            )  # fmt: skip
+            assert not status.any()
+            np.testing.assert_array_equal([c1, c2], expected)
+
+
 @requires_numba
 @pytest.mark.parametrize(
     "slope,intercept", [(0.1, 0.5), (1.0, 0.0), (1e-12, 0.5), (-0.7, 0.9)]
