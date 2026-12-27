@@ -774,7 +774,12 @@ def _sizeshape_2d(
     area_bbox = ((max_y - min_y) * (max_x - min_x)) * 1.0
     equivalent_diameter = numpy.array([(2 * 2 * a / numpy.pi) ** (1 / 2) for a in area])
 
-    normalized, hu = normalized_and_hu(central)
+    # An image without objects skips the invariants: their setup costs more than
+    # the rest of the call.
+    if count.size:
+        normalized, hu = normalized_and_hu(central)
+    else:
+        normalized, hu = central, numpy.zeros((0, 7))
     inertia = inertia_2d(central)
     axis_major, axis_minor, eccentricity, orientation = axes_eccentricity_orientation(
         inertia
