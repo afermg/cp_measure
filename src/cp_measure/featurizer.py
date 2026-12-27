@@ -531,10 +531,11 @@ def _featurize_batch(
 def _one_object(image: np.ndarray, masks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """A batch of one 8-pixel-wide image with one object in its first mask type,
     with the channels, mask types, dimensionality and dtypes of ``image`` and
-    ``masks``. The pixels are a ramp, so that no family warns of constant input."""
+    ``masks``. All pixels are 1 but one in the object: no family warns of constant
+    input, and the Costes threshold searches end at their first step."""
     spatial = (8,) * (image.ndim - 2)
-    one_image = np.empty((1, image.shape[1], *spatial), image.dtype)
-    one_image[:] = np.linspace(0.1, 0.9, 8 ** len(spatial)).reshape(spatial)
+    one_image = np.ones((1, image.shape[1], *spatial), image.dtype)
+    one_image[(0, slice(None), *(1,) * len(spatial))] = 0.1
     one_masks = np.zeros((1, masks.shape[1], *spatial), masks.dtype)
     one_masks[(0, 0, *(slice(1, 7),) * len(spatial))] = 1
     return one_image, one_masks
