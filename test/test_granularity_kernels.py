@@ -1,6 +1,6 @@
 """Numba granularity kernels bit for bit against scipy/skimage, at the inputs (ties,
-hot borders, inf/NaN edge taps, long geodesics) the public 2D path reaches only
-to rounding. NaN payloads and signs may differ."""
+hot borders, inf/NaN edge taps, plateaus) the public 2D path reaches only to
+rounding. NaN payloads and signs may differ."""
 
 import math
 
@@ -8,8 +8,6 @@ import numpy
 import pytest
 import scipy.ndimage
 import skimage.morphology as M
-
-from conftest import requires_jit
 
 kernels = pytest.importorskip("cp_measure.core.numba._granularity")
 
@@ -21,9 +19,10 @@ def disk_reduce(image, radius, dilate):
     return kernels._disk_reduce(padded, radius, halfwidths, *a.shape, dilate)
 
 
-def plus_reduce(image, dilate):
-    a = numpy.ascontiguousarray(image, dtype=numpy.float64)
-    return kernels._plus_reduce(kernels._pad_edge(a, 1), *a.shape, dilate)
+def cross_erode(image):
+    out = numpy.empty_like(image)
+    kernels._cross_erode(image, out)
+    return out
 
 
 def ball_reduce(volume, radius, dilate):
@@ -83,60 +82,49 @@ def test_disk_erosion_and_dilation(radius, name):
     )
 
 
+@pytest.mark.parametrize("shape", [(23, 19), (1, 19), (23, 1), (1, 1)])
 @pytest.mark.parametrize("name", NAMES)
-def test_cross_erosion_and_dilation(name):
-    image = images(0, (23, 19))[name]
-    numpy.testing.assert_array_equal(
-        plus_reduce(image, False), M.erosion(image, M.disk(1))
-    )
-    numpy.testing.assert_array_equal(
-        plus_reduce(image, True), M.dilation(image, M.disk(1))
-    )
+def test_cross_erosion(shape, name):
+    image = images(0, shape)[name]
+    numpy.testing.assert_array_equal(cross_erode(image), M.erosion(image, M.disk(1)))
 
 
-@pytest.mark.parametrize("name", ["random", "int_ties", "gradient", "single_spike"])
-def test_reconstruction_cascade(name):
-    """Each spectrum step reconstructs under the previous step's result."""
-    pixels = images(3, (25, 25))[name]
-    eroded, mask = pixels, pixels
-    for _ in range(5):
-        eroded = plus_reduce(eroded, False)
-        got = kernels.reconstruction_by_dilation_2d(eroded, mask)
-        expected = M.reconstruction(eroded, mask, footprint=M.disk(1))
-        numpy.testing.assert_array_equal(got, expected)
-        mask = got
+def neighbours(image, fill):
+    """The images of the four neighbours of each pixel, ``fill`` past the border."""
+    padded = numpy.pad(image, 1, constant_values=fill)
+    return padded[:-2, 1:-1], padded[2:, 1:-1], padded[1:-1, :-2], padded[1:-1, 2:]
 
 
-@pytest.mark.parametrize("offset", [(0, 0), (65536, 0), (0, 65536)])
-def test_reconstruction_long_geodesic(offset):
-    """A serpentine corridor forces FIFO propagation, also past 16-bit coordinates."""
-    size = 41
-    mask = numpy.zeros((size, size))
-    mask[1:-1, 1:-1] = 9.0
-    for i in range(2, size - 2, 2):  # walls from alternating sides
-        if (i // 2) % 2 == 0:
-            mask[i, 1:-2] = 0.0
-        else:
-            mask[i, 2:-1] = 0.0
-    seed = numpy.zeros((size, size))
-    seed[1, 1] = 9.0
-    padding = ((offset[0], 0), (offset[1], 0))
-    mask, seed = numpy.pad(mask, padding), numpy.pad(seed, padding)
-    numpy.testing.assert_array_equal(
-        kernels.reconstruction_by_dilation_2d(seed, mask),
-        M.reconstruction(seed, mask, footprint=M.disk(1)),
-    )
+def geodesic_reconstruction(seed, mask):
+    """Reconstruction by dilation (4-connectivity) in plain NumPy: geodesic dilations
+    of ``min(seed, mask)`` under ``mask`` until nothing changes. Comparisons with NaN
+    are false, so a NaN pixel of ``mask`` stays NaN and passes nothing on."""
+    out = numpy.where(seed < mask, seed, mask)
+    while True:
+        grown = out
+        for neighbour in neighbours(out, -numpy.inf):
+            grown = numpy.where(neighbour > grown, neighbour, grown)
+        grown = numpy.where(grown > mask, mask, grown)
+        if numpy.array_equal(grown, out, equal_nan=True):
+            return out
+        out = grown
 
 
-def cascade_sums(pixels, ng, starts, cells, values):
-    """The spectrum sums as computed before the max-tree: per step a cross erosion,
-    its reconstruction under the previous step's and the per-label sums."""
+def skimage_reconstruction(seed, mask):
+    return M.reconstruction(seed, mask, footprint=M.disk(1))
+
+
+def cascade_sums(pixels, ng, starts, cells, values, reconstruct):
+    """The spectrum sums step by step: a cross erosion (a NaN pixel stays NaN and is
+    never a neighbour's minimum), ``reconstruct(erosion, previous reconstruction)``
+    and the per-label sums of the readback tables, added in table order."""
     labels = numpy.repeat(numpy.arange(starts.size - 1), numpy.diff(starts))
     out = numpy.zeros((ng, starts.size - 1))
     eroded = reconstructed = pixels
     for step in range(ng):
-        eroded = plus_reduce(eroded, False)
-        reconstructed = kernels.reconstruction_by_dilation_2d(eroded, reconstructed)
+        for neighbour in neighbours(eroded, numpy.inf):
+            eroded = numpy.where(neighbour < eroded, neighbour, eroded)
+        reconstructed = reconstruct(eroded, reconstructed)
         weighted = values * reconstructed.ravel()[cells]
         out[step] = numpy.bincount(labels, weighted, minlength=starts.size - 1)
     return out
@@ -178,22 +166,23 @@ SPECTRUM_IMAGES = {
 @pytest.mark.parametrize("dtype", [numpy.float32, numpy.float64])
 @pytest.mark.parametrize("name", SPECTRUM_IMAGES)
 def test_spectrum_sums_match_reconstruction_cascade(name, dtype):
-    """The max-tree spectrum against the per-step cascade, bit for bit, where ties,
-    plateaus, borders or non-finite pixels decide the reconstruction. A zero's sign
-    may differ between the two reconstructions (``signed_zeros``), never a sum."""
+    """The max-tree spectrum against the step-by-step cascade, bit for bit, where
+    ties, plateaus, borders or non-finite pixels decide the reconstruction. A zero's
+    sign may differ between the two reconstructions (``signed_zeros``), never a sum."""
     rng = numpy.random.default_rng(5)
     for image in SPECTRUM_IMAGES[name](rng):
         pixels = image.astype(dtype)
         tables = every_pixel_tables(pixels.size, rng)
         with numpy.errstate(invalid="ignore"):  # inf - inf in the all-pixel sum
-            expected = cascade_sums(pixels, 5, *tables)
+            expected = cascade_sums(pixels, 5, *tables, geodesic_reconstruction)
         assert_same_bits(kernels.spectrum_sums_2d(pixels, 5, *tables), expected)
 
 
 @pytest.mark.parametrize("resampling", ["exact", "cellprofiler"])
 def test_granularity_matches_reconstruction_cascade(monkeypatch, resampling):
     """``get_granularity`` of a non-square image with the default sizes, against the
-    same call with the per-step cascade in place of the max-tree spectrum."""
+    same call with skimage's reconstruction, step by step, in place of the max-tree
+    spectrum."""
     from cp_measure.core.numba import measuregranularity as backend
 
     rng = numpy.random.default_rng(6)
@@ -210,7 +199,7 @@ def test_granularity_matches_reconstruction_cascade(monkeypatch, resampling):
     ):
         calls.append(ng)
         sums = kernels.label_sums(mask, orig_pixels, counts.size)
-        steps = cascade_sums(pixels, ng, starts, cells, values)
+        steps = cascade_sums(pixels, ng, starts, cells, values, skimage_reconstruction)
         return kernels._spectrum_values(sums, steps, counts, epsilon_floor)
 
     monkeypatch.setattr(backend, "granularity_spectrum_2d", cascade_spectrum)
@@ -221,17 +210,19 @@ def test_granularity_matches_reconstruction_cascade(monkeypatch, resampling):
         assert_same_bits(got[name], expected[name])
 
 
-@requires_jit  # 560,000 pixels
-def test_spectrum_sums_of_a_large_image_are_swept_in_blocks():
-    """Past the byte cap of the sweep array, the steps are taken in blocks (14 + 2)."""
+@pytest.mark.parametrize("ng", [1, 4, 5, 17])
+def test_spectrum_sums_are_swept_in_blocks(monkeypatch, ng):
+    """Past the byte budget of the sweep array the steps are taken four at a time
+    (17 = 4 + 4 + 4 + 4 + 1), NaN pixels included. The budget is a constant of the
+    compiled kernel, so it is lowered for the kernel's Python body."""
+    monkeypatch.setattr(kernels, "_SWEEP_BYTES", 1)
+    spectrum = getattr(kernels.spectrum_sums_2d, "py_func", kernels.spectrum_sums_2d)
     rng = numpy.random.default_rng(7)
-    pixels = numpy.round(40 * scipy.ndimage.gaussian_filter(rng.random((800, 700)), 2))
-    assert kernels._SWEEP_BYTES // pixels.nbytes == 14
-    rows, cols = numpy.indices(pixels.shape) // 100
-    mask = (7 * rows + cols + 1).astype(numpy.int32)
-    _, *tables = kernels.readback_tables(mask, 56, 1.0, 1.0, *pixels.shape)
-    got = kernels.spectrum_sums_2d(pixels, 16, *tables)
-    assert_same_bits(got, cascade_sums(pixels, 16, *tables))
+    pixels = rng.integers(0, 6, (31, 29)).astype(numpy.float32)
+    pixels[rng.random(pixels.shape) < 0.05] = numpy.nan
+    tables = every_pixel_tables(pixels.size, rng)
+    expected = cascade_sums(pixels, ng, *tables, geodesic_reconstruction)
+    assert_same_bits(spectrum(pixels, ng, *tables), expected)
 
 
 def test_spectrum_rejects_more_pixels_than_int32():
