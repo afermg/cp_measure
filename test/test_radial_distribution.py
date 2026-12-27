@@ -536,21 +536,28 @@ def plain_radial(labels, pixels, scaled, bin_count, maximum_radius):
 # differ from the compiled left-to-right sum from 8 bins on.
 @requires_jit
 @requires_numba
+@pytest.mark.parametrize("dtype", [np.float64, np.uint16, np.float32])
 @pytest.mark.parametrize("scaled", [True, False])
 @pytest.mark.parametrize("bin_count", [1, 4, 16])
-def test_numba_equals_plain_reference(scaled, bin_count):
+def test_numba_equals_plain_reference(scaled, bin_count, dtype):
     """A label in two parts, crops cut by the image border, a single pixel, absent
-    labels and an object without intensity, in two channels of one mask."""
+    labels and an object without intensity, in two channels of one mask. The kernel
+    reads uint16 and float32 images as they are and sums their pixels in float64, so
+    the reference measures their exact float64 copy."""
     masks = many_objects_masks()
     masks[44:54, 70:80] = 1  # a second part of label 1, out of reach of its centre
     pixels = random_pixels((2, *masks.shape))
+    if dtype is np.uint16:
+        pixels *= 65535
+    pixels = pixels.astype(dtype)
     pixels[1][masks == 3] = 0  # NaN fractions, in the second channel only
     kwargs = dict(scaled=scaled, bin_count=bin_count, maximum_radius=12)
     set_accelerator("numba")
     got = radial([masks, masks], list(pixels), include_bin_number=False, **kwargs)
     bins = bin_count + (not scaled)
     for result, channel in zip(got, pixels, strict=True):
-        want = np.stack(plain_radial(masks, channel, **kwargs))[..., :bins]
+        want = plain_radial(masks, channel.astype(np.float64), **kwargs)
+        want = np.stack(want)[..., :bins]
         # result columns are bin-major: (FracAtD, MeanFrac, RadialCV) of bin 1, ...
         np.testing.assert_array_equal(
             np.stack(list(result.values())),
@@ -559,18 +566,22 @@ def test_numba_equals_plain_reference(scaled, bin_count):
 
 
 @requires_numba
-def test_channels_of_one_mask_equal_separate_calls():
+@pytest.mark.parametrize(
+    ("scaled", "maximum_radius"),
+    [(True, 100), (False, 10)],
+    ids=["scaled", "unscaled-with-overflow"],
+)
+def test_channels_of_one_mask_equal_separate_calls(scaled, maximum_radius):
     """Channels that share a mask are summed in one pass over each object; no
     channel's values may depend on the others."""
     masks = disconnected_masks()
     pixels = random_pixels((3, *masks.shape))
     pixels[1][masks == 2] = 0  # NaN fractions, in the second channel only
+    kwargs = dict(scaled=scaled, maximum_radius=maximum_radius)
     set_accelerator("numba")
-    together = radial([masks] * 3, list(pixels), scaled=False, maximum_radius=10)
+    together = radial([masks] * 3, list(pixels), **kwargs)
     for got, channel in zip(together, pixels, strict=True):
-        assert_results_equal(
-            got, radial(masks, channel, scaled=False, maximum_radius=10)
-        )
+        assert_results_equal(got, radial(masks, channel, **kwargs))
 
 
 @requires_numba
