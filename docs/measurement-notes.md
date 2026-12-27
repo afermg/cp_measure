@@ -532,23 +532,23 @@ further workloads show large numerical discrepancies, a speed penalty, or no
 useful speedup from keeping these steps in Numba. This setting neither removes
 SciPy as a dependency nor disables unrelated exceptional-case reference fallbacks.
 
-The fused searches share #167's exact positive-slope entry calculation: a
-pixel joins the sorted background at the first representable threshold that
-satisfies the original strict comparisons. For positive slopes, Bisection
-answers its steps from a grid over each object's own entry steps (binned so it
-has at most one row per pixel) for objects with at least 64 pixels and an
-acquisition scale up to 2**20; other objects use its one-pass moment scan. The
-float32-rounded thresholds of the image-wide CellProfiler recipe need
-full-scale tables, so there the grid needs at least 32768 pixels and an
-acquisition scale small enough relative to the object's size.
-Sorting ordinary objects slowed Faster mode relative to the fused scan in
-matched tests, so that #167 dispatch is deliberately not carried over.
-Long linear searches retain
+For positive slopes, Bisection sorts each object of at least 64 pixels once
+into coarse bins, about one bin per two pixels, ordered by the step at which a
+pixel enters the background. At each step, the pixels in bins below both
+thresholds' bins are background and the pixels in bins above both are not.
+Only the pixels of the bins in between take the original strict comparisons, so
+the bins themselves decide no pixel. The float32-rounded thresholds of the
+image-wide CellProfiler recipe therefore use the same search. Other objects
+use the one-pass moment scan. The full sort of #167 slowed Faster mode relative
+to the fused scan in matched tests, so that dispatch is not carried over.
+Long linear searches keep #167's exact positive-slope entry calculation, where
+a pixel joins the sorted background at the first representable threshold that
+satisfies the original strict comparisons, and they retain
 their delayed sort and guarded negative-slope sweep. All paths use the same
 rounding guard, mode-specific cutoffs and `scipy_ties` replay policy; acceleration
-does not change the policy or introduce image-wide thresholds. Sorted scratch
-is capped at 2^22 pixels and grid scratch at scale 2^20; larger inputs scan when
-neither bounded path is eligible. Dispatch constants are frozen in Numba's
+does not change the policy or introduce image-wide thresholds. The sorted
+scratch of the linear searches is capped at 2^22 pixels, and larger objects
+scan. Dispatch constants are frozen in Numba's
 compiled kernels, not runtime tuning parameters.
 
 Both backends apply the same per-object normalization canonicalization before
