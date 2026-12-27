@@ -292,7 +292,7 @@ def _featurize_batch(
     fused_zernike: _Fused | None = None,
     fused_granularity: _Fused | None = None,
     fused_costes: _Fused | None = None,
-) -> tuple[list[tuple[list[np.ndarray], list[tuple]]], list[str]]:
+) -> tuple[list[tuple[list[np.ndarray], list[tuple]]], list[str] | None]:
     """Measure the batch with pre-resolved names and features.
 
     Internal worker: all setup (config/name resolution, feature collection,
@@ -302,7 +302,7 @@ def _featurize_batch(
     pairs, so a backend can parallelize across the whole batch and reuse per-mask
     work. Returns ``([(blocks, rows), ...], columns)``: one block per non-empty mask
     type of each item, with the same columns and order as measuring each image on
-    its own.
+    its own. ``columns`` is None when no item has objects.
 
     ``shape_feats`` and ``channel_feats`` contain ``(function, kwargs)`` pairs:
     shape measurements run once per mask type, channel measurements once per mask
@@ -525,9 +525,20 @@ def _featurize_batch(
                     ids.tolist(),  # plain ints: one type for any mask dtype, JSON-safe
                 )
             )
-    if columns is None:
-        raise ValueError("no images had labelled objects (all batch items were empty)")
     return out, columns
+
+
+def _one_object(image: np.ndarray, masks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A batch of one 8-pixel-wide image with one object in its first mask type,
+    with the channels, mask types, dimensionality and dtypes of ``image`` and
+    ``masks``. All pixels are 1 but one in the object: no family warns of constant
+    input, and the Costes threshold searches end at their first step."""
+    spatial = (8,) * (image.ndim - 2)
+    one_image = np.ones((1, image.shape[1], *spatial), image.dtype)
+    one_image[(0, slice(None), *(1,) * len(spatial))] = 0.1
+    one_masks = np.zeros((1, masks.shape[1], *spatial), masks.dtype)
+    one_masks[(0, 0, *(slice(1, 7),) * len(spatial))] = 1
+    return one_image, one_masks
 
 
 def featurize(
@@ -552,9 +563,10 @@ def featurize(
     with one Z slice is measured as the 2D image of that slice, so every family
     returns its 2D features and names. For Z>1, the 2D-only families are skipped.
 
-    Only labelled objects produce rows. If measurements run, one warning reports
-    the count and up to ten original indices of images with no labels in any mask type.
-    An entirely unlabelled or zero-length batch raises ValueError. If features
+    Only labelled objects produce rows. One warning reports the count and up to ten
+    original indices of images with no labels in any mask type. A batch without any
+    label, or of zero length, returns no rows and the columns a batch with objects
+    returns for this configuration, so the tables of several calls stack. If features
     are enabled but none apply to the batch (e.g. one channel, correlation
     only), labelled objects retain their rows and the matrix has zero columns.
 
@@ -583,9 +595,10 @@ def featurize(
     Returns
     -------
     data : numpy.ndarray
-        2-D float array ``(n_rows, n_features)`` stacked over all non-empty images.
+        2-D float array ``(n_rows, n_features)`` stacked over all non-empty images;
+        ``(0, n_features)`` when no image has objects.
     columns : list[str]
-        Feature column names (identical across batch items).
+        Feature column names (identical across batch items, with or without objects).
     rows : list[tuple]
         One ``(image_id, object_name, label)`` per row; ``label`` is a Python int.
 
@@ -667,10 +680,7 @@ def featurize(
     channel_feats = _collect_channel_features(config, core_funcs)
     corr_feats = _collect_correlation_features(config, corr_funcs, len(channels))
     ids = image_ids if image_ids is not None else range(batch_size)
-    measured, columns = _featurize_batch(
-        image,
-        masks,
-        ids,
+    features = (
         channels,
         objects,
         shape_feats,
@@ -681,6 +691,11 @@ def featurize(
         None if is_3d else _fused_granularity(config, core_funcs),
         _fused_costes(corr_feats),
     )
+    measured, columns = _featurize_batch(image, masks, ids, *features)
+    if columns is None:
+        # No image has objects. The families name their own features, so the columns
+        # come from one synthetic object measured by the same calls.
+        _, columns = _featurize_batch(*_one_object(image, masks), [0], *features)
     # Rows stay image-major, then mask type, as when measuring image by image.
     all_blocks = []
     all_rows = []

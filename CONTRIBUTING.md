@@ -122,7 +122,7 @@ The project is actively developing in these areas:
 
 - We aim to reproduce CellProfiler's results. [Differences from CellProfiler](https://cp-measure.readthedocs.io/en/latest/cellprofiler.html) lists where the defaults deliberately differ, and the options that match CellProfiler. The numba backend is the default when numba is installed, and the tests compare it against the NumPy implementation.
 - The Image-wide functions will not be implemented directly, they were originally implemented independently to the Object (mask) functions. We will adjust the existing functions assume that an image-wide measurement is the same as measuring an object with the same size as the intensity image.
-- `featurize` validates input shapes and dtypes, skips images with no objects, and rejects an all-empty batch. Raw measurement functions check less, and empty masks have no uniform contract: some return empty results, others raise. See [measurement support](docs/functions.md#2d-and-3d).
+- `featurize` validates input shapes and dtypes, skips images with no objects, and returns a table without rows for an all-empty batch. Raw measurement functions check less, and empty masks have no uniform contract: some return empty results, others raise. See [measurement support](docs/functions.md#2d-and-3d).
 
 ## Communication
 

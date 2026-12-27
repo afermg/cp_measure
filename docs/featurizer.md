@@ -118,7 +118,7 @@ assert rows == [(0, "object", 42)]
 
 ## Empty images and missing channels
 
-- A mask type with no labels gives no rows; the other mask types in that image still do. One warning lists the images with no labels at all. A batch with no labels anywhere raises `ValueError`.
+- A mask type with no labels gives no rows; the other mask types in that image still do. One warning lists the images with no labels at all. A batch with no labels anywhere gives no rows and the same columns as a batch with objects, so the tables of separate calls still stack.
 - If a family can't run on the input (e.g. correlations with one channel), the others still run.
 
 ## Costes channel pairs
