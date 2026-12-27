@@ -538,9 +538,12 @@ pixel enters the background. The sort keeps an index into the pixels, not a
 copy of them. At each step, the pixels in bins below both
 thresholds' bins are background and the pixels in bins above both are not.
 Only the pixels of the bins in between take the original strict comparisons, so
-the bins themselves decide no pixel. The float32-rounded thresholds of the
-image-wide CellProfiler recipe therefore use the same search. Other objects
-use the one-pass moment scan. The full sort of #167 slowed Faster mode relative
+the bins themselves decide no pixel and each step's count is exact. The
+float32-rounded thresholds of the image-wide CellProfiler recipe therefore use
+the same search. A step's correlation is computed from floating-point sums over
+the bins. When the correlation is within the reduction-error bound of zero, the
+original pass over the object decides the step, as on the other paths. Other
+objects use the one-pass moment scan. The full sort of #167 slowed Faster mode relative
 to the fused scan in matched tests, so that dispatch is not carried over.
 Long linear searches keep #167's exact positive-slope entry calculation, where
 a pixel joins the sorted background at the first representable threshold that

@@ -5,9 +5,12 @@ The regression line and coefficient sums use NumPy's pairwise summation
 (``numpy_sum``/``numpy_var``): tiny changes in the fitted line can change
 threshold inclusion (#118). Undefined results return a status per object; the
 wrapper emits the reference's warning, or replays the reference where its
-diagnostics need SciPy. Bisection steps and long linear searches answer from
-moments or sorted prefix sums but make the exact kernel's decisions. No
-fastmath or grid rounding is used. Bisections of positive slopes sort the
+diagnostics need SciPy. Bisection steps and long linear searches compute each
+candidate's r from floating-point moments or sorted prefix sums. Their decisions
+are the exact kernel's because of an error bound, not because those sums are
+exact: when r is within the bound of a decision point, the exact kernel's pass
+decides the step (:func:`_r_or_exact`). No fastmath or grid rounding is used.
+Bisections of positive slopes sort the
 object's pixels once into coarse bins and test only the bins at a candidate's
 thresholds (:func:`_sort_bins`); the same rounding guard and SciPy-resume
 protocol serve every path. Long linear searches keep their delayed sort,
@@ -1129,6 +1132,10 @@ def _binned_count_pearson(g1, g2, lo, hi, thr_fi, thr_si, totals, bins, walk, de
     pairs of the bins in between take the scan's own test. The sums over the bins
     below are walked from the nearer row of ``walk`` (:func:`_walk_ends`) and left
     in ``walk[2]``, with the additions they took for :func:`_r_or_exact`'s bound.
+
+    So the count is exact, and r is not: its sums are floating-point additions in
+    the bins' order. :func:`_r_or_exact` decides the step with that r only when it
+    is farther from zero than its error bound; otherwise the scan's pass decides.
     """
     order, starts, keys = bins
     c1, c2 = totals[7], totals[8]
