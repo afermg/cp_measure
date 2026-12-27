@@ -41,6 +41,7 @@ def _touching_objects():
     masks[:12, :15] = 2
     masks[:12, 15:] = 3  # uniform
     masks[4:8, 11:19] = 5  # inside the bounding boxes of 2 and 3
+    masks[4, 11:15], masks[4, 15:17] = 2, 3  # so the first row of 5 is not its widest
     masks[12:] = 9  # around the ones below
     masks[14:19, 8:14] = 0
     masks[16, 10] = 12
