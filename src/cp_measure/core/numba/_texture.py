@@ -135,8 +135,10 @@ def _haralick_13(cmat, occ, fm1, T, out, d, work):
     The GLCM is symmetric and ``cmat`` holds its cells ``(i, j)`` with ``i <= j``.
     ``occ`` lists the non-zero ones as ``(i, j)`` rows, in the order the build
     first touched them; a row stands for its mirror image ``(j, i)`` too, which
-    is summed right after it. The raster-order sum moves the float results by
-    ~1e-11 against an ``(i, j)``-order one. ``work`` is the caller's scratch.
+    is summed right after it. Which of the two is summed first does not matter:
+    both add the same term to every sum except ``px``, where they add it to two
+    different entries. The raster-order sum moves the float results by ~1e-11
+    against an ``(i, j)``-order one. ``work`` is the caller's scratch.
     """
     p_occ, px, px_plus_y, px_minus_y = work
     px = px[:fm1]  # marginal (== row & col marginal; GLCM is symmetric)
@@ -154,7 +156,7 @@ def _haralick_13(cmat, occ, fm1, T, out, d, work):
         # c / T, never c * (1/T): the reciprocal is a ulp off for most T, which
         # leaves a uniform-intensity object with a tiny non-zero variance and so
         # slips past the vx == 0 guard below (Correlation ~1e15 instead of 1).
-        p = cmat[min(i, j), max(i, j)] / T
+        p = cmat[i, j] / T
         p_occ[t] = p
         plogp = p * np.log2(p)
         asm += p * p
@@ -162,14 +164,14 @@ def _haralick_13(cmat, occ, fm1, T, out, d, work):
         idm += p / ((i - j) * (i - j) + 1)
         px[j] += p
         px_plus_y[i + j] += p
-        px_minus_y[abs(i - j)] += p
+        px_minus_y[j - i] += p
         if i != j:  # the mirror image (j, i): the same terms once more
             asm += p * p
             entropy -= plogp
             idm += p / ((i - j) * (i - j) + 1)
             px[i] += p
             px_plus_y[i + j] += p
-            px_minus_y[abs(i - j)] += p
+            px_minus_y[j - i] += p
 
     ux = 0.0
     vx = 0.0
@@ -289,9 +291,17 @@ def haralick_all(levels, start, runs, offsets, empty_value=np.nan):
         for r in range(first, last):
             y0, y1 = min(y0, runs[r, 1]), max(y1, runs[r, 1])
             x0, x1 = min(x0, runs[r, 2]), max(x1, runs[r, 3])
-        sy = y1 - y0 + 1 + 2 * pad[1]
-        sx = x1 - x0 + 2 * pad[2]
-        size = (z1 - z0 + 1 + 2 * pad[0]) * sy * sx
+        nz, ny, nx = z1 - z0 + 1, y1 - y0 + 1, x1 - x0
+        if pad[0] >= nz or pad[1] >= ny or pad[2] >= nx:
+            # Narrower than the longest step along an axis, so the direction with
+            # that step has no pair. This also keeps the padded crop within three
+            # times the object's extent per axis, whatever the scale.
+            out[:, :, j] = empty_value
+            j += 1
+            continue
+        sy = ny + 2 * pad[1]
+        sx = nx + 2 * pad[2]
+        size = (nz + 2 * pad[0]) * sy * sx
         if size > crop.size:
             crop = np.empty(size, np.uint8)
         crop[:size] = 0
@@ -322,8 +332,8 @@ def haralick_all(levels, start, runs, offsets, empty_value=np.nan):
                     c = cmat[low, high]
                     # Without a branch: a pair with a zero level counts into row
                     # 0, which nothing reads, and its ``occ`` row is overwritten.
-                    occ[nocc, 0] = a
-                    occ[nocc, 1] = b
+                    occ[nocc, 0] = low
+                    occ[nocc, 1] = high
                     nocc += (c == 0) & (low != 0)
                     cmat[low, high] = c + 1 + (a == b)  # (a, a) is its own mirror
                     pairs += low != 0
@@ -333,8 +343,6 @@ def haralick_all(levels, start, runs, offsets, empty_value=np.nan):
             # T counts a pair in both orders.
             _haralick_13(cmat, occ[:nocc], fm1, 2 * pairs, out[:, :, j], d, work)
             for t in range(nocc):
-                a = np.int64(occ[t, 0])
-                b = np.int64(occ[t, 1])
-                cmat[min(a, b), max(a, b)] = 0
+                cmat[occ[t, 0], occ[t, 1]] = 0
         j += 1
     return out
