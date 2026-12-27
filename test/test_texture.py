@@ -8,6 +8,7 @@ from conftest import (
     assert_results_equal,
     featurizer_config,
     get_rng,
+    record_warnings,
     requires_numba,
 )
 
@@ -30,6 +31,112 @@ def _scene():
 def _feature(result, name):
     """One feature over all directions, ``(n_directions, n_objects)``."""
     return np.array([v for k, v in result.items() if k.split("_")[0] == name])
+
+
+def _touching_objects():
+    """Labels and grey levels: objects that share borders and bounding boxes and
+    touch the image edges, a one-pixel line, a single pixel, a uniform object,
+    one of zeros and label ids with gaps."""
+    masks = np.zeros((24, 30), np.int32)
+    masks[:12, :15] = 2
+    masks[:12, 15:] = 3  # uniform
+    masks[4:8, 11:19] = 5  # inside the bounding boxes of 2 and 3
+    masks[12:] = 9  # around the ones below
+    masks[14:19, 8:14] = 0
+    masks[16, 10] = 12
+    masks[14:16, 20:24] = 20  # all zeros
+    masks[21, 3:27] = 14
+    rng = get_rng()
+    levels = rng.integers(1, 256, masks.shape).astype(np.uint8)
+    levels[rng.random(masks.shape) < 0.2] = 255  # the level left with 2 grey levels
+    levels[rng.random(masks.shape) < 0.1] = 0
+    levels[masks == 3] = 200
+    levels[masks == 20] = 0
+    return masks, levels
+
+
+def _reference_haralick(glcm):
+    """The 13 features of a symmetric co-occurrence matrix, as
+    ``cp_measure.core._haralick`` defines them."""
+    p = glcm / glcm.sum()
+    i, j = np.indices(p.shape)
+    values = np.arange(len(p))
+    marginal = p.sum(axis=0)
+    sums = np.bincount((i + j).ravel(), p.ravel())
+    sum_values = np.arange(sums.size)
+    differences = np.bincount(abs(i - j).ravel(), p.ravel(), minlength=len(p))
+
+    def entropy(weights):
+        return -sum(w * np.log2(w) for w in weights.ravel() if w > 0)
+
+    mean = values @ marginal
+    variance = (values - mean) ** 2 @ marginal
+    mean_sum = sum_values @ sums
+    mutual_info = max(0.0, 2 * entropy(marginal) - entropy(p))
+    return [
+        (p**2).sum(),
+        values**2 @ differences,
+        ((i - mean) * (j - mean) * p).sum() / variance if variance else 1.0,
+        variance,
+        (p / (1 + (i - j) ** 2)).sum(),
+        mean_sum,
+        (sum_values - mean_sum) ** 2 @ sums,
+        entropy(sums),
+        entropy(p),
+        differences.var(),
+        entropy(differences),
+        -mutual_info / entropy(marginal) if entropy(marginal) else 0.0,
+        np.sqrt(-np.expm1(-2 * mutual_info)),
+    ]
+
+
+def _reference_texture(masks, levels, scale):
+    """``(4 * 13, n_objects)``: per object and direction, the features of the
+    co-occurrence matrix of the object's own non-zero levels ``scale`` apart. An
+    object that lacks such a pair in any direction is NaN throughout."""
+    objects = []
+    for label in np.unique(masks[masks > 0]):
+        own = np.where(masks == label, levels, 0).astype(int)
+        features = []
+        for dy, dx in ((0, scale), (scale, scale), (scale, 0), (scale, -scale)):
+            glcm = np.zeros((own.max() + 1, own.max() + 1))
+            for y, x in np.argwhere(own):
+                y2, x2 = y + dy, x + dx
+                inside = 0 <= y2 < own.shape[0] and 0 <= x2 < own.shape[1]
+                if inside and own[y2, x2]:
+                    glcm[own[y, x], own[y2, x2]] += 1
+            glcm += glcm.T
+            features += _reference_haralick(glcm) if glcm.any() else [np.nan] * 13
+        objects.append(np.full(52, np.nan) if np.isnan(features).any() else features)
+    return np.array(objects).T
+
+
+@pytest.mark.parametrize("gray_levels", [2, 16, 256])
+@pytest.mark.parametrize("scale", [1, 3, 6])
+def test_matches_direct_cooccurrence_matrices(accelerator, scale, gray_levels):
+    """One call with two channels (a float32 and a uint16 one) on one mask and
+    two masks on one channel. A pair that leaves its object must not count."""
+    texture = get_core_measurements(sanitize=False)["texture"]  # keep the id gaps
+    masks, levels = _touching_objects()
+    mirrored, flipped = levels[:, ::-1], masks[::-1].copy()
+    scenes = [(masks, levels), (masks, mirrored), (flipped, levels)]
+    as_float = (levels / 255).astype(np.float32)
+    got = texture(
+        [masks, masks, flipped],
+        [as_float, mirrored.astype(np.uint16) * 257, as_float],
+        scale=scale,
+        gray_levels=gray_levels,
+    )
+    for result, (labels, expected_levels) in zip(got, scenes, strict=True):
+        if gray_levels != 256:  # the fixed rescaling of the uint8 levels, cast down
+            expected_levels = (expected_levels / 255 * (gray_levels - 1)).astype(
+                np.uint8
+            )
+        expected = _reference_texture(labels, expected_levels, scale)
+        assert np.isfinite(expected).any() and np.isnan(expected).any()
+        # InfoMeas2 amplifies round-off near zero.
+        atol = {k: 1e-7 if k.startswith("InfoMeas2") else 1e-12 for k in result}
+        assert_results_equal(result, dict(zip(result, expected)), rtol=1e-9, atol=atol)
 
 
 @pytest.mark.parametrize(
@@ -129,6 +236,74 @@ def test_numba_matches_numpy(case):
     # InfoMeas2 amplifies round-off near zero.
     atol = {k: 1e-7 if k.startswith("InfoMeas2") else 1e-12 for k in expected}
     assert_results_equal(got, expected, rtol=1e-9, atol=atol)
+
+
+UNUSUAL = {
+    "nan": lambda masks, pixels: (masks, np.where(pixels > 0.9, np.nan, pixels)),
+    # A NaN hides values outside [-1, 1] from scikit-image's range check.
+    "nan_and_out_of_range": lambda masks, pixels: (
+        masks,
+        np.where(pixels > 0.9, np.nan, 4 * pixels - 2),
+    ),
+    "out_of_range": lambda masks, pixels: (masks, 1.5 * pixels),
+    "inf": lambda masks, pixels: (masks, np.where(pixels > 0.9, -np.inf, pixels)),
+    "negative": lambda masks, pixels: (masks, pixels - 0.5),
+    "float16": lambda masks, pixels: (masks, pixels.astype(np.float16)),
+    "longdouble": lambda masks, pixels: (masks, pixels.astype(np.longdouble)),
+    "int16": lambda masks, pixels: (masks, (60000 * pixels - 30000).astype(np.int16)),
+    "bool": lambda masks, pixels: (masks, pixels > 0.5),
+    "no_objects": lambda masks, pixels: (np.zeros_like(masks), pixels),
+    "empty_image": lambda masks, pixels: (masks[:0], pixels[:0]),
+}
+
+
+def _outcome(masks, pixels):
+    """The selected backend's result and warnings, or its error message."""
+    try:
+        return record_warnings(get_core_measurements()["texture"], masks, pixels)
+    except ValueError as error:
+        return str(error)
+
+
+@requires_numba
+@pytest.mark.parametrize("case", UNUSUAL)
+def test_numba_treats_unusual_pixels_as_numpy(case):
+    """The same error, or the same warnings and features."""
+    masks, pixels = UNUSUAL[case](*_scene())
+    expected = _outcome(masks, pixels)
+    cp_measure.set_accelerator("numba")
+    got = _outcome(masks, pixels)
+    if isinstance(expected, str):
+        assert got == expected
+    else:
+        assert got[1] == expected[1]
+        atol = {k: 1e-7 if k.startswith("InfoMeas2") else 1e-12 for k in expected[0]}
+        assert_results_equal(got[0], expected[0], rtol=1e-9, atol=atol)
+
+
+@requires_numba
+def test_numba_quantise_matches_img_as_ubyte():
+    """On every uint16 value and next to every rounding boundary of a float."""
+    import skimage.util
+
+    from cp_measure.core.measuretexture import _prep_levels, _prep_pixels
+    from cp_measure.core.numba._texture import quantise
+
+    every = np.arange(2**16, dtype=np.uint16)
+    labels = np.ones(every.shape, np.int32)
+    got = np.empty(every.shape, np.uint8)
+    assert quantise(_prep_pixels(labels, every, 3, 256)[0], got)
+    np.testing.assert_array_equal(got, _prep_levels(labels, every, 3, 256)[0])
+    for dtype in (np.float32, np.float64):
+        # k / 510 is a level for an even k and the boundary of two for an odd one
+        edges = (np.arange(-510, 511) / 510).astype(dtype)
+        sweep = np.concatenate(
+            [edges, np.nextafter(edges, dtype(-2)), np.nextafter(edges, dtype(2))]
+        )
+        sweep = sweep[abs(sweep) <= 1]
+        got = np.empty(sweep.shape, np.uint8)
+        assert quantise(sweep, got)
+        np.testing.assert_array_equal(got, skimage.util.img_as_ubyte(sweep))
 
 
 @requires_numba
@@ -231,13 +406,14 @@ def test_grey_level_255_without_jit():
     (``NUMBA_DISABLE_JIT``), where NumPy 2 keeps ``uint8 + 1`` as uint8."""
     import mahotas.features
 
-    from cp_measure.core.numba._texture import DELTAS_2D, haralick_object
+    from cp_measure.core.numba._texture import DELTAS_2D, haralick_all, object_runs
 
     crop = np.random.default_rng(0).integers(0, 256, (12, 12)).astype(np.uint8)
     crop[0, 0] = 255
     # With NUMBA_DISABLE_JIT the kernel is already a plain function.
-    kernel = getattr(haralick_object, "py_func", haralick_object)
-    got = kernel(np.ascontiguousarray(crop[np.newaxis]), DELTAS_2D)
+    kernel = getattr(haralick_all, "py_func", haralick_all)
+    runs = object_runs(np.ones((1, 12, 12), np.int32))
+    got = kernel(np.ascontiguousarray(crop[np.newaxis]), *runs, DELTAS_2D)[:, :, 0]
     exp = mahotas.features.haralick(crop, distance=1, ignore_zeros=True)
     # Variance and Correlation (columns 2 and 3) use the centred form, see above.
     for i in range(13):
