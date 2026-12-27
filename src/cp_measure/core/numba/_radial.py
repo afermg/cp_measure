@@ -9,7 +9,8 @@ Kernels backing :func:`cp_measure.core.numba.measureobjectintensitydistribution.
   concave, ring and single-pixel shapes) and is ~35x faster on small crops.
 - :func:`radial_object`: one fused pass per crop computing the centre, the
   geodesic, the per-bin histograms and the per-(bin, wedge) sums that replace the
-  reference's repeated ``scipy.sparse.coo_matrix(...).toarray()`` builds.
+  reference's repeated ``scipy.sparse.coo_matrix(...).toarray()`` builds, in
+  float64 or, as the reference's ``precision="input"``, in float32.
 
 - :func:`radial_cv`: ``RadialCV`` from the per-(bin, wedge) sums, reproducing the
   reference's ``numpy.ma`` expression value for value.
@@ -77,7 +78,9 @@ def geodesic_chamfer_fifo(mask, si, sj):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def radial_object(m, pix, d_to_edge, scaled, bin_count, maximum_radius):
+def radial_object(
+    m, pix, d_to_edge, scaled, bin_count, maximum_radius, single, chunk, ci, cj
+):
     """All per-object radial work for one cropped object, in one numba pass.
 
     Folds the centre (argmax of ``d_to_edge`` within ``m``), the chamfer geodesic,
@@ -87,23 +90,31 @@ def radial_object(m, pix, d_to_edge, scaled, bin_count, maximum_radius):
     length ``bin_count + 1`` (last entry = overflow bin) and two ``(bin_count + 1,
     8)`` arrays from which the host computes ``RadialCV``.
 
-    The centre is the first maximal ``d_to_edge`` pixel in C order, the
-    reference's rule (``_center_distances``). ``error_model="numpy"``
+    The centre is ``(ci, cj)``, or for a negative ``ci`` the first maximal
+    ``d_to_edge`` pixel in C order, the reference's default rule
+    (``_center_distances``). ``error_model="numpy"``
     gives ``nan`` for a ``0/0`` like the reference.
+
+    ``single`` sums the intensities in float32, as the reference does for a
+    float32 image with ``precision="input"``; the sums are returned in float64,
+    which holds them exactly. ``chunk`` is ``numpy_sum_chunk()`` to add the bins in
+    NumPy's order, as the reference does, or negative for the serial total of the
+    default options, which is the same below 8 bins.
     """
     if bin_count < 0:
         raise ValueError("bin_count must be >= 0")
     H, W = m.shape
-    # Centre = first (C-order) pixel with the maximal distance-to-edge.
-    best = -1.0
-    ci = 0
-    cj = 0
-    for r in range(H):
-        for c in range(W):
-            if m[r, c] and d_to_edge[r, c] > best:
-                best = d_to_edge[r, c]
-                ci = r
-                cj = c
+    if ci < 0:
+        # Centre = first (C-order) pixel with the maximal distance-to-edge.
+        best = -1.0
+        ci = 0
+        cj = 0
+        for r in range(H):
+            for c in range(W):
+                if m[r, c] and d_to_edge[r, c] > best:
+                    best = d_to_edge[r, c]
+                    ci = r
+                    cj = c
 
     d_from = geodesic_chamfer_fifo(m, ci, cj)
 
@@ -140,24 +151,37 @@ def radial_object(m, pix, d_to_edge, scaled, bin_count, maximum_radius):
             if abs(r - ci) > abs(c - cj):
                 w += 4
             v = pix[r, c]
-            hist[b] += v
+            if single:  # a float64 sum rounded to float32 is the float32 sum
+                hist[b] = np.float32(hist[b] + v)
+                wsum[b, w] = np.float32(wsum[b, w] + v)
+            else:
+                hist[b] += v
+                wsum[b, w] += v
             num[b] += 1.0
-            wsum[b, w] += v
             wcnt[b, w] += 1.0
 
     eps = np.finfo(np.float64).eps
     frac_at_d = np.zeros(nb)
     mean_frac = np.zeros(nb)
-    tot_h = hist.sum()
+    if chunk < 0:  # default options
+        tot_h = hist.sum()
+    elif single:
+        tot_h = np.float64(numpy_sum(hist.astype(np.float32), chunk))
+    else:
+        tot_h = numpy_sum(hist, chunk)
     tot_n = num.sum()
     for b in range(nb):
         frac_at_d[b] = hist[b] / tot_h
+        if single:  # the float32 quotient, as for the sums
+            frac_at_d[b] = np.float32(frac_at_d[b])
         mean_frac[b] = frac_at_d[b] / (num[b] / tot_n + eps)
     return frac_at_d, mean_frac, wsum, wcnt
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
+def radial_all(
+    labels, pixels, n, scaled, bin_count, maximum_radius, single, chunk, centers, field
+):
     """:func:`radial_object` for every label ``1..n`` of a 2D image in one call, for
     each channel of ``pixels`` (a tuple of ``(H, W)`` images) measured with these
     labels.
@@ -171,6 +195,12 @@ def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
     The crops and distance transforms depend only on the labels, so they are built
     once per object for all channels. Returns ``(frac_at_d, mean_frac, wedge_sums,
     wedge_counts, fallback)``, the first four with a leading channel axis.
+
+    ``single`` (one flag per channel) and ``chunk`` are :func:`radial_object`'s.
+    ``centers`` holds each object's centre as image ``(row, column)``, or is empty
+    for each crop's first maximum. A ``field`` of the image's shape (else empty)
+    receives every object pixel's distance to edge and nothing is measured: the
+    centres of ``center_tie_break="scipy"`` are found on it.
     """
     H, W = labels.shape
     r0 = np.full(n, H, np.int64)
@@ -208,6 +238,15 @@ def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
             fallback[k] = True
             continue
         d_to_edge = np.sqrt(squared_edt_2d(m).astype(np.float64))
+        if field.size:  # only the distances are wanted
+            for r in range(a, b):
+                for q in range(c, d):
+                    if m[r - a, q - c]:
+                        field[r, q] = d_to_edge[r - a, q - c]
+            continue
+        ci = cj = -1
+        if centers.size:
+            ci, cj = centers[k, 0] - a, centers[k, 1] - c
         pix = np.empty((b - a, d - c))
         for ch in range(C):
             chan = pixels[ch]
@@ -219,7 +258,18 @@ def radial_all(labels, pixels, n, scaled, bin_count, maximum_radius):
                 mean_frac[ch, k],
                 wedge_sums[ch, k],
                 wedge_counts[ch, k],
-            ) = radial_object(m, pix, d_to_edge, scaled, bin_count, maximum_radius)
+            ) = radial_object(
+                m,
+                pix,
+                d_to_edge,
+                scaled,
+                bin_count,
+                maximum_radius,
+                single[ch],
+                chunk,
+                ci,
+                cj,
+            )
     return frac_at_d, mean_frac, wedge_sums, wedge_counts, fallback
 
 

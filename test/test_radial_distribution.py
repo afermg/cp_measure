@@ -4,9 +4,16 @@ import numpy as np
 import pytest
 import scipy.ndimage
 
-from conftest import assert_results_equal, forbid, record_warnings, requires_numba
+from conftest import (
+    assert_results_equal,
+    featurizer_config,
+    forbid,
+    record_warnings,
+    requires_numba,
+)
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
+from cp_measure.featurizer import featurize
 from cp_measure.core.measureobjectintensitydistribution import (
     _center_distances,
     get_radial_distribution as numpy_radial,
@@ -46,6 +53,27 @@ def disconnected_masks():
     masks[5:30, 5:30] = 1
     masks[40:50, 40:50] = 1
     masks[35:55, 5:20] = 2
+    return masks
+
+
+def tie_masks():
+    """Objects with many pixels tied for the greatest distance to the edge."""
+    rows, columns = np.mgrid[0:72, 0:80]
+    masks = np.zeros((72, 80), np.int32)
+    masks[2:12, 3:23] = 1  # rectangle: a ridge of ties
+    masks[14:20, 3:9] = 2  # even square: a 2 x 2 plateau
+    masks[22, 5] = 3  # one pixel
+    masks[24, 5:7] = 4  # two pixels
+    masks[np.hypot(rows - 44, columns - 20) < 12] = 5  # disc
+    ring = np.hypot(rows - 40, columns - 56)
+    masks[(ring > 6) & (ring < 14)] = 6
+    masks[0:5, 68:80] = 7  # on the image border
+    masks[67:72, 0:9] = 8
+    masks[2:8, 30:36] = 9  # two pieces
+    masks[2:10, 40:50] = 9
+    masks[58:70, 30:34] = 10  # an L around object 11, whose tied centres lie in
+    masks[66:70, 34:60] = 10  # the L's bounding box; the two touch
+    masks[58:66, 34:60] = 11
     return masks
 
 
@@ -185,6 +213,111 @@ def test_numba_matches_numpy_on_a_ring():
     assert_results_equal(got, expected, rtol=RTOL, atol=ATOL)
 
 
+def _matched_inputs(dtype):
+    """``(labels, pixels)`` entries: the tie masks with random, constant, all-zero
+    and NaN-containing intensities, an empty mask and an object filling its image."""
+    rng = np.random.default_rng(7)
+    masks = tie_masks()
+    values = [
+        rng.random(masks.shape),
+        np.full(masks.shape, 0.25),
+        np.zeros(masks.shape),
+    ]
+    if dtype != "uint16":
+        values.append(np.where(rng.random(masks.shape) < 0.1, np.nan, values[0]))
+
+    def cast(image):
+        if dtype != "uint16":
+            return image.astype(dtype)
+        # The featurizer hands integer images to the family as float32 in [0, 1].
+        return np.divide((image * 65535).astype(np.uint16), 65535, dtype=np.float32)
+
+    labels = [masks] * len(values) + [masks * 0, np.ones_like(masks)]
+    pixels = [cast(image) for image in [*values, values[0], values[0]]]
+    return labels, pixels
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(precision="input"),
+        dict(center_tie_break="scipy"),
+        dict(center_tie_break="scipy", precision="input"),
+    ],
+    ids=["input", "scipy", "scipy-input"],
+)
+@pytest.mark.parametrize("dtype", ["float32", "float64", "uint16"])
+@pytest.mark.parametrize(
+    "kwargs",
+    [dict(), dict(scaled=False, bin_count=9, maximum_radius=7)],
+    ids=["scaled", "unscaled-9-bins"],
+)
+def test_numba_cellprofiler_options_match_numpy_bitwise(
+    monkeypatch, options, dtype, kwargs
+):
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    labels, pixels = _matched_inputs(dtype)
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(labels, pixels, **kwargs, **options)
+        forbid(monkeypatch, backend, "_numpy_radial_distribution")
+        set_accelerator("numba")
+        got = radial(labels, pixels, **kwargs, **options)
+    for actual, reference in zip(got, expected, strict=True):
+        assert_results_equal(actual, reference)
+
+
+@requires_numba
+def test_numba_takes_tied_centres_from_scipy(monkeypatch):
+    """SciPy's pick among tied maxima follows NumPy's sort; a stand-in that returns
+    the last one in C order shows the Numba path uses SciPy's answer as it comes."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    def last_maximum(distances, labels, index):
+        positions = [
+            np.flatnonzero((labels == k) & (distances == distances[labels == k].max()))
+            for k in index
+        ]
+        return [np.unravel_index(tied[-1], labels.shape) for tied in positions]
+
+    monkeypatch.setattr(scipy.ndimage, "maximum_position", last_maximum)
+    labels = tie_masks()
+    pixels = random_pixels(labels.shape)
+    with np.errstate(all="ignore"):
+        first = numpy_radial(labels, pixels)
+        expected = numpy_radial(labels, pixels, center_tie_break="scipy")
+        forbid(monkeypatch, backend, "_numpy_radial_distribution")
+        set_accelerator("numba")
+        got = radial(labels, pixels, center_tie_break="scipy")
+    assert_results_equal(got, expected)
+    key = "RadialDistribution_RadialCV_1of4"
+    assert not np.array_equal(expected[key], first[key], equal_nan=True)
+
+
+@requires_numba
+def test_numba_featurizer_cellprofiler_options_match_numpy(monkeypatch):
+    """Integer images reach the family scaled to float32, summed in float32."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    labels = tie_masks()[None, None]
+    image = np.random.default_rng(3).integers(
+        0, 65536, (1, 2, *labels.shape[2:]), dtype=np.uint16
+    )
+    config = featurizer_config(
+        ["DNA", "ER"],
+        "radial_distribution",
+        radial_distribution_params=dict(center_tie_break="scipy", precision="input"),
+    )
+    with np.errstate(all="ignore"):
+        expected, columns, rows = featurize(image, labels, config)
+        forbid(monkeypatch, backend, "_numpy_radial_distribution")
+        set_accelerator("numba")
+        got, numba_columns, numba_rows = featurize(image, labels, config)
+    assert (numba_columns, numba_rows) == (columns, rows)
+    np.testing.assert_array_equal(got, expected)
+
+
 @requires_numba
 @pytest.mark.parametrize("layout", ["transpose", "strided"])
 def test_numba_strided_inputs_are_not_modified(layout):
@@ -270,10 +403,19 @@ def test_numba_hands_exceptional_radius_to_numpy(
     expected, error, calls = {}, ValueError("reference outcome"), []
 
     def reference(
-        labels, image, *, scaled, bin_count, maximum_radius, include_bin_number
+        labels,
+        image,
+        *,
+        scaled,
+        bin_count,
+        maximum_radius,
+        center_tie_break,
+        precision,
+        include_bin_number,
     ):
         calls.append(maximum_radius)
         assert scaled is False and bin_count == 5 and include_bin_number is True
+        assert (center_tie_break, precision) == ("scipy", "input")
         np.testing.assert_array_equal(labels, masks)
         np.testing.assert_array_equal(image, pixels)
         assert labels.dtype == masks.dtype and image.dtype == pixels.dtype
@@ -288,7 +430,13 @@ def test_numba_hands_exceptional_radius_to_numpy(
         if batch == "single"
         else (masks[None, None], pixels[None, None])
     )
-    kwargs = dict(scaled=False, bin_count=np.int32(5), maximum_radius=maximum_radius)
+    kwargs = dict(
+        scaled=False,
+        bin_count=np.int32(5),
+        maximum_radius=maximum_radius,
+        center_tie_break="scipy",
+        precision="input",
+    )
     set_accelerator("numba")
     if raises:
         with pytest.raises(ValueError) as caught:

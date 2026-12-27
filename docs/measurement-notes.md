@@ -314,8 +314,9 @@ To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
 changes only tied-center selection; the second preserves float32 accumulation
 for float32 images; the third drops the BinNumber columns, which 4.2.8 does not
 write. Use the original full-field masks and the same normalized float32
-intensities as CellProfiler. Changing the center or accumulation mode uses the
-slower NumPy path on the Numba backend; toggling BinNumber alone does not.
+intensities as CellProfiler. On the Numba backend,
+`center_tie_break="global_quicksort"` uses the slower NumPy path; the other
+options do not.
 None of these options affects radial Zernikes.
 
 For the self-centered bins in **CellProfiler `f4f7a371`**, use the same
@@ -330,7 +331,8 @@ passes the full distance image, label image and a **sequence** of label IDs to
 `scipy.ndimage.maximum_position`. The installed NumPy/SciPy sort can permute
 equal distances differently from the scalar quicksort used for 4.2.8. Match
 the reference runtime when exact ties matter; even changing the crop can change
-the answer. Both backend selections use the full-field NumPy path here.
+the answer. The Numba backend takes the tied centers from the same SciPy call
+on the full distance image, so both backends return the same values.
 
 `include_bin_number` controls schema independently of geometry and precision.
 It is on by default, as in CellProfiler `f4f7a371`. Pinned CP's `record_bin_measurements` repeats the one-based bin ordinal for
