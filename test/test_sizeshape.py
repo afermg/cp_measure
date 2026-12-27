@@ -1,6 +1,7 @@
 """Size and shape on both backends: 2D against skimage regionprops, 3D against
 analytic and exact rational references."""
 
+import hashlib
 from fractions import Fraction
 from functools import partial
 from itertools import product
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 import scipy.ndimage
 import skimage.measure
+import skimage.segmentation
 from conftest import assert_results_equal, record_warnings, requires_numba
 
 import cp_measure
@@ -65,6 +67,11 @@ def _scene(name):
         return _disks(128, [(cy, cx, rng.integers(40, 160)) for cy, cx in centers])
     if name == "speckle":
         return np.random.default_rng(78).integers(0, 4, (40, 40), dtype=np.int32)
+    if name == "noise":
+        # No pixel shares a label with its row neighbours: every pixel is a run of its
+        # own, every object is in fragments and touches every border.
+        noise = np.random.default_rng(5).integers(1, 4, (24, 31))
+        return (noise + 3 * (np.arange(31) % 2)).astype(np.int32)
     masks = np.zeros((64, 64), np.int32)
     if name == "edge_touching":
         masks[0:20, 0:20] = 1
@@ -87,6 +94,31 @@ def _scene(name):
         masks[20:34, 20:34] = 2
         masks[23:31, 23:31] = 0
         masks[25:29, 25:29] = 3
+    elif name == "split":
+        # Sparse labels. Label 3 is in three parts, with rows and columns of its box
+        # that it does not touch and notches in the box's first and last row; label 7
+        # is a ring open to one side (rows in two runs, no hole); label 9 has 60
+        # pixels whose two middle radii differ.
+        masks[4:9, 4:12] = 3
+        masks[14:20, 6:9] = 3
+        masks[14:20, 20:30] = 3
+        masks[4, 6:8] = masks[19, 23:26] = 0
+        masks[30:50, 30:50] = 7
+        masks[34:46, 34:46] = 0
+        masks[39:41, 46:50] = 0
+        masks[55:60, 2:14] = 9
+    elif name == "comb":
+        # Label 1 is a comb of 1-px teeth of uneven length under a spine, with a bar
+        # across the right nine: rows of up to 12 runs, seven holes above the bar (one
+        # bent around a short tooth and holding label 3), open slots elsewhere, and
+        # hull corners at tooth tips in rows of several runs. Label 2 is an off-grid
+        # disk.
+        masks[4, 4:49] = 1
+        for k, length in enumerate([5, 8, 6, 12, 9, 4, 14, 38, 18, 33, 24, 26]):
+            masks[4 : 4 + length, 4 + 4 * k] = 1
+        masks[11, 16:49] = 1
+        masks[_disks(64, [(50.3, 12.6, 90)]) > 0] = 2
+        masks[6:9, 21:23] = 3
     elif name == "mixed":
         # A 1-px object, 1-px lines in three directions, an off-grid disk, an
         # L-shape and boxes touching every image border.
@@ -185,10 +217,129 @@ def _assert_matches_regionprops(got, masks, rtol=1e-12):
 _SCENES = ["squares", "disk", "edge_touching", "degenerate", "ring", "holes"]
 
 
-@pytest.mark.parametrize("scene", [*_SCENES, "irregular", "speckle", "mixed", "empty"])
+_MORE_SCENES = ["irregular", "speckle", "noise", "split", "comb", "mixed", "empty"]
+
+
+@pytest.mark.parametrize("scene", [*_SCENES, *_MORE_SCENES])
 def test_2d_matches_regionprops(sizeshape, scene):
     masks = _scene(scene)
     _assert_matches_regionprops(sizeshape(masks, None), masks)
+
+
+# Columns both backends take from integers or sum in the same order. The others differ
+# by the order of a float sum (skimage's, BLAS's) and are compared with regionprops above.
+_SAME_ON_BOTH_BACKENDS = [
+    "Area", "BoundingBoxArea", "ConvexArea", "EquivalentDiameter", "Center_X",
+    "Center_Y", "BoundingBoxMinimum_X", "BoundingBoxMaximum_X", "BoundingBoxMinimum_Y",
+    "BoundingBoxMaximum_Y", "Extent", "Solidity", "EulerNumber", "MaximumRadius",
+    "MeanRadius", "MedianRadius", "FilledArea",
+]  # fmt: skip
+
+
+def _serial_moments(mask, shift_r=0.0, shift_c=0.0):
+    """``sum y**p * x**q`` over one object's box mask as plain serial float sums, in
+    the order the numba backend keeps: x powers along a row, then weighted by the
+    row's y powers and added over rows."""
+    sums = np.zeros((4, 4))
+    for r in np.flatnonzero(mask.any(axis=1)):
+        x = np.flatnonzero(mask[r]) - shift_c
+        row_sums = [np.cumsum(v)[-1] for v in (x**0, x, x * x, x * x * x)]
+        y = r - shift_r
+        for p, y_pow in enumerate((1.0, y, y * y, y * y * y)):
+            for q in range(4):
+                sums[p, q] += y_pow * row_sums[q]
+    return sums
+
+
+def _assert_serial_moments(got, masks):
+    boxes = [box for box in scipy.ndimage.find_objects(masks) if box is not None]
+    for i, (label, box) in enumerate(zip(np.unique(masks[masks > 0]), boxes)):
+        mask = masks[box] == label
+        raw = _serial_moments(mask)
+        central = _serial_moments(mask, raw[1, 0] / raw[0, 0], raw[0, 1] / raw[0, 0])
+        for p, q in product(range(3), range(4)):
+            assert got[f"SpatialMoment_{p}_{q}"][i] == raw[p, q], (label, p, q)
+            assert got[f"CentralMoment_{p}_{q}"][i] == central[p, q], (label, p, q)
+
+
+def _crofton(masks, coefficients):
+    """skimage's ``perimeter_crofton`` of every object: its histogram of 2x2 pixel
+    configurations, weighted in one matrix product over all objects as the numba backend
+    does, because the last digits of that product are the BLAS's."""
+    boxes = [box for box in scipy.ndimage.find_objects(masks) if box is not None]
+    histograms = [
+        np.bincount(
+            scipy.ndimage.convolve(
+                np.pad(masks[box] == label, 1).astype(np.int64),
+                [[0, 0, 0], [0, 1, 4], [0, 2, 8]],
+                mode="constant",
+            ).ravel(),
+            minlength=16,
+        )
+        for label, box in zip(np.unique(masks[masks > 0]), boxes)
+    ]
+    return np.reshape(histograms, (-1, 16)) @ coefficients
+
+
+@requires_numba
+@pytest.mark.parametrize("scene", [*_SCENES, *_MORE_SCENES])
+def test_numba_2d_matches_numpy_exactly(scene):
+    """The numba backend measures each object from its row runs. What the NumPy backend
+    measures exactly must come out bit for bit, the moments as serial sums and the
+    Crofton perimeter as the product of an independent histogram."""
+    from cp_measure.core.numba._sizeshape import _CROFTON_COEFS_4
+
+    masks = _scene(scene)
+    contiguous = skimage.segmentation.relabel_sequential(masks)[0]
+    expected = get_sizeshape_numpy(contiguous, None)
+    cp_measure.set_accelerator("numba")
+    measure = get_core_measurements(sanitize=False)["sizeshape"]
+    got = measure(masks, None, calculate_advanced=True)
+    assert_results_equal(
+        {key: got[key] for key in _SAME_ON_BOTH_BACKENDS},
+        {key: expected[key] for key in _SAME_ON_BOTH_BACKENDS},
+    )
+    _assert_serial_moments(got, masks)
+    np.testing.assert_array_equal(
+        got["PerimeterCrofton"], _crofton(masks, _CROFTON_COEFS_4)
+    )
+    default = measure(masks, None)
+    assert_results_equal(default, {key: got[key] for key in default})
+
+
+# The numba 2D outputs for the "comb" scene, recorded from v0.5.0 (2491844): a digest of
+# the columns' bytes with and without the advanced features, and the perimeter columns
+# as hex floats, so that a failure names a value. Perimeter, FormFactor and Compactness
+# are otherwise only compared with regionprops to 1e-12; this holds them exactly.
+# Columns whose last digits belong to the platform are not in the digest: libm's pow
+# and arctan2 (EquivalentDiameter, Orientation, normalized and Hu moments) and the BLAS
+# product of PerimeterCrofton, which the test above holds exactly.
+_PLATFORM_COLUMNS = (
+    "EquivalentDiameter", "Orientation", "NormalizedMoment_", "HuMoment_",
+    "PerimeterCrofton",
+)  # fmt: skip
+_V050_DIGESTS = {
+    False: "637be737c0fd76f923d5dfc273ade2618702664649300c8ea68ea976319c6ab6",
+    True: "378caf42020c08d25454bd7de627e93350edf8c67580fdf9c07db659e86cbe56",
+}
+_V050_PERIMETERS = {
+    "Perimeter": ["0x1.e65af78026cdcp+7", "0x1.e2463000f855cp+5", "0x1.8000000000000p+2"],
+    "FormFactor": ["0x1.bbe85a095a549p-5", "0x1.f340d526601c6p-1", "0x1.0c152382d7365p+1"],
+    "Compactness": ["0x1.2744c588f7cebp+4", "0x1.06893d9d035bcp+0", "0x1.e8ec8a4aeacc4p-2"],
+}  # fmt: skip
+
+
+@requires_numba
+@pytest.mark.parametrize("advanced", [False, True])
+def test_numba_2d_keeps_v050_bits(advanced):
+    cp_measure.set_accelerator("numba")
+    measure = get_core_measurements(sanitize=False)["sizeshape"]
+    got = measure(_scene("comb"), None, calculate_advanced=advanced)
+    for key, values in _V050_PERIMETERS.items():
+        assert [value.hex() for value in got[key]] == values, key
+    columns = [key for key in sorted(got) if not key.startswith(_PLATFORM_COLUMNS)]
+    digest = hashlib.sha256(b"".join(got[key].tobytes() for key in columns))
+    assert digest.hexdigest() == _V050_DIGESTS[advanced]
 
 
 def test_orientation_at_90_degrees(sizeshape):
@@ -279,11 +430,19 @@ def test_options_only_select_columns(sizeshape, advanced, new):
 
 
 @pytest.mark.parametrize(
-    "dtype,layout", [(np.uint8, "C"), (np.uint64, "F"), (np.int32, "strided")]
+    "dtype,layout",
+    [
+        (np.uint8, "C"),
+        (np.uint16, "C"),
+        (np.uint32, "C"),
+        (np.int64, "C"),
+        (np.uint64, "F"),
+        (np.int32, "strided"),
+    ],
 )
 def test_label_dtype_and_layout(accelerator, dtype, layout):
     sizeshape = get_core_measurements(sanitize=False)["sizeshape"]
-    masks = _scene("ring")
+    masks = _square_objects(240, 15)  # int32; labels above 127 need a uint8's top bit
     expected = sizeshape(np.ascontiguousarray(masks[::-1, ::-1]), None)
     if layout == "strided":
         masks = masks.astype(dtype)[::-1, ::-1]
