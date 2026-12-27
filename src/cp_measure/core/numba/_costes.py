@@ -515,10 +515,11 @@ def _r_or_exact(
     return m, min(1.0, max(-1.0, r))
 
 
-@njit(cache=True)
-def _background_sums(g1, g2, lo, hi, c1, c2, thr_fi, thr_si):
-    """Count and sums of ``u, v, uu, vv, uv`` (``u = g1 - c1``, ``v = g2 - c2``) of
-    the pixels of ``lo:hi`` in the background ``g1 < thr_fi or g2 < thr_si``."""
+@njit(cache=True, error_model="numpy")
+def _direct_count_pearson(g1, g2, lo, hi, totals, thr_fi, thr_si, cutoffs, defer):
+    """Same ``(count, r)`` decisions as :func:`_count_pearson_combt` in one pass over
+    the object (the exact kernel takes four), via :func:`_r_or_exact`."""
+    c1, c2 = totals[7], totals[8]
     m = 0
     su = sv = suu = svv = suv = 0.0
     for i in range(lo, hi):
@@ -531,16 +532,6 @@ def _background_sums(g1, g2, lo, hi, c1, c2, thr_fi, thr_si):
             suu += u * u
             svv += v * v
             suv += u * v
-    return m, su, sv, suu, svv, suv
-
-
-@njit(cache=True, error_model="numpy")
-def _direct_count_pearson(g1, g2, lo, hi, totals, thr_fi, thr_si, cutoffs, defer):
-    """Same ``(count, r)`` decisions as :func:`_count_pearson_combt` in one pass over
-    the object (the exact kernel takes four), via :func:`_r_or_exact`."""
-    m, su, sv, suu, svv, suv = _background_sums(
-        g1, g2, lo, hi, totals[7], totals[8], thr_fi, thr_si
-    )
     return _r_or_exact(
         g1,
         g2,
@@ -782,15 +773,18 @@ _MEAN, _VAR, _MIN, _MAX, _ZEROS, _UNIT = range(6)
 def costes_channel_stats(g, offsets, chunk):
     """Per object of one grouped, canonical channel: NumPy's mean and ``ddof=1``
     variance, bit for bit, then the minimum, the maximum, the number of zeros, and
-    1.0 if every pixel is finite and in [0, 1]. A channel's rows serve every pair
-    it is in."""
+    1.0 if every pixel is in [0, 1]. A channel's rows serve every pair it is in.
+    The row of an object with fewer than three pixels or with a non-finite one
+    stays NaN, which leaves the object to :func:`_object_regression`."""
     stats = np.full((offsets.size - 1, 6), np.nan)
     squares = np.empty(g.size)
     for k in range(offsets.size - 1):
         x = g[offsets[k] : offsets[k + 1]]
-        if x.size == 0:
+        if x.size < 3:
             continue
         total = numpy_sum(x, chunk)
+        if not np.isfinite(total):
+            continue
         mean = total / x.size
         low, high, zeros = np.inf, -np.inf, 0
         for i in range(x.size):
@@ -804,7 +798,7 @@ def costes_channel_stats(g, offsets, chunk):
         stats[k, _MIN] = low
         stats[k, _MAX] = high
         stats[k, _ZEROS] = zeros
-        stats[k, _UNIT] = np.isfinite(total) and low >= 0 and high <= 1
+        stats[k, _UNIT] = low >= 0 and high <= 1
     return stats
 
 
@@ -1030,13 +1024,14 @@ def _use_sorted(a, n):
 
 _BINS_MIN_PIXELS = 64  # below this, a pass over the object per step is as fast
 _BINS_MAX = 1 << 16  # a cache-sized table; float32 keys count bins exactly to 2**24
+_BINS_MAX_PIXELS = 1 << 31  # the sorted order is an int32 index
 
 
 @njit(cache=True)
 def _use_bins(a, n):
-    """Sorted bins need a > 0 (both thresholds rise with the step) and enough
-    pixels to repay the sort."""
-    return a > 0 and n >= _BINS_MIN_PIXELS
+    """Sorted bins need a > 0 (both thresholds rise with the step), enough pixels
+    to repay the sort, and an object an int32 index can address."""
+    return a > 0 and _BINS_MIN_PIXELS <= n < _BINS_MAX_PIXELS
 
 
 @njit(cache=True, error_model="numpy")
@@ -1052,12 +1047,13 @@ def _bin(v, w, o, top):
 def _sort_bins(g1, g2, lo, hi, a, b, totals):
     """The object's pixel pairs counting-sorted into about one bin per two pixels.
 
-    Returns ``(xs, ys, starts, w1, o1, w2, o2)``: bin ``q`` holds
-    ``xs/ys[starts[q]:starts[q + 1]]``. A pair's bin is the lower of its channels'
-    :func:`_bin` (keys ``w1, o1`` and ``w2, o2``), which follows
-    ``min(x, (y - b) / a)``, the step at which the pair enters the background
-    ``x < t or y < a * t + b``. The keys only order the pairs coarsely; they decide
-    no membership (:func:`_binned_count_pearson`).
+    Returns ``(order, starts, keys)``: bin ``q`` holds the pixels
+    ``lo + order[starts[q]:starts[q + 1]]``, and ``keys`` is ``(w, o)`` of each
+    channel's :func:`_bin`. A pair's bin is the lower of its channels' bins, which
+    follows ``min(x, (y - b) / a)``, the step at which the pair enters the
+    background ``x < t or y < a * t + b``. The keys only order the pairs coarsely;
+    they decide no membership (:func:`_binned_count_pearson`). The pixels stay
+    where they are: the sort costs 8 bytes of scratch per pixel, 4 of them kept.
     """
     x, y = g1[lo:hi], g2[lo:hi]
     n = hi - lo
@@ -1065,8 +1061,10 @@ def _sort_bins(g1, g2, lo, hi, a, b, totals):
     high = min(totals[10], (totals[12] - b) / a)
     nb = min(max(n // 2, 1), _BINS_MAX)
     w = nb / (high - low)
-    w1, o1 = np.float32(w), np.float32(low * w)
-    w2, o2 = np.float32(w / a), np.float32((b / a + low) * w)
+    # float32 in an array: the bins of the pixels and of the thresholds must come
+    # from the same arithmetic, also when the keys pass through Python (tests).
+    keys = np.array([w, low * w, w / a, (b / a + low) * w]).astype(np.float32)
+    w1, o1, w2, o2 = keys[0], keys[1], keys[2], keys[3]
     if not (0 < w1 < np.inf and 0 < w2 < np.inf and np.isfinite(o1 + o2)):
         nb = 1  # no usable key (e.g. a constant channel): every pair is tested
     top = np.float32(nb - 1)
@@ -1079,21 +1077,43 @@ def _sort_bins(g1, g2, lo, hi, a, b, totals):
     for q in range(nb):
         starts[q + 1] += starts[q]
     fill = starts[:-1].copy()
-    xs = np.empty(n)
-    ys = np.empty(n)
+    order = np.empty(n, np.int32)
     for i in range(n):
-        j = fill[rows[i]]
-        xs[j] = x[i]
-        ys[j] = y[i]
-        fill[rows[i]] = j + 1
-    return xs, ys, starts, w1, o1, w2, o2
+        order[fill[rows[i]]] = i
+        fill[rows[i]] += 1
+    return order, starts, keys
+
+
+@njit(cache=True)
+def _sorted_sums(g1, g2, lo, order, first, end, c1, c2, thr_fi, thr_si):
+    """Count and sums of ``u, v, uu, vv, uv`` (``u = g1 - c1``, ``v = g2 - c2``) of
+    the sorted pixels ``lo + order[first:end]`` that are in the background
+    ``g1 < thr_fi or g2 < thr_si``; all of them with infinite thresholds."""
+    m = 0
+    su = sv = suu = svv = suv = 0.0
+    for j in range(first, end):
+        x = g1[lo + order[j]]
+        y = g2[lo + order[j]]
+        if x < thr_fi or y < thr_si:
+            u = x - c1
+            v = y - c2
+            m += 1
+            su += u
+            sv += v
+            suu += u * u
+            svv += v * v
+            suv += u * v
+    return m, su, sv, suu, svv, suv
 
 
 @njit(cache=True)
 def _walk_ends(totals, n):
-    """The two ends a binned search walks from, then a row for the current step.
-    Each row: a position in the sorted pixels, the additions behind its sums, and
-    the sums of ``u, v, uu, vv, uv`` over the pixels before it."""
+    """The sums a binned search keeps, as three rows: at the start of the sorted
+    pixels, at their end, and at the current step. A row holds a position in the
+    sorted order, the number of additions behind its sums, and the sums of
+    ``u, v, uu, vv, uv`` over the pixels before that position. The first two rows
+    follow the search's bounds inwards (:func:`_bisection_steps`), so a step only
+    adds or subtracts the pixels between its position and the nearer row."""
     walk = np.zeros((3, 7))
     walk[1, 0] = walk[1, 1] = n
     walk[1, 2:] = totals[:5]
@@ -1107,18 +1127,19 @@ def _binned_count_pearson(g1, g2, lo, hi, thr_fi, thr_si, totals, bins, walk, de
     A pair in a bin below both thresholds' bins has a channel below its threshold
     and one in a bin above both has neither, as :func:`_bin` is nondecreasing; the
     pairs of the bins in between take the scan's own test. The sums over the bins
-    below are walked from the nearer end of ``walk`` and left in ``walk[2]``.
+    below are walked from the nearer row of ``walk`` (:func:`_walk_ends`) and left
+    in ``walk[2]``, with the additions they took for :func:`_r_or_exact`'s bound.
     """
-    xs, ys, starts, w1, o1, w2, o2 = bins
+    order, starts, keys = bins
     c1, c2 = totals[7], totals[8]
     top = np.float32(starts.size - 2)
-    b1, b2 = _bin(thr_fi, w1, o1, top), _bin(thr_si, w2, o2, top)
+    b1, b2 = _bin(thr_fi, keys[0], keys[1], top), _bin(thr_si, keys[2], keys[3], top)
     first, end = starts[min(b1, b2)], starts[max(b1, b2) + 1]
     near = walk[0] if abs(first - walk[0, 0]) <= abs(first - walk[1, 0]) else walk[1]
     start = np.int64(near[0])
     sign = 1.0 if first >= start else -1.0
-    m, su, sv, suu, svv, suv = _background_sums(
-        xs, ys, min(start, first), max(start, first), c1, c2, np.inf, np.inf
+    m, su, sv, suu, svv, suv = _sorted_sums(
+        g1, g2, lo, order, min(start, first), max(start, first), c1, c2, np.inf, np.inf
     )
     here = walk[2]
     here[0] = first
@@ -1128,8 +1149,8 @@ def _binned_count_pearson(g1, g2, lo, hi, thr_fi, thr_si, totals, bins, walk, de
     here[4] = near[4] + sign * suu
     here[5] = near[5] + sign * svv
     here[6] = near[6] + sign * suv
-    m, su, sv, suu, svv, suv = _background_sums(
-        xs, ys, first, end, c1, c2, thr_fi, thr_si
+    m, su, sv, suu, svv, suv = _sorted_sums(
+        g1, g2, lo, order, first, end, c1, c2, thr_fi, thr_si
     )
     m += first
     if m <= 2:

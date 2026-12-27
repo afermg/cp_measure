@@ -132,8 +132,8 @@ how the results can differ. Runtime depends on the workload and on `scale_max`
 in both backends, because `Fast` and `Accurate` test up to one threshold per
 grid level. The test field was one synthetic 1,080 px image with 300 cells and float32
 pixels, with two channels of median per-object Pearson 0.75, run on an Apple M1
-Pro. At `scale_max=65535` the Numba backend took 34 ms for `Faster`, 154 ms for
-`Fast` and 320 ms for `Accurate`, and at `scale_max=255` it took 27, 49 and
+Pro. At `scale_max=65535` the Numba backend took 23 ms for `Faster`, 152 ms for
+`Fast` and 301 ms for `Accurate`, and at `scale_max=255` it took 23, 50 and
 149 ms. The NumPy backend took 0.15, 3.3 and 13 s at `scale_max=65535`, and
 0.12, 0.12 and 0.22 s at `scale_max=255`.
 
@@ -534,7 +534,8 @@ SciPy as a dependency nor disables unrelated exceptional-case reference fallback
 
 For positive slopes, Bisection sorts each object of at least 64 pixels once
 into coarse bins, about one bin per two pixels, ordered by the step at which a
-pixel enters the background. At each step, the pixels in bins below both
+pixel enters the background. The sort keeps an index into the pixels, not a
+copy of them. At each step, the pixels in bins below both
 thresholds' bins are background and the pixels in bins above both are not.
 Only the pixels of the bins in between take the original strict comparisons, so
 the bins themselves decide no pixel. The float32-rounded thresholds of the

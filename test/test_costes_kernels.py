@@ -349,13 +349,15 @@ def _signal_on_noise(rng, n):
 
 
 def _search_objects(scale):
-    """Valid objects on both sides of the 64 pixel cut and of the bin cap: on-grid
-    levels with a positive slope, with zeros in both channels, a negative slope
-    and saturation, off-grid floats, and two whose search SciPy must decide."""
+    """Valid objects on both sides of the 64 pixel cut and, at the 16-bit scale, of
+    the bin cap: on-grid levels with a positive slope, with zeros in both channels,
+    a negative slope and saturation, off-grid floats, and two whose search SciPy
+    must decide."""
     rng = np.random.default_rng(scale)
     objects = [_borderline_obj("zero_r", 0), _borderline_obj("near_constant", 0)]
     for kind in range(5):
-        for n in (20, 63, 64, 65, 300, 5000) + (140000,) * (kind == 0):
+        capped = kind == 0 and scale == 65535
+        for n in (20, 63, 64, 65, 300, 5000) + (140000,) * capped:
             x, y = _signal_on_noise(rng, n)
             if kind == 1:
                 x[::5] = y[::5] = 0
@@ -497,6 +499,33 @@ def test_sorted_and_binned_keep_the_scan_decisions(kind, defer):
         )  # fmt: skip
         assert sweep[0] == count
         _same_decisions(sweep[1], expected, kernel._FAST_CUTOFFS)
+
+
+@requires_numba
+@pytest.mark.parametrize("kind", ["narrow", "crowded"])
+def test_bins_decide_no_membership(kind):
+    """Thresholds at pixel values and their float neighbours count like the scan
+    where the float32 key cannot separate the pixels (a narrow range far from
+    zero) and where a few bright pixels crowd the others into the lowest bins."""
+    from cp_measure.core.numba import _costes as kernel
+
+    rng = np.random.default_rng(0)
+    first, second = 0.9 + 1e-7 * rng.random((2, 200))
+    if kind == "crowded":
+        first, second = 0.01 * rng.random((2, 200))
+        first[:3] = second[:3] = 1.0
+    size = first.size
+    totals = kernel._moment_totals(first, second, 0, size)
+    bins = kernel._sort_bins(first, second, 0, size, 1.0, 0.0, totals)
+    assert np.count_nonzero(np.diff(bins[1])) > 1  # not the one-bin fallback
+    walk = kernel._walk_ends(totals, size)
+    for threshold in np.r_[first[:25], np.nextafter(first[:25], 2), -1.0, 2.0]:
+        for other in np.r_[second[:25], np.nextafter(second[:25], 2)]:
+            count, _ = kernel._binned_count_pearson(
+                first, second, 0, size, threshold, other, totals, bins, walk, False
+            )
+            scan = kernel._count_combt(first, second, 0, size, threshold, other)
+            assert count == scan
 
 
 @requires_numba

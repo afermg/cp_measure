@@ -721,8 +721,8 @@ def get_correlation_costes(
     ``fast_costes`` accepts the same search modes as the NumPy API: ``"Faster"``
     (default, bisection), ``"Accurate"`` (original descending search), and
     ``"Fast"`` (descending search that skips some candidates). In one measurement
-    at ``scale_max=65535``, ``"Fast"`` took about 5 times and ``"Accurate"`` about
-    10 times as long as ``"Faster"`` (see the measurement notes).
+    at ``scale_max=65535``, ``"Fast"`` took about 7 times and ``"Accurate"`` about
+    13 times as long as ``"Faster"`` (see the measurement notes).
 
     Floats require an explicit acquisition ``scale_max``; same-dtype unsigned
     integers infer it. ``thr`` is retained but unused. One compiled pass measures
