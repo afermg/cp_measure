@@ -71,6 +71,28 @@ def test_objects_are_independent_of_other_labels(accelerator, scaled, maximum_ra
         np.testing.assert_array_equal(actual, expected, err_msg=key)
 
 
+@pytest.mark.parametrize(
+    ("scaled", "maximum_radius"), [(True, 100), (False, 10)], ids=["scaled", "unscaled"]
+)
+def test_absent_label_has_nan_fractions(accelerator, scaled, maximum_radius):
+    """A gap in the label ids of an unsanitized call: the missing label's fractions
+    are 0 / 0, its RadialCV is 0, and the other labels measure as without the gap."""
+    labels = border_masks()
+    labels[labels == 2] = 0
+    pixels = random_pixels(labels.shape)
+    kwargs = dict(scaled=scaled, maximum_radius=maximum_radius)
+    with np.errstate(invalid="ignore"):
+        gapped = radial(labels, pixels, **kwargs)
+    contiguous = radial(np.minimum(labels, 2), pixels, **kwargs)
+    for name, values in gapped.items():
+        feature = name.split("_")[1]
+        if feature in ("FracAtD", "MeanFrac"):
+            assert np.isnan(values[1]), name
+        elif feature == "RadialCV":
+            assert values[1] == 0, name
+        np.testing.assert_array_equal(values[[0, 2]], contiguous[name], err_msg=name)
+
+
 def test_centre_is_first_c_order_maximum(accelerator):
     """Each 6 x 6 square has four tied distance maxima; a sub-pixel first bin holds
     only the first in C order."""

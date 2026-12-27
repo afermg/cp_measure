@@ -326,6 +326,9 @@ def _radial_measure(
                     wedge_counts[c, k],
                 ) = radial_object(m, pix, d_to_edge, scaled, bin_count, radius)
 
+    # A label without pixels (a gap in the ids) is 0 / 0 in the reference: NaN.
+    absent = ~wedge_counts[0].any(axis=(1, 2))
+    frac_at_d[:, absent] = mean_frac[:, absent] = numpy.nan
     cv = radial_cv(wedge_sums, wedge_counts, numpy_sum_chunk())
     # (F, C, n, bins) -> per channel (bins * F, n), bin-major as _radial_features.
     bins = bin_count + (0 if scaled else 1)
