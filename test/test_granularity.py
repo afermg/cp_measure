@@ -639,3 +639,54 @@ def test_numba_direct_readback_matches_numpy_bit_for_bit(kind, options, monkeypa
     got = granularity(masks, [pixels] * len(masks), **params)
     for result, reference in zip(got, expected, strict=True):
         assert_results_equal(result, reference)
+
+
+@requires_numba
+def test_numba_direct_readback_through_featurize(monkeypatch):
+    """Three mask types read back the spectrum steps of each image and channel;
+    the second image has no objects of the second type."""
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    params = dict(
+        resampling="cellprofiler",
+        zero_signal_policy="epsilon_floor",
+        readback="direct",
+        element_size=2,
+        granular_spectrum_length=4,
+    )
+    objects, full, empty = _direct_masks()
+    masks = numpy.stack(
+        [[objects, full, numpy.flip(objects, 1)], [full, empty, objects]]
+    )
+    channels = numpy.stack([_direct_image("uint16-derived"), _direct_image("float32")])
+    image = numpy.stack([channels, numpy.flip(channels, 1)])
+    names = ["cells", "nuclei", "cytoplasm"]
+    config = make_featurizer_config(
+        ["DNA", "ER"],
+        objects=names,
+        granularity_params=params,
+        **{**ALL_OFF, "granularity": True},
+    )
+    reference = {
+        (b, name, channel): numpy_granularity(masks[b, j], image[b, c], **params)
+        for b in range(2)
+        for j, name in enumerate(names)
+        for c, channel in enumerate(["DNA", "ER"])
+    }
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    steps, calls = numba_granularity.spectrum_steps_2d, []
+    monkeypatch.setattr(
+        numba_granularity,
+        "spectrum_steps_2d",
+        lambda *args: calls.append(args) or steps(*args),
+    )
+    data, columns, rows = featurize(image, masks, config)
+    assert len(calls) == 4  # once per image and channel, not per mask type
+    assert len(rows) == 7 + 1 + 7 + 1 + 7 and len(columns) == 8
+    for col, column in enumerate(columns):
+        key, channel = column.split("__")
+        numpy.testing.assert_array_equal(
+            data[:, col],
+            [reference[b, name, channel][key][label - 1] for b, name, label in rows],
+        )

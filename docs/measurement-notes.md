@@ -387,10 +387,13 @@ the reconstruction dtype **before** computing per-label means, as CellProfiler
 For that CP version's readback and the settings used in the Shata audit, pass
 `granularity_params={"readback": "direct", "resampling": "cellprofiler", "precision": "input", "zero_signal_policy": "epsilon_floor"}`.
 These are independent options; direct readback alone does not change coordinates,
-widen the input, or floor zero means. Both backends use the NumPy/SciPy reference
-path in direct mode, including multi-mask featurization. This materializes the
-full-resolution reconstruction at every step and forgoes Numba's shared-mask
-optimization. It is a compatibility option, not a speed optimization.
+widen the input, or floor zero means. On the Numba backend, 2D direct readback
+runs in compiled kernels and returns the NumPy/SciPy path's values bit for bit,
+also when `featurize` measures several mask types in one call. It keeps the
+reconstruction of every step on the subsampled grid, in the image dtype, and
+interpolates every object pixel at every step, so it is slower than the default.
+3D volumes are measured by the NumPy/SciPy path. It is a compatibility option,
+not a speed optimization.
 
 ### Selecting and recording precision
 
