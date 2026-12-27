@@ -6,7 +6,7 @@ from itertools import permutations
 
 import numpy as np
 import pytest
-from conftest import ALL_OFF, featurizer_config, requires_numba
+from conftest import ALL_OFF, featurizer_config, record_warnings, requires_numba
 
 import cp_measure
 from cp_measure import bulk, featurizer
@@ -547,14 +547,67 @@ def test_negative_labels_after_empty_tile_raise(image, masks):
         )
 
 
-@pytest.mark.filterwarnings("error")
-@pytest.mark.parametrize("batch_size", [0, 1])
-def test_no_labelled_objects_raises_without_warning(batch_size):
-    """Raises even under -W error: the skip warning must not pre-empt it."""
-    image = np.ones((batch_size, 2, 8, 8))
-    masks = np.zeros((batch_size, 1, 8, 8), np.int32)
-    with pytest.raises(ValueError, match="no images had labelled objects"):
-        featurize(image, masks, CONFIG_2CH)
+OBJECTS = ["nuclei", "cells"]
+EMPTY_BATCH_CONFIGS = {
+    "default": make_featurizer_config(
+        ["DNA", "ER"], objects=OBJECTS, correlation_costes_params={"scale_max": 255}
+    ),
+    "radial-zernikes-advanced-sizeshape": make_featurizer_config(
+        ["DNA", "ER"],
+        objects=OBJECTS,
+        radial_zernikes=True,
+        sizeshape_params={"calculate_advanced": True},
+        correlation_costes_params={"scale_max": 255},
+    ),
+    "texture-only": featurizer_config(["DNA", "ER"], "texture", objects=OBJECTS),
+    "no-channels": make_featurizer_config([], objects=OBJECTS),
+}
+
+
+@pytest.mark.parametrize("is_3d", [False, True], ids=["2d", "3d"])
+@pytest.mark.parametrize(
+    "config", EMPTY_BATCH_CONFIGS.values(), ids=EMPTY_BATCH_CONFIGS
+)
+def test_batch_without_objects_has_the_columns_of_a_measured_batch(
+    accelerator, config, is_3d
+):
+    image, masks, _ = reference_case(is_3d)
+    image = image[:, : len(config["channels"])]
+    (_, expected, _), measured_warnings = record_warnings(
+        featurize, image, masks, config, is_3d=is_3d
+    )
+    (data, columns, rows), caught = record_warnings(
+        featurize, image, np.zeros_like(masks), config, is_3d=is_3d
+    )
+    assert columns == expected
+    assert data.shape == (0, len(columns)) and data.dtype == np.float64
+    assert rows == []
+    skipped = (
+        UserWarning,
+        "2 of 2 image(s) had no labelled objects; "
+        "skipped object measurements for batch indices [0, 1].",
+    )
+    # Nothing but the skipped images is reported: no measurement warns of an object
+    # the caller did not pass.
+    assert caught.count(skipped) == 1
+    assert set(caught) - {skipped} <= set(measured_warnings)
+
+
+def test_batch_without_objects_or_applicable_feature_has_no_columns(image, masks):
+    config = featurizer_config(["DNA"], "correlation_pearson")
+    with pytest.warns(UserWarning, match="returning 0 rows with 0 feature columns"):
+        data, columns, rows = featurize(
+            image[:, :1], np.zeros_like(masks), config, image_ids=["A01"]
+        )
+    assert data.shape == (0, 0) and columns == [] and rows == []
+
+
+def test_zero_length_batch_returns_empty_table_without_warning(image, masks):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        data, columns, rows = featurize(image[:0], masks[:0], CONFIG_2CH)
+    assert columns == featurize(image, masks, CONFIG_2CH)[1]
+    assert data.shape == (0, len(columns)) and rows == []
 
 
 def test_image_ids_propagate_and_validate(image, masks):
