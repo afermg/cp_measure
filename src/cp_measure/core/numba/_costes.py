@@ -1033,7 +1033,8 @@ _BINS_MAX_PIXELS = 1 << 31  # the sorted order is an int32 index
 @njit(cache=True)
 def _use_bins(a, n):
     """Sorted bins need a > 0 (both thresholds rise with the step), enough pixels
-    to repay the sort, and an object an int32 index can address."""
+    to repay the sort, and an object an int32 index can address. The acquisition
+    scale does not matter: the scratch is per pixel (:func:`_sort_bins`)."""
     return a > 0 and _BINS_MIN_PIXELS <= n < _BINS_MAX_PIXELS
 
 

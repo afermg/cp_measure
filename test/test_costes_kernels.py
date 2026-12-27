@@ -371,8 +371,13 @@ def _search_objects(scale):
     return objects
 
 
+# The bins serve every scale: 2**21 and 2**32 - 1 (uint32) are above 2**20, where
+# v0.5.0 stopped using its grid.
+SCALES = [255, 4095, 65535, 2**21, 2**32 - 1]
+
+
 @requires_numba
-@pytest.mark.parametrize("scale", [255, 4095, 65535])
+@pytest.mark.parametrize("scale", SCALES)
 def test_object_search_equals_plain_bisection(scale):
     """Line, thresholds and coefficients of every object equal the definition's bit
     for bit, with SciPy deciding the ambiguous steps (the resume path); the kernel's
@@ -430,26 +435,27 @@ IMAGES = [((6, 10), 0), ((9, 9), 6), ((20, 20), 4), ((60, 60), 9), ((350, 400), 
 
 
 @requires_numba
+@pytest.mark.parametrize("scale", [65535, 2**32 - 1])  # see SCALES
 @pytest.mark.parametrize(
     "dtypes", [("float32", "float32"), ("float32", "float64"), ("float64", "float64")]
 )
-def test_image_search_equals_plain_bisection(dtypes):
+def test_image_search_equals_plain_bisection(dtypes, scale):
     """The image-wide search with CellProfiler's float32-rounded thresholds: the
     definition's thresholds, and the NumPy backend's coefficients bit for bit."""
     from cp_measure.core.numba import measurecolocalization as M
 
     round1, round2 = (dtype == "float32" for dtype in dtypes)
-    kwargs = {"scale_max": 65535, "scope": "image", "precision": "input"}
+    kwargs = {"scale_max": scale, "scope": "image", "precision": "input"}
     rounding_decides = False
     for shape, seed in IMAGES:
         x, y = _signal_on_noise(np.random.default_rng(seed), shape[0] * shape[1])
-        first = (np.rint(x * 65535) / 65535).astype(dtypes[0])
-        second = (np.rint(y * 65535) / 65535).astype(dtypes[1])
+        first = (np.rint(x * scale) / scale).astype(dtypes[0])
+        second = (np.rint(y * scale) / scale).astype(dtypes[1])
         line = [float(v) for v in compat._regression(first, second)]
         pixels = first.astype(float), second.astype(float)
-        expected = _plain_bisection(*pixels, *line, 65535, round1, round2)
-        assert tuple(M._compat_search(first, second, 65535)) == (*expected, False)
-        unrounded = _plain_bisection(*pixels, *line, 65535)
+        expected = _plain_bisection(*pixels, *line, scale, round1, round2)
+        assert tuple(M._compat_search(first, second, scale)) == (*expected, False)
+        unrounded = _plain_bisection(*pixels, *line, scale)
         rounding_decides |= np.float32(unrounded[0]) != np.float32(expected[0])
 
         labels = np.zeros(shape, np.int32)
@@ -460,7 +466,8 @@ def test_image_search_equals_plain_bisection(dtypes):
             M.get_correlation_costes(*images, **kwargs),
             ref.get_correlation_costes(*images, **kwargs),
         )
-    assert rounding_decides == round1
+    # Steps of the finer scale are below float32's resolution (see IMAGES).
+    assert rounding_decides == (round1 and scale == 65535)
 
 
 @requires_numba

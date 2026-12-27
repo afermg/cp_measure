@@ -535,7 +535,9 @@ SciPy as a dependency nor disables unrelated exceptional-case reference fallback
 For positive slopes, Bisection sorts each object of at least 64 pixels once
 into coarse bins, about one bin per two pixels, ordered by the step at which a
 pixel enters the background. The sort keeps an index into the pixels, not a
-copy of them. At each step, the pixels in bins below both
+copy of them. It allocates 8 bytes per pixel of the object and keeps 4 of them
+until the object's search ends. The scratch does not depend on the acquisition
+scale, so the bins serve every scale. At each step, the pixels in bins below both
 thresholds' bins are background and the pixels in bins above both are not.
 Only the pixels of the bins in between take the original strict comparisons, so
 the bins themselves decide no pixel and each step's count is exact. The

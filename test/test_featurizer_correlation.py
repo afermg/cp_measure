@@ -317,7 +317,8 @@ def test_fused_numba_correlations_reject_invalid_rank_scope():
 
 
 @requires_numba
-def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch):
+@pytest.mark.parametrize("scale_max", [255, 2**21])  # the bins serve every scale
+def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch, scale_max):
     # The fused call canonicalizes each channel once and shares its per-object
     # statistics across its pairs; objects of 64+ pixels take the binned search.
     cp_measure.set_accelerator("numba")
@@ -330,7 +331,7 @@ def test_fused_numba_costes_shares_channels_across_pairs(monkeypatch):
     cfg = make_featurizer_config(
         list("ABCDE"),
         **{**ALL_OFF, "correlation_pearson": True, "correlation_costes": True},
-        correlation_costes_params={"scale_max": 255},
+        correlation_costes_params={"scale_max": scale_max},
         objects=["cells"],
     )
     fused = featurize(image, masks, cfg)
