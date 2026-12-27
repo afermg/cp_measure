@@ -349,10 +349,30 @@ and radial sums equal the NumPy backend's to rounding but not bit for bit (they 
 differ in the last bits from releases before this change, and can differ in the last
 bits between CPU types). A moment whose real part is zero by symmetry, as for a
 mirror-symmetric object of constant intensity, can then report a phase of `pi` where
-the other gives `-pi`, so compare phases modulo `2*pi`. With the Numba
-backend, `featurize` measures shape `zernike` as one more weight row of ones in the
-`radial_zernikes` pass when both use the same degree and boundary mode; the result
-equals separate calls exactly.
+the other gives `-pi`, so compare phases modulo `2*pi`.
+
+With the default boundary, the Numba backend does not visit every pixel for shape
+`zernike`. It sums over row runs, where a row run is a stretch of consecutive pixels
+of one object in one row. The basis is a polynomial of the coordinates, so its sum
+over a row run equals a weighted sum over at most `zernike_degree // 2 + 1` points.
+The points and weights are a Gauss rule, with five points at the default degree 9.
+The rule is computed with additions, subtractions, multiplications and divisions
+alone, whose results the IEEE 754 standard fixes. The points and weights are
+therefore the same on every platform, and the values do not depend on the NumPy
+build or on its linear algebra library.
+
+The values equal the per-pixel sums to rounding. On 90 real Cell Painting fields
+with 88,953 objects, they differ from release 0.5.0 by at most `1.55e-15`. Relative
+to the value, the largest difference is `6.27e-11`, and it belongs to a moment near
+zero, a value of `2.5e-6` that differs by `1.6e-16`. For values of `1e-3` and above,
+the largest relative difference is `4.33e-13`. `legacy_boundary=True` sums every
+pixel, because its strict cutoff can drop single pixels of a row run.
+
+With the Numba backend, `featurize` measures shape `zernike` and `radial_zernikes` in
+one call per mask when both use the same degree and boundary mode. The results equal
+separate calls exactly, so the shape `zernike` values do not depend on whether
+`radial_zernikes` is enabled. With `legacy_boundary=True`, the call sums the shape
+moments as one more weight row of ones in the radial pass.
 
 Backend parity tests compare finite moments' phases only when their magnitude exceeds `1e-9` times the largest finite magnitude **of the same object**, with wrapped angular tolerance `1e-6` radians. This object-local threshold prevents a bright or nonfinite object from hiding phase errors in another object. Magnitudes and phase NaN patterns are checked regardless of the threshold. These are comparison rules only: returned phases are not rounded, zeroed, or masked.
 

@@ -623,8 +623,9 @@ MISMATCHED_ZERNIKES = [
     ],
 )
 def test_fused_numba_zernikes_equal_separate_calls(options):
-    # Shape Zernike rides in the radial pass as a weight row of ones, so each
-    # family's output equals measuring it alone, on read-only, strided images too.
+    # One call measures both families (shape Zernike from the mask's row runs, or
+    # as a weight row of ones in legacy mode), so each family's output equals
+    # measuring it alone, on read-only, strided images too.
     cp_measure.set_accelerator("numba")
     image = np.random.default_rng(3).random((2, 40, 44, 3))
     image = np.moveaxis(image, -1, 1)  # channel-last memory
@@ -632,6 +633,7 @@ def test_fused_numba_zernikes_equal_separate_calls(options):
     masks = np.zeros((2, 2, 40, 44), np.int32)
     masks[:, 0, 3:15, 4:20] = 1
     masks[:, 0, 20:36, 10:30] = 2
+    masks[:, 0, 25:31, 14:20] = 0  # a hole: rows of two runs
     masks[:, 1, 5:12, 25:40] = 3
     masks[:, 1, 30, 2] = 4  # single pixel: zero radius
     masks[1, 0, 22:30, 2:9] = 3  # images differ: a wrong per-image slice fails
