@@ -571,3 +571,18 @@ def test_channels_of_one_mask_equal_separate_calls():
         assert_results_equal(
             got, radial(masks, channel, scaled=False, maximum_radius=10)
         )
+
+
+@requires_numba
+def test_object_filling_the_image_matches_numpy():
+    """An object with no background in its crop takes the fallback path. Two random
+    channels pin its sums to the NumPy backend's, and to one call per channel."""
+    masks = np.ones((9, 12), np.int32)
+    pixels = random_pixels((2, *masks.shape))
+    set_accelerator(None)
+    expected = [radial(masks, channel) for channel in pixels]
+    set_accelerator("numba")
+    together = radial([masks] * 2, list(pixels))
+    for got, want, channel in zip(together, expected, pixels, strict=True):
+        assert_results_equal(got, want, rtol=1e-6, atol=1e-8)
+        assert_results_equal(got, radial(masks, channel))
