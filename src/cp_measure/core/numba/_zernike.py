@@ -421,10 +421,16 @@ def _label_runs(labels):
     run, and label ``lab`` owning ``runs[starts[lab]:starts[lab + 1]]`` in raster
     order."""
     H, W = labels.shape
-    found = np.empty((1024, 4), np.int64)  # as ``runs``, plus the label
+    found = np.empty((1024 + W, 4), np.int64)  # as ``runs``, plus the label
     m = 0
     n = 0
     for r in range(H):
+        # Room for a row of single pixels, checked per row: the same check per run
+        # made this loop several times slower.
+        if m + W > found.shape[0]:
+            grown = np.empty((2 * found.shape[0], 4), np.int64)
+            grown[:m] = found[:m]
+            found = grown
         c = 0
         while c < W:
             lab = labels[r, c]
@@ -433,10 +439,6 @@ def _label_runs(labels):
             while c < W and labels[r, c] == lab:
                 c += 1
             if lab > 0:
-                if m == found.shape[0]:
-                    grown = np.empty((2 * m, 4), np.int64)
-                    grown[:m] = found
-                    found = grown
                 found[m, 0] = r
                 found[m, 1] = first
                 found[m, 2] = c - 1
@@ -494,8 +496,8 @@ def _run_points(starts, runs, centers, radii, offsets, weights):
 def _shape_sums(labels, lut, nterms, m_arr, offsets, weights):
     """Unweighted (shape) Zernike sums ``(vr, vi)`` of shape ``(n, K)``, the radii and
     the pixel counts, in one call, from the image's row runs. ``offsets`` and
-    ``weights`` are :func:`_run_rules` for runs up to the image's width, at least,
-    and the basis's degree."""
+    ``weights`` are :func:`_run_rules` for the basis's degree, with a row for every
+    run length up to the image's width."""
     starts, runs = _label_runs(labels)
     centers, radii = _segment_circles(starts, runs[:, 0], runs[:, 1], runs[:, 2])
     seg, ym, xm, w, counts = _run_points(starts, runs, centers, radii, offsets, weights)

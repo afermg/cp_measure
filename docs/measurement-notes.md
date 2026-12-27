@@ -352,13 +352,14 @@ mirror-symmetric object of constant intensity, can then report a phase of `pi` w
 the other gives `-pi`, so compare phases modulo `2*pi`.
 
 With the default boundary, the Numba backend does not visit every pixel for shape
-`zernike`. The basis is a polynomial of the coordinates, so the sum over a row run of
-an object's pixels equals a weighted sum over at most `zernike_degree // 2 + 1` points,
-which is a Gauss rule with five points at the default degree 9. The values equal the
-per-pixel sums to rounding. On a Cell Painting field of 204 objects they differ from
-release 0.5.0 by less than `1e-15`, and by less than `1e-12` of the value.
-`legacy_boundary=True` sums every pixel, because its strict cutoff can drop single
-pixels of a run.
+`zernike`. It sums over row runs, where a row run is a stretch of consecutive pixels
+of one object in one row. The basis is a polynomial of the coordinates, so its sum
+over a row run equals a weighted sum over at most `zernike_degree // 2 + 1` points.
+The points and weights are a Gauss rule, with five points at the default degree 9.
+The values equal the per-pixel sums to rounding. On a Cell Painting field of 204
+objects they differ from release 0.5.0 by less than `1e-15`, and by less than `1e-12`
+relative to the value. `legacy_boundary=True` sums every pixel, because its strict
+cutoff can drop single pixels of a row run.
 
 With the Numba backend, `featurize` measures shape `zernike` as one more weight row
 of ones in the `radial_zernikes` pass when both use the same degree and boundary
