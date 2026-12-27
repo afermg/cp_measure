@@ -439,16 +439,18 @@ def run_scene():
 
 
 def per_pixel_shape(masks, degree):
-    """Numba shape Zernikes summed pixel by pixel: the fused pass with the radial
-    Zernikes measures them as a weight row of ones."""
-    from cp_measure.core.numba.measureobjectintensitydistribution import (
-        _radial_and_shape_zernikes,
-    )
+    """Numba shape Zernikes summed pixel by pixel: the kernel on every pixel's
+    coordinates with a weight of one, as the radial Zernikes run it."""
+    from cp_measure.core.measureobjectsizeshape import _zernike_features
+    from cp_measure.core.numba import _zernike
 
-    with np.errstate(all="ignore"):  # the radial features of an absent label
-        _, shape = _radial_and_shape_zernikes([masks], [np.zeros(masks.shape)], degree)
-    names, values = shape[0]
-    return dict(zip(names, values))
+    indexes = get_zernike_indexes(degree + 1)
+    labels = np.ascontiguousarray(masks, dtype=np.intp)
+    seg, _, _, ym, xm, radii, _ = _zernike._object_coords(labels)
+    ones = np.ones(seg.size)
+    coeffs = _zernike.zernike_coeffs(indexes)
+    vr, vi = _zernike.zernike_moments(ones, xm, ym, seg, *coeffs, radii.size)
+    return _zernike_features(vr, vi, radii, indexes)
 
 
 def rounding_bound(masks, degree, zernike_0_0):

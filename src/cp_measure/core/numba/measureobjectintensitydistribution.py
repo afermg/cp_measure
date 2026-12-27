@@ -98,8 +98,9 @@ def _radial_and_shape_zernikes(
     legacy_boundary: bool = False,
 ):
     """Featurizer-only: :func:`get_radial_zernikes` of every entry and the numba
-    ``get_zernike`` of its mask, from one basis pass per mask (the shape moments are
-    one more weight row of ones). Returns ``(radial, shape)``, a list each, one
+    ``get_zernike`` of its mask, from one call per mask (the shape moments come
+    from the mask's row runs, or in legacy mode from one more weight row of ones in
+    the radial pass). Returns ``(radial, shape)``, a list each, one
     entry per input entry as ``(names, (features, objects) array)``; entries of one
     mask share their shape result.
     """

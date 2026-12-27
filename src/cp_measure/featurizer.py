@@ -885,10 +885,11 @@ def _fused_zernike(config: dict, core_funcs: dict) -> _Fused | None:
     """Shape and radial Zernike in one numba call per mask type, or ``None``.
 
     With the numba backend, when both are enabled with the same degree and boundary
-    mode, the radial pass measures the shape moments as one more weight row of ones,
-    so each mask's Zernike basis is evaluated once. The radial results equal the
-    separate call exactly. The shape results equal it to rounding, because the
-    separate call sums row runs, and exactly with ``legacy_boundary=True``.
+    mode, one call measures both for each mask. The shape moments are summed as the
+    separate call sums them: over the mask's row runs, or with
+    ``legacy_boundary=True`` as one more weight row of ones in the radial pass,
+    which then evaluates the mask's Zernike basis once for both. The results equal
+    the separate calls exactly.
     """
     funcs = {name: core_funcs.get(name) for name in ("zernike", "radial_zernikes")}
     if not (config["zernike"] and config["radial_zernikes"]):

@@ -558,12 +558,11 @@ def _shape_sums(labels, lut, nterms, m_arr, offsets, weights):
 
 
 @njit(cache=True, nogil=True)
-def _weighted_coords(labels, pixels, ones_row):
+def _weighted_coords(labels, pixels):
     """:func:`_object_coords` plus each foreground pixel's value in every image of the
-    tuple ``pixels``, as float64 ``(C, M)`` weights; with ``ones_row``, one more row
-    of ones after them."""
+    tuple ``pixels``, as float64 ``(C, M)`` weights."""
     seg, rows, cols, ym, xm, radii, counts = _object_coords(labels)
-    weights = np.ones((len(pixels) + ones_row, seg.size))
+    weights = np.empty((len(pixels), seg.size))
     for c in range(len(pixels)):
         image = pixels[c]
         for i in range(seg.size):
@@ -592,7 +591,9 @@ def zernike_moments_per_object(
     in ``pixels`` (a list; the weighted, radial case) or for ``None`` (the unweighted
     shape case, summed over row runs: :func:`_shape_sums`). The coordinates and the
     basis are computed once for all images.
-    ``ones_row`` (weighted only) adds the unweighted sums after the images'.
+    ``ones_row`` (weighted only) adds the unweighted sums after the images'. They are
+    the shape case's own sums, so they do not depend on the images: from the row
+    runs, or in legacy mode from one more weight row of ones.
     ``coeffs`` is :func:`zernike_coeffs`. Returns ``(vr, vi, radii, counts)`` with
     ``vr``/``vi`` of shape ``(C, n, K)``.
     Legacy mode uses the NumPy backend's coordinate setup, with CellProfiler's
@@ -602,6 +603,7 @@ def zernike_moments_per_object(
     lut, nterms, m_arr = coeffs
     # native-endian, contiguous intp: one compiled signature
     labels = np.ascontiguousarray(labels, dtype=np.intp)
+    runs = None  # the unweighted sums, when they come from the row runs
     if legacy_boundary:
         seg, keep, ym, xm, radii = _zernike_coords(labels)
         counts = np.bincount(seg, minlength=len(radii)).astype(np.float64)
@@ -609,26 +611,31 @@ def zernike_moments_per_object(
         weights = np.ones((rows, len(seg)))
         for c, image in enumerate(() if pixels is None else pixels):
             weights[c] = image[keep]
-    elif pixels is None:
-        # A degree-d basis has d // 2 + 1 radial terms, the points a run needs. The
-        # rules go up to the image width's next power of two, so that images of many
-        # widths share a few cached tables.
-        longest = 1 << (labels.shape[1] - 1).bit_length()
-        rules = _run_rules(longest, lut.shape[1])
-        vr, vi, radii, counts = _shape_sums(labels, lut, nterms, m_arr, *rules)
-        return vr[None], vi[None], radii, counts
     else:
+        if pixels is None or ones_row:
+            # A degree-d basis has d // 2 + 1 radial terms, the points a run needs.
+            # The rules go up to the image width's next power of two, so that images
+            # of many widths share a few cached tables.
+            longest = 1 << (labels.shape[1] - 1).bit_length()
+            rules = _run_rules(longest, lut.shape[1])
+            runs = _shape_sums(labels, lut, nterms, m_arr, *rules)
+        if pixels is None:
+            vr, vi, radii, counts = runs
+            return vr[None], vi[None], radii, counts
         seg, ym, xm, radii, counts, weights = _weighted_coords(
-            labels, _pixel_tuple(pixels), ones_row
+            labels, _pixel_tuple(pixels)
         )
     unit_disk_edge = 1.0 if legacy_boundary else _UNIT_DISK_EDGE
     n = len(radii)
     if n == 0:
-        empty = np.zeros((len(weights), 0, len(lut)))
-        return empty, empty, radii, counts
-    vr, vi = zernike_moments_channels(
-        weights, xm, ym, seg, lut, nterms, m_arr, n, unit_disk_edge
-    )
+        vr = vi = np.zeros((len(weights), 0, len(lut)))
+    else:
+        vr, vi = zernike_moments_channels(
+            weights, xm, ym, seg, lut, nterms, m_arr, n, unit_disk_edge
+        )
+    if runs is not None:
+        vr = np.concatenate([vr, runs[0][None]])
+        vi = np.concatenate([vi, runs[1][None]])
     return vr, vi, radii, counts
 
 
@@ -653,9 +660,9 @@ def zernike_per_image(
     ``features(vr, vi, radii, counts, zernike_indexes)`` names and normalises one
     image's moment sums.
     ``shape`` (weighted only) is the same for the unweighted shape moments of each
-    entry's mask, measured in the same pass as one more weight row of ones. Each entry
-    then becomes ``(features, shape features)``; entries of one mask share the shape
-    features.
+    entry's mask, measured in the same call (``ones_row`` of
+    :func:`zernike_moments_per_object`). Each entry then becomes
+    ``(features, shape features)``; entries of one mask share the shape features.
     """
     is_sequence = isinstance(labels, (list, tuple))
     if not is_sequence and np.ndim(labels) == 3 and labels.shape[0] != 1:
