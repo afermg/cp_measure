@@ -630,7 +630,7 @@ def _readback(orig_mask, subsample_size, image_sample_size, resampling, direct=F
     if mask.ndim == 3:  # 3D reads every voxel per step: counts and grid scales only
         counts = numpy.bincount(mask.ravel(), minlength=max_label + 1).astype(float)
         return mask, counts[1:], scales
-    if direct:
-        return mask, max_label
+    if direct:  # labels that are all negative are no objects, as in the baseline
+        return (mask, max_label) if max_label > 0 else None
     counts, *tables = readback_tables(mask, max_label, *scales, *new_shape, clamp)
     return mask, counts[1:], tables
