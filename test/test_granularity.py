@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 import numpy
@@ -554,11 +555,21 @@ def test_numba_float16_input_precision(image_sample_size, readback):
 
 
 @requires_numba
-def test_numba_float16_subsampling_is_unsupported():
+@pytest.mark.parametrize("readback", ["optimized", "direct"])
+def test_numba_float16_subsampling_is_unsupported(readback, monkeypatch):
+    # The NumPy path's error, raised without calling that path.
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
     mask, pixels = _scene()
+    pixels = pixels.astype(numpy.float16)
+    params = dict(subsample_size=0.5, readback=readback)
+    with pytest.raises(RuntimeError, match="data type not supported") as reference:
+        numpy_granularity(mask, pixels, **params)
     set_accelerator("numba")
-    with pytest.raises(RuntimeError, match="data type not supported"):
-        granularity(mask, pixels.astype(numpy.float16), subsample_size=0.5)
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    with pytest.raises(RuntimeError) as error:
+        granularity(mask, pixels, **params)
+    assert str(error.value) == str(reference.value)
 
 
 @requires_numba
@@ -768,6 +779,122 @@ def test_numba_direct_readback_without_positive_labels(label, subsample_size):
     assert all(values.shape == (0,) for values in expected.values())
     set_accelerator("numba")
     assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "options",
+    [dict(), dict(subsample_size=1.0, image_sample_size=0.5)],
+    ids=["defaults", "no-subsampling"],
+)
+@pytest.mark.parametrize(
+    "form", ["uint8", "uint16", "float32-as-float64", "strided", "reversed"]
+)
+def test_numba_direct_readback_of_input_forms(form, options, monkeypatch):
+    """Raw integer images, a float32 image widened by ``precision="float64"``, and
+    views of the image and the mask that are not contiguous."""
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    mask, pixels = _direct_masks()[0], _direct_image("float32")
+    params = dict(element_size=2, granular_spectrum_length=4, readback="direct")
+    params.update(options)
+    if form in ("uint8", "uint16"):
+        pixels = (numpy.iinfo(form).max * pixels / pixels.max()).astype(form)
+    elif form == "float32-as-float64":
+        narrow = numpy_granularity(mask, pixels, **params)
+        params["precision"] = "float64"
+    elif form == "strided":  # every second row and third column of larger arrays
+        mask = numpy.repeat(numpy.repeat(mask, 2, axis=0), 3, axis=1)[::2, ::3]
+        pixels = numpy.repeat(numpy.repeat(pixels, 2, axis=0), 3, axis=1)[::2, ::3]
+    else:  # negative strides
+        mask = numpy.ascontiguousarray(mask[::-1, ::-1])[::-1, ::-1]
+        pixels = numpy.ascontiguousarray(pixels[::-1, ::-1])[::-1, ::-1]
+    expected = numpy_granularity(
+        numpy.ascontiguousarray(mask), numpy.ascontiguousarray(pixels), **params
+    )
+    if form == "float32-as-float64":  # the float32 steps round every pixel
+        assert any(
+            not numpy.array_equal(expected[key], narrow[key], equal_nan=True)
+            for key in expected
+        )
+    if form in ("strided", "reversed"):
+        assert not mask.flags.c_contiguous and not pixels.flags.c_contiguous
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
+def test_numba_direct_readback_through_featurize_with_one_mask_type(monkeypatch):
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    params = dict(
+        readback="direct",
+        subsample_size=0.5,
+        image_sample_size=0.5,
+        element_size=2,
+        granular_spectrum_length=4,
+    )
+    objects = _direct_masks()[0]
+    masks = numpy.stack([objects, numpy.flip(objects, 0)])[:, None]
+    channels = numpy.stack([_direct_image("uint16-derived"), _direct_image("float32")])
+    image = numpy.stack([channels, numpy.flip(channels, 2)])
+    config = make_featurizer_config(
+        ["DNA", "ER"], granularity_params=params, **{**ALL_OFF, "granularity": True}
+    )
+    reference = {
+        (b, channel): numpy_granularity(masks[b, 0], image[b, c], **params)
+        for b in range(2)
+        for c, channel in enumerate(["DNA", "ER"])
+    }
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    data, columns, rows = featurize(image, masks, config)
+    assert len(rows) == 7 + 7 and len(columns) == 8
+    for col, column in enumerate(columns):
+        key, channel = column.split("__")
+        numpy.testing.assert_array_equal(
+            data[:, col],
+            [reference[b, channel][key][label - 1] for b, _, label in rows],
+        )
+
+
+@requires_numba
+def test_numba_direct_readback_of_a_batch_on_the_thread_pool(monkeypatch):
+    """Six images with their own masks (one without objects), measured by pool
+    threads that each keep the steps of their image."""
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    objects, full, empty = _direct_masks()
+    masks = [
+        objects,
+        full,
+        numpy.flip(objects, 0),
+        empty,
+        numpy.flip(objects, 1),
+        numpy.where(objects == 2, 0, objects),
+    ]
+    base = _direct_image("float32")
+    pixels = [numpy.roll(base, 7 * i, axis=1) for i in range(len(masks))]
+    params = dict(
+        subsample_size=0.5,
+        element_size=2,
+        granular_spectrum_length=4,
+        readback="direct",
+    )
+    expected = [numpy_granularity(m, p, **params) for m, p in zip(masks, pixels)]
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    steps, threads = numba_granularity.spectrum_steps_2d, []
+    monkeypatch.setattr(
+        numba_granularity,
+        "spectrum_steps_2d",
+        lambda *args: threads.append(threading.get_ident()) or steps(*args),
+    )
+    got = granularity(masks, pixels, max_workers=3, **params)
+    assert len(threads) == 5 and threading.get_ident() not in threads
+    for result, reference in zip(got, expected, strict=True):
+        assert_results_equal(result, reference)
 
 
 def test_featurize_accepts_the_default_readback(accelerator):
