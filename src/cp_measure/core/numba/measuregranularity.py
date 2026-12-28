@@ -10,8 +10,11 @@ on a block over its bounding box in the working grid, and each spectrum step the
 reads only those blocks (:func:`._granularity.readback_sums`). This matches the
 upsample-then-mean to floating-point summation order (~1e-12 absolute on the
 spectrum, inside this backend's ``rtol=1e-7, atol=1e-10`` contract), and is
-bit-exact when no resampling is needed. The three one-off grid resamples
-(subsample / background) run in numba too, bit-exact with ``map_coordinates``
+bit-exact when no resampling is needed. ``readback="direct"`` instead keeps the
+steps and interpolates every object pixel of every step in the image dtype, bit
+for bit the upsample-then-mean
+(:func:`._granularity.granularity_spectrum_direct_2d`). The three one-off grid
+resamples (subsample / background) run in numba too, bit-exact with ``map_coordinates``
 order 1 (:func:`._granularity.bilinear_resample_2d` and
 :func:`._granularity.trilinear_resample_3d`), so each image or volume is three
 GIL-free kernel calls.
@@ -43,7 +46,9 @@ from cp_measure.core.measuregranularity import (
 from cp_measure.core.numba._granularity import (
     bilinear_resample_2d,
     granularity_spectrum_2d,
+    granularity_spectrum_direct_2d,
     label_sums,
+    spectrum_steps_2d,
     spectrum_sums_2d,
     _spectrum_values,
     granularity_spectrum_3d,
@@ -93,8 +98,12 @@ def get_granularity(
     ``"cellprofiler"`` maps pixel ``n - 1`` onto ``n * subsample_size - 1`` as
     CellProfiler 4.2.8 does, exactly so when both sizes are ``1 / m`` (see the
     NumPy backend).
-    ``readback="direct"`` uses the NumPy/SciPy reference implementation per
-    image instead of the accelerated kernels, preserving per-pixel rounding.
+    ``readback="direct"`` restores every spectrum step to the image's size in
+    the image dtype before the per-object means, as the NumPy backend does and
+    with its values bit for bit. Each worker thread then keeps the
+    ``granular_spectrum_length`` step images of its image, which are
+    full-resolution images at ``subsample_size >= 1``. A volume is measured by
+    the NumPy backend.
     ``masks`` is a deprecated alias of ``mask``, as the NumPy backend names it.
     """
     if masks is not None:
@@ -129,12 +138,11 @@ def get_granularity(
     # each image is cast on its own worker thread.
     dtype = numpy.result_type(*(image.dtype for _, image, _ in volumes))
     pixel_count = sum(mask.size for mask, _, _ in volumes)
-    if readback == "direct":
+    direct = readback == "direct"
+    if direct and volumes[0][2] == 3:
 
-        def direct(volume):
-            labels, image, ndim = volume
-            if ndim == 2:
-                labels, image = labels[0], image[0]
+        def reference(volume):
+            labels, image, _ = volume
             return numpy_granularity(
                 labels,
                 image.astype(dtype, copy=False),
@@ -149,7 +157,7 @@ def get_granularity(
             )
 
         return unwrap(
-            map_images(direct, volumes, max_workers=max_workers, pixels=pixel_count)
+            map_images(reference, volumes, max_workers=max_workers, pixels=pixel_count)
         )
     # The readback tables depend only on the mask, so items that view one mask (the
     # featurizer passes one mask per channel) share them; they are built on threads.
@@ -163,6 +171,7 @@ def get_granularity(
             subsample_size,
             image_sample_size,
             resampling,
+            direct,
         )
 
     built = map_images(
@@ -187,6 +196,7 @@ def get_granularity(
             readback=readbacks[keys[i]],
             epsilon_floor=epsilon_floor,
             resampling=resampling,
+            direct=direct,
         )
 
     # Images are independent; map_images runs a batch on a thread pool (the
@@ -211,6 +221,7 @@ def _granularity_one(
     readback=None,
     epsilon_floor: bool = False,
     resampling: Resampling = "exact",
+    direct: bool = False,
 ):
     """Preserve original spatial rank, including singleton-Z volumes (NumPy 3D)."""
     pixels_zyx = _measured_pixels(pixels_zyx, precision)
@@ -225,6 +236,7 @@ def _granularity_one(
             readback,
             epsilon_floor,
             resampling,
+            direct,
         )
     return _granularity_3d(
         mask_zyx,
@@ -262,10 +274,13 @@ def _granularity_2d(
     readback=None,
     epsilon_floor: bool = False,
     resampling: Resampling = "exact",
+    direct: bool = False,
 ) -> dict[str, NDArray[numpy.floating]]:
     """:func:`_granularity_2d_masks` of one mask."""
     if readback is None:
-        readback = _readback(orig_mask, subsample_size, image_sample_size, resampling)
+        readback = _readback(
+            orig_mask, subsample_size, image_sample_size, resampling, direct
+        )
     return feature_dict(
         _granularity_2d_masks(
             [orig_mask],
@@ -277,6 +292,7 @@ def _granularity_2d(
             [readback],
             epsilon_floor,
             resampling,
+            direct,
         )[0]
     )
 
@@ -339,6 +355,7 @@ def _granularity_2d_masks(
     readbacks,
     epsilon_floor=False,
     resampling="exact",
+    direct=False,
 ):
     """Granularity spectra of one 2D image for several masks, one result per mask:
     ``(names, (ng, objects) array)``, or a dict for an image too small to
@@ -346,7 +363,9 @@ def _granularity_2d_masks(
     so they are computed once, and every step is read back for all masks in one
     pass over their concatenated readback tables (labels offset per mask). Each
     label's sums run in the same order, so each result equals measuring that mask
-    alone. ``readbacks`` are the masks' :func:`_readback` results."""
+    alone. ``readbacks`` are the masks' :func:`_readback` results. With ``direct``
+    (``readback="direct"``) the ``ng`` steps are kept, on the working grid, and
+    each mask reads them back pixel by pixel."""
     # Shapes as Python numbers: under a batch, every small NumPy call on the
     # calling thread waits for the GIL.
     geometry = _resampling_geometry(
@@ -374,7 +393,16 @@ def _granularity_2d_masks(
         pixels = _working_image_2d(
             orig_pixels, geometry, subsample_size, image_sample_size, element_size
         )
-    if len(present) == 1:
+    if present and direct:
+        # 3. Spectrum steps, then one pass per mask that restores them to the
+        # image's size and dtype under its objects, as the baseline does
+        steps = spectrum_steps_2d(pixels, ng)
+        _, scales, _, _, _, clamp = geometry
+        for i in present:
+            spectra[i] = granularity_spectrum_direct_2d(
+                steps, *readbacks[i], orig_pixels, *scales, clamp, epsilon_floor
+            )
+    elif len(present) == 1:
         # 3. Spectrum: disk(1) erosion + cascaded reconstruction and the per-object
         # readback (dense labels 1..max, like the baseline), all in one kernel call
         mask, counts, tables = readbacks[present[0]]
@@ -426,6 +454,7 @@ def _granularity_shared(
     max_workers: int | None = None,
     zero_signal_policy: Literal["nan", "epsilon_floor"] = "nan",
     resampling: Resampling = "exact",
+    readback: Readback = "optimized",
 ):
     """Featurizer-only: :func:`get_granularity` of 2D images, each measured with
     several masks. ``masks[i]`` is the list of masks of ``pixels[i]``; entries
@@ -438,10 +467,12 @@ def _granularity_shared(
     if zero_signal_policy not in ("nan", "epsilon_floor"):
         raise ValueError("zero_signal_policy must be 'nan' or 'epsilon_floor'")
     validate_precision(precision)
+    _check_readback(readback)
     _check_resampling(resampling)
     # Python floats: a NumPy float32 size would keep ``n * size`` and the
     # resampling coordinates in float32 (NEP 50).
     subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
+    direct = readback == "direct"
     distinct: dict[tuple, numpy.ndarray] = {}
     for entry in masks:
         for mask in entry:
@@ -452,7 +483,7 @@ def _granularity_shared(
             keys,
             map_images(
                 lambda k: _readback(
-                    distinct[k], subsample_size, image_sample_size, resampling
+                    distinct[k], subsample_size, image_sample_size, resampling, direct
                 ),
                 keys,
                 max_workers=max_workers,
@@ -472,6 +503,7 @@ def _granularity_shared(
             [readbacks[memory_key(m)] for m in masks[i]],
             zero_signal_policy == "epsilon_floor",
             resampling,
+            direct,
         )
 
     return map_images(
@@ -561,13 +593,14 @@ def _granularity_3d(
     return {f"Granularity_{g}": spectrum[g - 1] for g in range(1, ng + 1)}
 
 
-def _readback(orig_mask, subsample_size, image_sample_size, resampling):
+def _readback(orig_mask, subsample_size, image_sample_size, resampling, direct=False):
     """Mask-only readback tables for the 2D spectrum: ``(mask, counts, tables)``.
 
     Object pixel ``(y, x)`` samples the working grid at ``(y * scale_y, x *
     scale_x)``, the baseline's order-1 upsample of the grid back to the original
     shape (see :func:`._granularity.readback_tables`). ``None`` when there is no
-    spectrum to read back (undefined grid or no objects).
+    spectrum to read back (undefined grid or no objects). With ``direct``
+    (``readback="direct"``) there are no tables: ``(mask, max label)``.
     """
     geometry = _resampling_geometry(
         orig_mask.shape, subsample_size, image_sample_size, resampling
@@ -590,5 +623,7 @@ def _readback(orig_mask, subsample_size, image_sample_size, resampling):
     if mask.ndim == 3:  # 3D reads every voxel per step: counts and grid scales only
         counts = numpy.bincount(mask.ravel(), minlength=max_label + 1).astype(float)
         return mask, counts[1:], scales
+    if direct:  # labels that are all negative are no objects, as in the baseline
+        return (mask, max_label) if max_label > 0 else None
     counts, *tables = readback_tables(mask, max_label, *scales, *new_shape, clamp)
     return mask, counts[1:], tables

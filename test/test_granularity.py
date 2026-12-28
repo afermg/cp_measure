@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 import numpy
@@ -9,7 +10,7 @@ import pytest
 import scipy.ndimage
 import skimage.morphology
 
-from conftest import ALL_OFF, assert_results_equal, requires_numba
+from conftest import ALL_OFF, assert_results_equal, forbid, requires_numba
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.core.measuregranularity import get_granularity as numpy_granularity
@@ -527,8 +528,11 @@ def test_numba_label_dtypes_match_int32(ndim, dtype):
 
 
 @requires_numba
+@pytest.mark.parametrize("readback", ["optimized", "direct"])
 @pytest.mark.parametrize("image_sample_size", [1.0, 0.5])
-def test_numba_float16_input_precision(image_sample_size):
+def test_numba_float16_input_precision(image_sample_size, readback):
+    # Without subsampling numba measures float16 as float64, where NumPy raises;
+    # the direct readback then gives the float64 image's values bit for bit.
     mask, pixels = _scene()
     mask, pixels = mask[::2, ::2], pixels.astype(numpy.float16)[::2, ::2]
     params = dict(
@@ -537,18 +541,35 @@ def test_numba_float16_input_precision(image_sample_size):
         element_size=1,
         granular_spectrum_length=3,
         precision="input",
+        readback=readback,
     )
+    with pytest.raises(RuntimeError, match="type not supported"):
+        numpy_granularity(mask, pixels, **params)
     expected = numpy_granularity(mask, pixels.astype(numpy.float64), **params)
     set_accelerator("numba")
-    _assert_close(granularity(mask, pixels, **params), expected, "numba")
+    got = granularity(mask, pixels, **params)
+    if readback == "direct":
+        assert_results_equal(got, expected)
+    else:
+        _assert_close(got, expected, "numba")
 
 
 @requires_numba
-def test_numba_float16_subsampling_is_unsupported():
+@pytest.mark.parametrize("readback", ["optimized", "direct"])
+def test_numba_float16_subsampling_is_unsupported(readback, monkeypatch):
+    # The NumPy path's error, raised without calling that path.
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
     mask, pixels = _scene()
+    pixels = pixels.astype(numpy.float16)
+    params = dict(subsample_size=0.5, readback=readback)
+    with pytest.raises(RuntimeError, match="data type not supported") as reference:
+        numpy_granularity(mask, pixels, **params)
     set_accelerator("numba")
-    with pytest.raises(RuntimeError, match="data type not supported"):
-        granularity(mask, pixels.astype(numpy.float16), subsample_size=0.5)
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    with pytest.raises(RuntimeError) as error:
+        granularity(mask, pixels, **params)
+    assert str(error.value) == str(reference.value)
 
 
 @requires_numba
@@ -569,3 +590,330 @@ def test_numba_mixed_dtype_batch_uses_common_precision(precision):
         # The float32 item is measured in float64, unlike a call on its own.
         alone = granularity(mask, first, **params)
         assert any(not numpy.array_equal(batch[0][k], alone[k]) for k in alone)
+
+
+def _direct_masks():
+    """Three 53 x 50 masks: objects on every border, two one-pixel objects (one in
+    the last corner), a label in two patches and an absent label; one object
+    covering the image; no objects."""
+    objects = numpy.zeros((53, 50), numpy.int32)
+    objects[0:9, 0:12] = 1
+    objects[20:31, 38:50] = 2
+    objects[44:53, 10:30] = 3
+    objects[15, 15] = 4
+    objects[52, 49] = 5
+    objects[12:18, 20:26] = objects[35:40, 2:8] = 6
+    objects[25:35, 12:30] = 8
+    return [objects, numpy.ones_like(objects), numpy.zeros_like(objects)]
+
+
+def _direct_image(kind):
+    """A 53 x 50 image, a size that no subsampling here divides; object 3 of
+    :func:`_direct_masks` has no signal."""
+    rng = numpy.random.default_rng(5)
+    texture = scipy.ndimage.gaussian_filter(rng.random((53, 50)), 1)
+    texture += 0.5 * rng.random(texture.shape)
+    texture[44:53, 8:32] = 0
+    if kind == "float64":
+        return texture
+    if kind == "uint16-derived":  # as featurize scales uint16 images
+        raw = (30000 * texture).astype(numpy.uint16)
+        return raw.astype(numpy.float32) / numpy.float32(65535)
+    pixels = texture.astype(numpy.float32)
+    if kind in ("constant", "zero"):
+        pixels[:] = 0.25 if kind == "constant" else 0
+    elif kind != "float32":
+        pixels[30, 3] = float(kind)
+    return pixels
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(),
+        dict(resampling="cellprofiler", zero_signal_policy="epsilon_floor"),
+        dict(resampling="cellprofiler", subsample_size=0.3, image_sample_size=0.4),
+        dict(
+            zero_signal_policy="epsilon_floor",
+            subsample_size=0.5,
+            image_sample_size=1.0,
+            element_size=1,
+            granular_spectrum_length=7,
+        ),
+        dict(subsample_size=1.0, image_sample_size=0.5, element_size=3),
+    ],
+    ids=["defaults", "matched", "cellprofiler-0.3", "floor-0.5", "no-subsampling"],
+)
+@pytest.mark.parametrize(
+    "kind", ["float32", "float64", "uint16-derived", "constant", "zero", "nan", "inf"]
+)
+def test_numba_direct_readback_matches_numpy_bit_for_bit(kind, options, monkeypatch):
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    masks, pixels = _direct_masks(), _direct_image(kind)
+    params = dict(element_size=2, granular_spectrum_length=4, readback="direct")
+    params.update(options)
+    expected = [numpy_granularity(mask, pixels, **params) for mask in masks]
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    got = granularity(masks, [pixels] * len(masks), **params)
+    for result, reference in zip(got, expected, strict=True):
+        assert_results_equal(result, reference)
+
+
+@requires_numba
+def test_numba_direct_readback_through_featurize(monkeypatch):
+    """Three mask types read back the spectrum steps of each image and channel;
+    the second image has no objects of the second type."""
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    params = dict(
+        resampling="cellprofiler",
+        zero_signal_policy="epsilon_floor",
+        readback="direct",
+        element_size=2,
+        granular_spectrum_length=4,
+    )
+    objects, full, empty = _direct_masks()
+    masks = numpy.stack(
+        [[objects, full, numpy.flip(objects, 1)], [full, empty, objects]]
+    )
+    channels = numpy.stack([_direct_image("uint16-derived"), _direct_image("float32")])
+    image = numpy.stack([channels, numpy.flip(channels, 1)])
+    names = ["cells", "nuclei", "cytoplasm"]
+    config = make_featurizer_config(
+        ["DNA", "ER"],
+        objects=names,
+        granularity_params=params,
+        **{**ALL_OFF, "granularity": True},
+    )
+    reference = {
+        (b, name, channel): numpy_granularity(masks[b, j], image[b, c], **params)
+        for b in range(2)
+        for j, name in enumerate(names)
+        for c, channel in enumerate(["DNA", "ER"])
+    }
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    steps, calls = numba_granularity.spectrum_steps_2d, []
+    monkeypatch.setattr(
+        numba_granularity,
+        "spectrum_steps_2d",
+        lambda *args: calls.append(args) or steps(*args),
+    )
+    data, columns, rows = featurize(image, masks, config)
+    assert len(calls) == 4  # once per image and channel, not per mask type
+    assert len(rows) == 7 + 1 + 7 + 1 + 7 and len(columns) == 8
+    for col, column in enumerate(columns):
+        key, channel = column.split("__")
+        numpy.testing.assert_array_equal(
+            data[:, col],
+            [reference[b, name, channel][key][label - 1] for b, name, label in rows],
+        )
+
+
+@requires_numba
+@pytest.mark.parametrize("subsample_size", [1.0, 0.5])
+def test_numba_direct_readback_of_non_finite_steps(subsample_size, monkeypatch):
+    # 5 x 5 blobs of +3e38 on -3e38: subtracting the opened background (the
+    # element is larger than the blobs) overflows float32 to inf, which the first
+    # steps keep. SciPy also evaluates the zero-weight taps beside an inf
+    # (0 * inf = NaN), at whole coordinates too.
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    pixels = numpy.full((40, 44), -3e38, numpy.float32)
+    for y, x in [(5, 6), (20, 30), (33, 12), (12, 40)]:
+        pixels[y : y + 5, x : x + 5] = 3e38
+    mask = numpy.zeros(pixels.shape, numpy.int32)
+    mask[2:12, 2:14] = 1
+    mask[16:28, 24:40] = 2
+    mask[30:40, 0:20] = 3
+    mask[8:16, 36:44] = 4
+    params = dict(
+        subsample_size=subsample_size,
+        element_size=6,
+        granular_spectrum_length=4,
+        zero_signal_policy="epsilon_floor",
+        readback="direct",
+    )
+    expected = numpy_granularity(mask, pixels, **params)
+    assert numpy.isnan(numpy.stack(list(expected.values()))).any()
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
+def test_numba_direct_readback_outside_the_grid(monkeypatch):
+    # CellProfiler's stretch puts row and column 79 one ULP past the last of the
+    # 16 samples, where SciPy reads 0.
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    assert 79 * (15 / 79) > 15
+    pixels = _scene()[1].astype(numpy.float32)
+    mask = numpy.ones(pixels.shape, numpy.int32)
+    mask[60:, 60:] = 2
+    params = dict(
+        subsample_size=0.2,
+        resampling="cellprofiler",
+        element_size=2,
+        granular_spectrum_length=3,
+        readback="direct",
+    )
+    expected = numpy_granularity(mask, pixels, **params)
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
+@pytest.mark.parametrize("subsample_size", [0.25, 1.0])
+@pytest.mark.parametrize("label", [-1, -2])
+def test_numba_direct_readback_without_positive_labels(label, subsample_size):
+    # Outside the label contract, but the NumPy path returns empty arrays.
+    mask = numpy.full((40, 44), label)
+    pixels = numpy.random.default_rng(0).random(mask.shape)
+    params = dict(subsample_size=subsample_size, element_size=2, readback="direct")
+    expected = numpy_granularity(mask, pixels, **params)
+    assert all(values.shape == (0,) for values in expected.values())
+    set_accelerator("numba")
+    assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
+@pytest.mark.parametrize(
+    "options",
+    [dict(), dict(subsample_size=1.0, image_sample_size=0.5)],
+    ids=["defaults", "no-subsampling"],
+)
+@pytest.mark.parametrize(
+    "form", ["uint8", "uint16", "float32-as-float64", "strided", "reversed"]
+)
+def test_numba_direct_readback_of_input_forms(form, options, monkeypatch):
+    """Raw integer images, a float32 image widened by ``precision="float64"``, and
+    views of the image and the mask that are not contiguous."""
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    mask, pixels = _direct_masks()[0], _direct_image("float32")
+    params = dict(element_size=2, granular_spectrum_length=4, readback="direct")
+    params.update(options)
+    if form in ("uint8", "uint16"):
+        pixels = (numpy.iinfo(form).max * pixels / pixels.max()).astype(form)
+    elif form == "float32-as-float64":
+        narrow = numpy_granularity(mask, pixels, **params)
+        params["precision"] = "float64"
+    elif form == "strided":  # every second row and third column of larger arrays
+        mask = numpy.repeat(numpy.repeat(mask, 2, axis=0), 3, axis=1)[::2, ::3]
+        pixels = numpy.repeat(numpy.repeat(pixels, 2, axis=0), 3, axis=1)[::2, ::3]
+    else:  # negative strides
+        mask = numpy.ascontiguousarray(mask[::-1, ::-1])[::-1, ::-1]
+        pixels = numpy.ascontiguousarray(pixels[::-1, ::-1])[::-1, ::-1]
+    expected = numpy_granularity(
+        numpy.ascontiguousarray(mask), numpy.ascontiguousarray(pixels), **params
+    )
+    if form == "float32-as-float64":  # the float32 steps round every pixel
+        assert any(
+            not numpy.array_equal(expected[key], narrow[key], equal_nan=True)
+            for key in expected
+        )
+    if form in ("strided", "reversed"):
+        assert not mask.flags.c_contiguous and not pixels.flags.c_contiguous
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
+def test_numba_direct_readback_through_featurize_with_one_mask_type(monkeypatch):
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    params = dict(
+        readback="direct",
+        subsample_size=0.5,
+        image_sample_size=0.5,
+        element_size=2,
+        granular_spectrum_length=4,
+    )
+    objects = _direct_masks()[0]
+    masks = numpy.stack([objects, numpy.flip(objects, 0)])[:, None]
+    channels = numpy.stack([_direct_image("uint16-derived"), _direct_image("float32")])
+    image = numpy.stack([channels, numpy.flip(channels, 2)])
+    config = make_featurizer_config(
+        ["DNA", "ER"], granularity_params=params, **{**ALL_OFF, "granularity": True}
+    )
+    reference = {
+        (b, channel): numpy_granularity(masks[b, 0], image[b, c], **params)
+        for b in range(2)
+        for c, channel in enumerate(["DNA", "ER"])
+    }
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    data, columns, rows = featurize(image, masks, config)
+    assert len(rows) == 7 + 7 and len(columns) == 8
+    for col, column in enumerate(columns):
+        key, channel = column.split("__")
+        numpy.testing.assert_array_equal(
+            data[:, col],
+            [reference[b, channel][key][label - 1] for b, _, label in rows],
+        )
+
+
+@requires_numba
+def test_numba_direct_readback_of_a_batch_on_the_thread_pool(monkeypatch):
+    """Six images with their own masks (one without objects), measured by pool
+    threads that each keep the steps of their image."""
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    objects, full, empty = _direct_masks()
+    masks = [
+        objects,
+        full,
+        numpy.flip(objects, 0),
+        empty,
+        numpy.flip(objects, 1),
+        numpy.where(objects == 2, 0, objects),
+    ]
+    base = _direct_image("float32")
+    pixels = [numpy.roll(base, 7 * i, axis=1) for i in range(len(masks))]
+    params = dict(
+        subsample_size=0.5,
+        element_size=2,
+        granular_spectrum_length=4,
+        readback="direct",
+    )
+    expected = [numpy_granularity(m, p, **params) for m, p in zip(masks, pixels)]
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    steps, threads = numba_granularity.spectrum_steps_2d, []
+    monkeypatch.setattr(
+        numba_granularity,
+        "spectrum_steps_2d",
+        lambda *args: threads.append(threading.get_ident()) or steps(*args),
+    )
+    got = granularity(masks, pixels, max_workers=3, **params)
+    assert len(threads) == 5 and threading.get_ident() not in threads
+    for result, reference in zip(got, expected, strict=True):
+        assert_results_equal(result, reference)
+
+
+def test_featurize_accepts_the_default_readback(accelerator):
+    # The numba call shared by several mask types rejected the keyword in 0.5.0.
+    labels, pixels = _scene()
+    image = pixels.astype(numpy.float32)[None, None]
+    masks = numpy.stack([labels, numpy.flip(labels, 1)])[None]
+    default, explicit = (
+        featurize(
+            image,
+            masks,
+            make_featurizer_config(
+                ["DNA"],
+                objects=["first", "second"],
+                granularity_params=params,
+                **{**ALL_OFF, "granularity": True},
+            ),
+        )[0]
+        for params in (None, {"readback": "optimized"})
+    )
+    assert default.shape == (8, 16)
+    numpy.testing.assert_array_equal(explicit, default)
