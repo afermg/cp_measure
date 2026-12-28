@@ -7,7 +7,7 @@ reconstruction) for the bit-exact numba kernels in :mod:`._granularity`, and the
 reconstructed image) for per-object sums of fixed bilinear weights: one pass over
 the mask (:func:`._granularity.readback_tables`) sums each object's corner weights
 on a block over its bounding box in the working grid, and each spectrum step then
-reads only those blocks (:func:`._granularity.readback_sums`). This matches the
+reads only those blocks (:func:`._granularity.spectrum_sums_2d`). This matches the
 upsample-then-mean to floating-point summation order (~1e-12 absolute on the
 spectrum, inside this backend's ``rtol=1e-7, atol=1e-10`` contract), and is
 bit-exact when no resampling is needed. The three one-off grid resamples
