@@ -12,6 +12,7 @@ from conftest import (
     featurizer_config,
     forbid,
     record_warnings,
+    requires_jit,
     requires_numba,
 )
 from cp_measure import set_accelerator
@@ -371,6 +372,45 @@ def test_numba_scipy_centres_for_bool_and_strided_labels(monkeypatch, layout):
     assert_results_equal(got, expected)
     np.testing.assert_array_equal(masks, before[0])
     np.testing.assert_array_equal(pixels, before[1])
+
+
+# Default Numba output of cp_measure 0.5.0 for the input of the test below: FracAtD,
+# MeanFrac and RadialCV of bins 1 to 7. Produced from a ``git archive v0.5.0``
+# export on the import path, with ``set_accelerator("numba")`` and
+# ``get_core_measurements(sanitize=False)["radial_distribution"](labels, pixels,
+# bin_count=7)``, each value printed with ``float.hex``.
+RADIAL_0_5_0 = """
+0x1.4ad2a41e7f6b2p-9 0x1.a01cf26e5c347p-2 0x0.0p+0
+0x1.49c9fb9b33d1fp-5 0x1.148ab450cf724p+0 0x1.b79bc019b4d0ap-2
+0x1.b0232661700a5p-5 0x1.0fc61b2347753p+0 0x1.781a8896e5c5ap-2
+0x1.8bf41c6e1a1aap-4 0x1.f2090bc27cd45p-1 0x1.329a91566787ap-2
+0x1.72e225fe30d91p-3 0x1.1f13f87c2358dp+0 0x1.957f142c5b273p-2
+0x1.407c0efd8b6fbp-2 0x1.e6c616c4b937cp-1 0x1.038097b88b738p-1
+0x1.41428d600422ap-2 0x1.fb163980f7779p-1 0x1.0001a66b3925ap-4
+"""
+
+
+@requires_numba
+@requires_jit  # as Python, the kernel's ``hist.sum()`` is NumPy's pairwise sum
+def test_numba_default_output_is_that_of_0_5_0():
+    """One object on the image border with tied centres; its eight bin sums add up
+    differently in NumPy's order."""
+    labels = np.zeros((16, 18), np.int32)
+    labels[0:12, 2:12] = 1
+    labels[8:15, 10:17] = 1
+    pixels = (np.arange(labels.size) * 37 % 101 / 101).reshape(labels.shape)
+    stored = [float.fromhex(value) for value in RADIAL_0_5_0.split()]
+    reference = numpy_radial(labels, pixels, bin_count=7)
+    set_accelerator("numba")
+    got = radial(labels, pixels, bin_count=7)
+    actual = [
+        got[f"RadialDistribution_{name}_{number}of7"]
+        for number in range(1, 8)
+        for name in ("FracAtD", "MeanFrac", "RadialCV")
+    ]
+    np.testing.assert_array_equal(actual, np.reshape(stored, (21, 1)))
+    key = "RadialDistribution_FracAtD_7of7"
+    assert got[key][0] != reference[key][0]
 
 
 @requires_numba
