@@ -1,5 +1,8 @@
 """Radial distribution: per-object independence, centres, input checks and Numba edge cases."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 import scipy.ndimage
@@ -14,6 +17,7 @@ from conftest import (
 from cp_measure import set_accelerator
 from cp_measure.bulk import get_core_measurements
 from cp_measure.featurizer import featurize
+from cp_measure.primitives import parallel
 from cp_measure.core.measureobjectintensitydistribution import (
     _center_distances,
     get_radial_distribution as numpy_radial,
@@ -237,8 +241,8 @@ def _matched_inputs(dtype):
     return labels, pixels
 
 
-@requires_numba
-@pytest.mark.parametrize(
+# The options the Numba kernel measures itself, besides the defaults.
+matched_options = pytest.mark.parametrize(
     "options",
     [
         dict(precision="input"),
@@ -247,11 +251,17 @@ def _matched_inputs(dtype):
     ],
     ids=["input", "scipy", "scipy-input"],
 )
+
+
+@requires_numba
+@matched_options
 @pytest.mark.parametrize("dtype", ["float32", "float64", "uint16"])
 @pytest.mark.parametrize(
     "kwargs",
-    [dict(), dict(scaled=False, bin_count=9, maximum_radius=7)],
-    ids=["scaled", "unscaled-9-bins"],
+    # Seven scaled bins and their overflow bin are the first total of eight values,
+    # which NumPy adds pairwise.
+    [dict(), dict(bin_count=7), dict(scaled=False, bin_count=9, maximum_radius=7)],
+    ids=["scaled", "scaled-7-bins", "unscaled-9-bins"],
 )
 def test_numba_cellprofiler_options_match_numpy_bitwise(
     monkeypatch, options, dtype, kwargs
@@ -266,6 +276,101 @@ def test_numba_cellprofiler_options_match_numpy_bitwise(
         got = radial(labels, pixels, **kwargs, **options)
     for actual, reference in zip(got, expected, strict=True):
         assert_results_equal(actual, reference)
+
+
+@requires_numba
+@matched_options
+def test_numba_float32_and_float64_channels_of_one_mask_match_numpy(
+    monkeypatch, options
+):
+    """Channels that share a mask are measured in one kernel call, each summed in
+    the dtype the reference uses for it."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    masks = tie_masks()
+    image = np.random.default_rng(5).random(masks.shape)
+    labels = [masks, masks, masks]
+    pixels = [image.astype(np.float32), image, image[::-1].astype(np.float32)]
+    measure, calls = backend._radial_measure, []
+    monkeypatch.setattr(
+        backend, "_radial_measure", lambda *a: calls.append(a) or measure(*a)
+    )
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(labels, pixels, **options)
+        forbid(monkeypatch, backend, "_numpy_radial_distribution")
+        set_accelerator("numba")
+        got = radial(labels, pixels, **options)
+    assert len(calls) == 1
+    for actual, reference in zip(got, expected, strict=True):
+        assert_results_equal(actual, reference)
+
+
+@requires_numba
+@matched_options
+@pytest.mark.parametrize("batch", ["list", "stacked"])
+def test_numba_threaded_batch_cellprofiler_options_match_numpy(
+    monkeypatch, options, batch
+):
+    """Four images with their own masks, as a list and as a ``(B, 1, Y, X)`` stack.
+    Each measurement waits for a second one, so two pool threads run at a time."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    masks = tie_masks()
+    labels = [masks, masks[::-1], masks[:, ::-1], masks[::-1, ::-1]]
+    rng = np.random.default_rng(11)
+    pixels = [rng.random(masks.shape, dtype=np.float32) for _ in labels]
+    if batch == "stacked":
+        labels, pixels = np.stack(labels)[:, None], np.stack(pixels)[:, None]
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(labels, pixels, **options)
+
+    measure, threads, together = backend._radial_measure, set(), threading.Barrier(2)
+
+    def on_two_threads(*args):
+        together.wait(timeout=30)
+        threads.add(threading.get_ident())
+        return measure(*args)
+
+    monkeypatch.setattr(backend, "_radial_measure", on_two_threads)
+    forbid(monkeypatch, backend, "_numpy_radial_distribution")
+    # A pool of its own: the shared one has a single thread on a one-CPU machine.
+    monkeypatch.setattr(parallel, "PIXELS_PER_WORKER", 1)
+    monkeypatch.setattr(parallel, "_usable_cpus", lambda: 2)
+    set_accelerator("numba")
+    with ThreadPoolExecutor(2, thread_name_prefix=parallel._THREAD_PREFIX) as pool:
+        monkeypatch.setattr(parallel, "_pool", lambda pid: pool)
+        got = radial(labels, pixels, **options)
+    assert len(threads) == 2 and threading.get_ident() not in threads
+    for actual, reference in zip(got, expected, strict=True):
+        assert_results_equal(actual, reference)
+
+
+@requires_numba
+@pytest.mark.parametrize("layout", ["bool", "bool-filling-image", "strided"])
+def test_numba_scipy_centres_for_bool_and_strided_labels(monkeypatch, layout):
+    """Bool labels, also for an object that fills the image and is measured outside
+    the kernel, and a strided view of 64-bit labels, which SciPy gets uncopied."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    masks, pixels = tie_masks().astype(np.intp), random_pixels((72, 80))
+    if layout == "bool":
+        masks = masks == 1  # the rectangle, with a ridge of tied centres
+    elif layout == "bool-filling-image":
+        masks = masks >= 0
+    else:
+        masks = np.repeat(masks, 2, axis=1)[:, ::2]
+        pixels = np.repeat(pixels, 2, axis=1)[:, ::2]
+        assert not (masks.flags.c_contiguous or masks.flags.f_contiguous)
+    before = masks.copy(), pixels.copy()
+    options = dict(center_tie_break="scipy")
+    with np.errstate(all="ignore"):
+        expected = numpy_radial(masks, pixels, **options)
+        forbid(monkeypatch, backend, "_numpy_radial_distribution")
+        set_accelerator("numba")
+        got = radial(masks, pixels, **options)
+    assert_results_equal(got, expected)
+    np.testing.assert_array_equal(masks, before[0])
+    np.testing.assert_array_equal(pixels, before[1])
 
 
 @requires_numba
@@ -347,6 +452,35 @@ def test_numba_featurizer_cellprofiler_options_match_numpy(monkeypatch):
         set_accelerator("numba")
         got, numba_columns, numba_rows = featurize(image, labels, config)
     assert (numba_columns, numba_rows) == (columns, rows)
+    np.testing.assert_array_equal(got, expected)
+
+
+@requires_numba
+@matched_options
+def test_numba_featurizer_mask_types_cellprofiler_options_match_numpy(
+    monkeypatch, options
+):
+    """Two images with three mask types, one with gaps in its label IDs, which the
+    featurizer closes before it measures."""
+    from cp_measure.core.numba import measureobjectintensitydistribution as backend
+
+    masks = tie_masks()
+    types = np.stack([masks, masks[::-1, ::-1], 3 * masks[:, ::-1]])
+    labels = np.stack([types, types[::-1]])
+    image = np.random.default_rng(13).random((2, 2, *masks.shape), dtype=np.float32)
+    config = featurizer_config(
+        ["DNA", "ER"],
+        "radial_distribution",
+        objects=["nuclei", "cells", "cytoplasm"],
+        radial_distribution_params=options,
+    )
+    with np.errstate(all="ignore"):
+        expected, columns, rows = featurize(image, labels, config)
+        forbid(monkeypatch, backend, "_numpy_radial_distribution")
+        set_accelerator("numba")
+        got, numba_columns, numba_rows = featurize(image, labels, config)
+    assert (numba_columns, numba_rows) == (columns, rows)
+    assert got.shape == (2 * 3 * 11, 2 * 4 * 4)
     np.testing.assert_array_equal(got, expected)
 
 
