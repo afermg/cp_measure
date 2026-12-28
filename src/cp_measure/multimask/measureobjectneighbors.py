@@ -136,18 +136,20 @@ def _measure_centroid_neighbors(
         distances = numpy.linalg.norm(offsets, axis=1)
         if same_objects:
             distances[index] = numpy.inf
-        order = numpy.argsort(distances, kind="stable")
-        first = order[0]
+        # argmin takes the first minimum, so ties go to the smaller label.
+        first = distances.argmin()
+        first_distance = distances[first]
         measurements[M_FIRST_CLOSEST_OBJECT_NUMBER][index] = neighbor_ids[first]
-        measurements[M_FIRST_CLOSEST_DISTANCE][index] = distances[first]
+        measurements[M_FIRST_CLOSEST_DISTANCE][index] = first_distance
         if not has_second:
             continue
-        second = order[1]
+        distances[first] = numpy.inf
+        second = distances.argmin()
         measurements[M_SECOND_CLOSEST_OBJECT_NUMBER][index] = neighbor_ids[second]
         measurements[M_SECOND_CLOSEST_DISTANCE][index] = distances[second]
-        if distances[first] > 0 and distances[second] > 0:
+        if first_distance > 0 and distances[second] > 0:
             cosine = numpy.dot(
-                offsets[first] / distances[first], offsets[second] / distances[second]
+                offsets[first] / first_distance, offsets[second] / distances[second]
             )
             measurements[M_ANGLE_BETWEEN_NEIGHBORS][index] = numpy.degrees(
                 numpy.arccos(numpy.clip(cosine, -1, 1))

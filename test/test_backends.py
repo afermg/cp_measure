@@ -514,10 +514,11 @@ def test_intensity_max_location_tie_keeps_last_raster_pixel(accelerator):
 @requires_numba
 @pytest.mark.parametrize(
     "shape, container",
-    [((6, 7), "stacked"), ((1, 6, 7), "list"), ((2, 6, 7), "tuple")],
+    [((2, 6, 7), "stacked"), ((3, 6, 7), "list"), ((2, 6, 7), "tuple")],
 )
 def test_numba_intensity_batch_passes_views(monkeypatch, shape, container):
-    """Each batch item reaches the per-volume kernel as a view, not a copy."""
+    """Each batch volume reaches the per-volume kernel as a view, not a copy.
+    (Single planes, including ``Z == 1`` volumes, take the 2D kernel.)"""
     from cp_measure.core.numba import measureobjectintensity as accelerated
 
     masks = [np.ones(shape, np.int32) for _ in range(2)]

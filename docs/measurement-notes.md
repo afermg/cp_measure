@@ -56,7 +56,7 @@ When finite pixels sum to zero, both backends return NaN for the three intensity
 
 For tied maximum intensities, both backends default to the last maximum pixel in raster (C) order. `indexed_maximum=True` uses SciPy's indexed reduction over the full finite foreground instead; it changes locations, not intensity values. See the [pinned comparison and environment limits](tutorials/shata-intensity.md).
 
-The Numba backend measures 2D images by reading the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.
+The Numba backend reads the quartiles, median and MAD from a histogram of each object's values instead of `np.partition`, in 2D and in 3D; the values are the same. When an object holds both `-0.0` and `0.0` pixels, a quartile, median or MAD of zero can differ in its sign between the two, because `np.partition` returns either zero.
 
 ## Numba granularity batches
 
