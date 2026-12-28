@@ -8,7 +8,8 @@ with a single fused Numba kernel
 coordinates are numba kernels too. Batch handling is :func:`cp_measure.core.numba._zernike.zernike_per_image`.
 
 ``get_radial_distribution`` processes each object on its bounding-box crop,
-grown by one pixel and clipped to the image. It replaces the NumPy
+grown by one pixel and clipped to the image, also for the reference's
+``precision="input"`` sums and ``center_tie_break="scipy"`` centres. It replaces the NumPy
 backend's geodesic distance with a numba chamfer geodesic plus centre and histogram/wedge
 reductions, fused into one per-crop kernel
 (:func:`cp_measure.core.numba._radial.radial_object`). The exact Euclidean
@@ -28,6 +29,7 @@ from numpy.typing import NDArray
 
 from cp_measure._precision import Precision
 from cp_measure.core.measureobjectintensitydistribution import (
+    FF_OVERFLOW,
     MF_BIN_NUMBER,
     MF_FRAC_AT_D,
     MF_MEAN_FRAC,
@@ -136,12 +138,14 @@ def get_radial_distribution(
     intensity shapes and spatial rank, before axis promotion. Singleton-Z
     volumes use the 2D measurements; other volumes return {}, including in batches.
     ``bin_count`` must be a non-negative integer. Intensities are accumulated in
-    float64. For unscaled bins with zero or NaN radius, nonempty measured entries
-    use the NumPy reference and inherit its result or exception.
-    Non-default center or accumulation options use the full-field NumPy
-    implementation. See its docstring for the version-specific policies.
+    float64, or with ``precision="input"`` in float32 for float32 images, in the
+    reference's order. For unscaled bins with zero or NaN radius, nonempty measured
+    entries use the NumPy reference and inherit its result or exception.
+    ``center_tie_break="scipy"`` takes the centres from the reference's SciPy call
+    on the whole image. ``center_tie_break="global_quicksort"`` uses the full-field
+    NumPy implementation. See its docstring for the version-specific policies.
     """
-    return feature_dicts(
+    results = feature_dicts(
         _radial_distribution_blocks(
             labels,
             pixels,
@@ -152,6 +156,28 @@ def get_radial_distribution(
             precision=precision,
             include_bin_number=include_bin_number,
         )
+    )
+    if precision == "input" and results:
+        # The reference's float32 sums leave FracAtD in float32; the float64
+        # blocks hold those values exactly.
+        volumes, _ = each_volume(labels, pixels)
+        for result, (_, p, _) in zip(
+            results if isinstance(results, list) else [results], volumes
+        ):
+            if _sums_in_float32(p, precision):
+                for name in result:
+                    if name.startswith(_FRAC_AT_D):
+                        result[name] = result[name].astype(numpy.float32)
+    return results
+
+
+_FRAC_AT_D = OF_FRAC_AT_D.removesuffix(FF_OVERFLOW)
+
+
+def _sums_in_float32(pixels, precision):
+    """Whether the reference sums this image in float32 (see its ``precision``)."""
+    return (
+        precision == "input" and pixels.dtype.kind == "f" and pixels.dtype.itemsize == 4
     )
 
 
@@ -167,9 +193,13 @@ def _radial_distribution_blocks(
     include_bin_number=True,
 ):
     """:func:`get_radial_distribution` before the dict step: each measured 2D
-    result is ``(names, (features, objects) array)`` (the featurizer's form). The
-    NumPy fallback and 3D volumes give dicts, as :func:`get_radial_distribution`."""
-    if center_tie_break != "first" or precision != "float64":
+    result is ``(names, (features, objects) array)`` (the featurizer's form), in
+    float64 for any ``precision``. The NumPy fallback and 3D volumes give dicts, as
+    :func:`get_radial_distribution`."""
+    if center_tie_break not in ("first", "scipy") or precision not in (
+        "float64",
+        "input",
+    ):
         return _numpy_radial_distribution(
             labels,
             pixels,
@@ -201,6 +231,8 @@ def _radial_distribution_blocks(
             bin_count,
             maximum_radius,
             include_bin_number,
+            center_tie_break,
+            precision,
         )
 
     # Groups are independent and the per-object kernel releases the GIL, so
@@ -256,6 +288,8 @@ def _radial_measure(
     bin_count: int,
     maximum_radius: int,
     include_bin_number: bool,
+    center_tie_break: str,
+    precision: Precision,
 ) -> list:
     """The ``(names, values)`` result of each channel image measured with
     ``labels_zyx``."""
@@ -287,6 +321,8 @@ def _radial_measure(
                 scaled=scaled,
                 bin_count=bin_count,
                 maximum_radius=maximum_radius,
+                center_tie_break=center_tie_break,
+                precision=precision,
                 include_bin_number=include_bin_number,
             )
             for p in channels
@@ -300,8 +336,36 @@ def _radial_measure(
         for p in channels
     ]
     pix_tuple = _pixel_tuple(chans)
+    single = numpy.array([_sums_in_float32(p, precision) for p in channels])
+    # The default options keep their serial bin total (see radial_object).
+    default = center_tie_break == "first" and precision == "float64"
+    chunk = -1 if default else numpy_sum_chunk()
+    args = (
+        numpy.ascontiguousarray(native(labels)),
+        pix_tuple,
+        n,
+        scaled,
+        bin_count,
+        radius,
+        single,
+        chunk,
+    )
+    centers, no_field = numpy.empty((0, 2), numpy.intp), numpy.empty((0, 0))
+    if center_tie_break == "scipy":
+        # The reference's SciPy call on the same distances over the whole image, so
+        # a tied centre is the installed SciPy's and NumPy's, whatever they sort by.
+        field = numpy.zeros(labels.shape)
+        if radial_all(*args, centers, field)[-1].any():
+            # one object fills the image: scipy's own transform, as below
+            field = distance_transform_edt(labels > 0)
+        centers = numpy.asarray(
+            scipy.ndimage.maximum_position(
+                field, labels.astype(numpy.intp, copy=False), numpy.arange(1, n + 1)
+            ),
+            dtype=numpy.intp,
+        )
     frac_at_d, mean_frac, wedge_sums, wedge_counts, fallback = radial_all(
-        numpy.ascontiguousarray(native(labels)), pix_tuple, n, scaled, bin_count, radius
+        *args, centers, no_field
     )
     # A crop without background (an object filling its image-clipped box) gets
     # scipy's distance transform, whose result for that case differs.
@@ -317,6 +381,9 @@ def _radial_measure(
             )
             m = numpy.ascontiguousarray(labels[sl] == k + 1)
             d_to_edge = distance_transform_edt(m)
+            ci, cj = (
+                centers[k] - (sl[0].start, sl[1].start) if len(centers) else (-1, -1)
+            )
             for c, p in enumerate(channels):
                 pix = numpy.ascontiguousarray(p[0][sl], dtype=numpy.float64)
                 (
@@ -324,7 +391,18 @@ def _radial_measure(
                     mean_frac[c, k],
                     wedge_sums[c, k],
                     wedge_counts[c, k],
-                ) = radial_object(m, pix, d_to_edge, scaled, bin_count, radius)
+                ) = radial_object(
+                    m,
+                    pix,
+                    d_to_edge,
+                    scaled,
+                    bin_count,
+                    radius,
+                    single[c],
+                    chunk,
+                    ci,
+                    cj,
+                )
 
     cv = radial_cv(wedge_sums, wedge_counts, numpy_sum_chunk())
     # (F, C, n, bins) -> per channel (bins * F, n), bin-major as _radial_features.

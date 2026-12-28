@@ -314,8 +314,9 @@ To match CellProfiler 4.2.8 radial bins centered on the measured objects, pass
 changes only tied-center selection; the second preserves float32 accumulation
 for float32 images; the third drops the BinNumber columns, which 4.2.8 does not
 write. Use the original full-field masks and the same normalized float32
-intensities as CellProfiler. Changing the center or accumulation mode uses the
-slower NumPy path on the Numba backend; toggling BinNumber alone does not.
+intensities as CellProfiler. On the Numba backend,
+`center_tie_break="global_quicksort"` uses the slower NumPy path; the other
+options do not.
 None of these options affects radial Zernikes.
 
 For the self-centered bins in **CellProfiler `f4f7a371`**, use the same
@@ -330,7 +331,35 @@ passes the full distance image, label image and a **sequence** of label IDs to
 `scipy.ndimage.maximum_position`. The installed NumPy/SciPy sort can permute
 equal distances differently from the scalar quicksort used for 4.2.8. Match
 the reference runtime when exact ties matter; even changing the crop can change
-the answer. Both backend selections use the full-field NumPy path here.
+the answer. The Numba backend takes the tied centers from the same SciPy call
+on the full distance image. With `center_tie_break="scipy"`,
+`precision="input"` or both, it returns the NumPy backend's values bit for bit
+when every label from 1 to N is present. `featurize` relabels the masks to
+`1..N`, so this always holds there. In a direct family call, a label ID without
+pixels (a gap in the IDs) gets 0 in `FracAtD` and `MeanFrac` from the Numba
+kernel and NaN from the NumPy backend. This is the same with the default
+options.
+
+With the default options, the two backends add an object's bin sums to its
+total in different orders. The Numba backend adds them one after another.
+NumPy adds eight or more values pairwise, and the total has `bin_count + 1`
+terms: the bins and the overflow bin. For `bin_count >= 7`, `FracAtD` and
+`MeanFrac`, which is computed from it, can therefore differ between the
+backends by a few units in the last place, for any image dtype whose sums are
+not exact. With `precision="input"` or `center_tie_break="scipy"`, the Numba
+backend adds the bins in NumPy's order.
+
+`center_tie_break="scipy"` needs working memory for the whole image. On the
+Numba backend, each mask being measured holds a float64 distance image, a
+64-bit integer copy of the labels (no copy if the labels already have that
+dtype) and the temporaries of SciPy's sort: the pixel positions, the sort
+order, and the sorted distances, labels and positions. Together this is about
+56 bytes per pixel: 77 MB for a 1080 x 1280 image and about 15 GB for a
+16,384 x 16,384 image. The channels that share a mask share this memory, but
+every worker thread that measures such a mask at the same time holds its own
+set. `featurize` has no argument that limits the number of threads. To use
+fewer, set `NUMBA_NUM_THREADS` or run the process on fewer CPUs, as described
+in [Backends](backends.md#threads).
 
 `include_bin_number` controls schema independently of geometry and precision.
 It is on by default, as in CellProfiler `f4f7a371`. Pinned CP's `record_bin_measurements` repeats the one-based bin ordinal for
