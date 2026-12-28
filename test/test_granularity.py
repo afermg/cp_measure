@@ -527,8 +527,11 @@ def test_numba_label_dtypes_match_int32(ndim, dtype):
 
 
 @requires_numba
+@pytest.mark.parametrize("readback", ["optimized", "direct"])
 @pytest.mark.parametrize("image_sample_size", [1.0, 0.5])
-def test_numba_float16_input_precision(image_sample_size):
+def test_numba_float16_input_precision(image_sample_size, readback):
+    # Without subsampling numba measures float16 as float64, where NumPy raises;
+    # the direct readback then gives the float64 image's values bit for bit.
     mask, pixels = _scene()
     mask, pixels = mask[::2, ::2], pixels.astype(numpy.float16)[::2, ::2]
     params = dict(
@@ -537,10 +540,17 @@ def test_numba_float16_input_precision(image_sample_size):
         element_size=1,
         granular_spectrum_length=3,
         precision="input",
+        readback=readback,
     )
+    with pytest.raises(RuntimeError, match="type not supported"):
+        numpy_granularity(mask, pixels, **params)
     expected = numpy_granularity(mask, pixels.astype(numpy.float64), **params)
     set_accelerator("numba")
-    _assert_close(granularity(mask, pixels, **params), expected, "numba")
+    got = granularity(mask, pixels, **params)
+    if readback == "direct":
+        assert_results_equal(got, expected)
+    else:
+        _assert_close(got, expected, "numba")
 
 
 @requires_numba
@@ -724,6 +734,29 @@ def test_numba_direct_readback_of_non_finite_steps(subsample_size, monkeypatch):
 
 
 @requires_numba
+def test_numba_direct_readback_outside_the_grid(monkeypatch):
+    # CellProfiler's stretch puts row and column 79 one ULP past the last of the
+    # 16 samples, where SciPy reads 0.
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    assert 79 * (15 / 79) > 15
+    pixels = _scene()[1].astype(numpy.float32)
+    mask = numpy.ones(pixels.shape, numpy.int32)
+    mask[60:, 60:] = 2
+    params = dict(
+        subsample_size=0.2,
+        resampling="cellprofiler",
+        element_size=2,
+        granular_spectrum_length=3,
+        readback="direct",
+    )
+    expected = numpy_granularity(mask, pixels, **params)
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
 @pytest.mark.parametrize("subsample_size", [0.25, 1.0])
 @pytest.mark.parametrize("label", [-1, -2])
 def test_numba_direct_readback_without_positive_labels(label, subsample_size):
@@ -735,3 +768,25 @@ def test_numba_direct_readback_without_positive_labels(label, subsample_size):
     assert all(values.shape == (0,) for values in expected.values())
     set_accelerator("numba")
     assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+def test_featurize_accepts_the_default_readback(accelerator):
+    # The numba call shared by several mask types rejected the keyword in 0.5.0.
+    labels, pixels = _scene()
+    image = pixels.astype(numpy.float32)[None, None]
+    masks = numpy.stack([labels, numpy.flip(labels, 1)])[None]
+    default, explicit = (
+        featurize(
+            image,
+            masks,
+            make_featurizer_config(
+                ["DNA"],
+                objects=["first", "second"],
+                granularity_params=params,
+                **{**ALL_OFF, "granularity": True},
+            ),
+        )[0]
+        for params in (None, {"readback": "optimized"})
+    )
+    assert default.shape == (8, 16)
+    numpy.testing.assert_array_equal(explicit, default)
