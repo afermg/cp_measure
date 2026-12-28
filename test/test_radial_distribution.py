@@ -413,7 +413,7 @@ def test_numba_default_output_is_that_of_0_5_0():
     assert got[key][0] != reference[key][0]
 
 
-@requires_numba
+@requires_jit  # as Python, the kernel's ``hist.sum()`` is NumPy's pairwise sum
 def test_numba_default_bin_total_is_serial():
     """The default options add an object's bins one after another, as in 0.5.0.
     NumPy adds the ten values here pairwise, which rounds differently."""
