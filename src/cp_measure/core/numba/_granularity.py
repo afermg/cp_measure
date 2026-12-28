@@ -578,8 +578,21 @@ def spectrum_sums_2d(pixels, ng, starts, cells, values):
     once are fastest on one thread, but when every core runs this kernel a wide
     array no longer fits a core's share of the cache: for the working image of a
     1,080 x 1,280 field, 16 steps at once lost the whole gain over a
-    reconstruction per step on 24 threads, and 4 kept it. The byte limit keeps a
-    very large image at the memory a reconstruction per step needed.
+    reconstruction per step on 24 threads, and 4 kept it.
+
+    The byte limit bounds only that array, at ``_SWEEP_BYTES`` or at one value per
+    pixel when that is more. The other arrays grow with ``N`` at any width: the
+    tree (``parent`` and ``rank`` in int32, ``level``), the erosion buffers
+    (``eroded``, ``spare``) and an int32 per readback cell (``row_of``). Without
+    ``row_of`` and the inputs, the kernel's peak is 36 bytes per pixel of the
+    working image for float32 pixels and 64 for float64 at ``width`` 4, and 32
+    (while sorting) and 40 at ``width`` 1. A reconstruction per step, which this
+    kernel replaced, held 33 for either dtype. For float32 pixels the tree is
+    therefore within a tenth of that at any width. For float64 pixels it needs
+    about twice that at ``width`` 4 and 1.2 times at ``width`` 1, so the byte limit
+    narrows the difference without removing it. The working image is the
+    subsampled one: 270 x 320 for a 1,080 x 1,280 field at the default
+    ``subsample_size``, where 64 bytes per pixel are 5.5 MB per thread.
     """
     H, W = pixels.shape
     N = H * W
