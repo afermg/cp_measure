@@ -8,7 +8,9 @@ import numpy
 import pytest
 import scipy.ndimage
 import skimage.morphology as M
+from conftest import requires_jit
 
+numba = pytest.importorskip("numba")
 kernels = pytest.importorskip("cp_measure.core.numba._granularity")
 
 
@@ -147,6 +149,12 @@ SPECTRUM_IMAGES = {
         + numpy.indices((20, 20)).sum(0) / 100
     ],
     "constant": lambda rng: [numpy.full(SHAPE, 3.5)],
+    "equal_neighbours": lambda rng: [
+        numpy.repeat(rng.integers(0, 3, (17, 12)), 2, axis=1),  # equal pairs
+        numpy.indices(SHAPE).sum(0) % 2,  # two levels, no equal neighbours
+        numpy.abs(numpy.indices(SHAPE) - 8).max(0) // 2,  # nested square rings
+        numpy.pad(numpy.kron([[5, 3, 5], [1, 1, 1], [5, 3, 5]], numpy.ones((3, 4))), 2),
+    ],
     "bright_pixel": lambda rng: [images(0, SHAPE)["single_spike"]],
     "negative_noise": lambda rng: [rng.normal(size=SHAPE)],
     "signed_zeros": lambda rng: [
@@ -154,6 +162,18 @@ SPECTRUM_IMAGES = {
     ],
     "nan": lambda rng: [
         numpy.where(rng.random(SHAPE) < 0.15, numpy.nan, rng.integers(0, 4, SHAPE))
+    ],
+    "all_nan": lambda rng: [
+        numpy.full(SHAPE, numpy.nan),
+        numpy.full((1, 1), numpy.nan),
+    ],
+    "nan_beside_negative_zero": lambda rng: [
+        numpy.array([[numpy.nan, -0.0], [-0.0, numpy.nan]]),
+        numpy.array([[-0.0, numpy.nan, 0.0, numpy.nan, -0.0, 1.0]]),
+        numpy.where(numpy.indices(SHAPE).sum(0) % 2, numpy.nan, -0.0),
+        numpy.where(
+            rng.random(SHAPE) < 0.3, numpy.nan, rng.choice([-0.0, 0.0, 1.0], SHAPE)
+        ),
     ],
     "inf": lambda rng: [rng.choice([-numpy.inf, -1.0, 0.0, 2.0, numpy.inf], SHAPE)],
     "thin": lambda rng: [rng.integers(0, 3, s) for s in [(1, 1), (1, 19), (19, 1)]],
@@ -210,20 +230,72 @@ def test_granularity_matches_reconstruction_cascade(monkeypatch, resampling):
         assert_same_bits(got[name], expected[name])
 
 
-@pytest.mark.parametrize("ng, width", [(1, 1), (5, 1), (5, 3), (17, 4), (17, 9)])
-def test_spectrum_sums_are_swept_in_blocks(monkeypatch, ng, width):
-    """The steps are swept ``width`` at a time (17 = 4 + 4 + 4 + 4 + 1), NaN pixels
-    included, whatever the width. Both limits are constants of the compiled
-    kernel, so they are set for the kernel's Python body."""
-    spectrum = getattr(kernels.spectrum_sums_2d, "py_func", kernels.spectrum_sums_2d)
+@pytest.mark.parametrize("dtype", [numpy.float32, numpy.float64])
+@pytest.mark.parametrize("name", [n for n in SPECTRUM_IMAGES if "nan" not in n])
+def test_spectrum_sums_match_skimage_reconstruction(name, dtype):
+    """The max-tree spectrum against scikit-image's ``reconstruction`` applied step
+    by step, bit for bit, on every image without NaN, which that function cannot
+    take: plateaus, equal neighbours and few grey levels among them."""
+    rng = numpy.random.default_rng(8)
+    for image in SPECTRUM_IMAGES[name](rng):
+        pixels = image.astype(dtype)
+        tables = every_pixel_tables(pixels.size, rng)
+        with numpy.errstate(invalid="ignore"):  # inf - inf in the all-pixel sum
+            expected = cascade_sums(pixels, 5, *tables, skimage_reconstruction)
+        assert_same_bits(kernels.spectrum_sums_2d(pixels, 5, *tables), expected)
+
+
+def spectrum_with_limits(monkeypatch, steps, nbytes, compiled):
+    """``spectrum_sums_2d`` under other sweep limits. Numba reads module constants
+    when it compiles, so the kernel itself keeps the shipped ones. Its Python body
+    sees the patched ones, as it is or (``compiled``) compiled again on its first
+    call; that variant stays out of the on-disk cache, which is the kernel's."""
+    monkeypatch.setattr(kernels, "_SWEEP_STEPS", steps)
+    monkeypatch.setattr(kernels, "_SWEEP_BYTES", nbytes)
+    body = getattr(kernels.spectrum_sums_2d, "py_func", kernels.spectrum_sums_2d)
+    return numba.njit(nogil=True)(body) if compiled else body
+
+
+@pytest.mark.parametrize("compiled", [False, pytest.param(True, marks=requires_jit)])
+@pytest.mark.parametrize(
+    "ng, steps, columns",
+    [
+        (1, 1, 8),
+        (5, 1, 8),
+        (5, 3, 8),
+        (17, 4, 8),
+        (17, 9, 4),
+        (17, 9, 2.5),
+        (5, 4, 0.5),
+    ],
+)
+def test_spectrum_sums_are_swept_in_blocks(monkeypatch, ng, steps, columns, compiled):
+    """The steps are swept ``steps`` at a time (17 = 4 + 4 + 4 + 4 + 1), or as many
+    as fit ``columns`` values per pixel (at least one), NaN pixels included,
+    whatever the width, by the kernel's Python body and by its compiled code."""
     rng = numpy.random.default_rng(7)
     pixels = rng.integers(0, 6, (31, 29)).astype(numpy.float32)
     pixels[rng.random(pixels.shape) < 0.05] = numpy.nan
-    monkeypatch.setattr(kernels, "_SWEEP_STEPS", width)
-    monkeypatch.setattr(kernels, "_SWEEP_BYTES", min(width, 4) * pixels.nbytes)
+    spectrum = spectrum_with_limits(
+        monkeypatch, steps, int(columns * pixels.nbytes), compiled
+    )
     tables = every_pixel_tables(pixels.size, rng)
     expected = cascade_sums(pixels, ng, *tables, geodesic_reconstruction)
     assert_same_bits(spectrum(pixels, ng, *tables), expected)
+
+
+@requires_jit
+def test_recompiled_spectrum_takes_the_patched_limits(monkeypatch):
+    """The compiled variant of :func:`spectrum_with_limits` sweeps under the patched
+    limits: with 0 steps per block its loop over the blocks has a zero stride, which
+    raises. The kernel itself still sweeps under its own."""
+    spectrum = spectrum_with_limits(monkeypatch, 0, 1 << 20, True)
+    pixels = numpy.ones((2, 2), numpy.float32)
+    tables = every_pixel_tables(pixels.size, numpy.random.default_rng(0))
+    with pytest.raises(ValueError, match="must not be zero"):
+        spectrum(pixels, 3, *tables)
+    expected = cascade_sums(pixels, 3, *tables, geodesic_reconstruction)
+    assert_same_bits(kernels.spectrum_sums_2d(pixels, 3, *tables), expected)
 
 
 def test_spectrum_rejects_more_pixels_than_int32():
