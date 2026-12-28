@@ -387,17 +387,53 @@ the reconstruction dtype **before** computing per-label means, as CellProfiler
 For that CP version's readback and the settings used in the Shata audit, pass
 `granularity_params={"readback": "direct", "resampling": "cellprofiler", "precision": "input", "zero_signal_policy": "epsilon_floor"}`.
 These are independent options; direct readback alone does not change coordinates,
-widen the input, or floor zero means. On the Numba backend, 2D direct readback
-runs in compiled kernels and returns the NumPy/SciPy path's values bit for bit
-for float32, float64 and integer images, also when `featurize` measures several
-mask types in one call. Each worker thread keeps the reconstruction of every
-step in the image dtype (`granular_spectrum_length` images of the subsampled
-grid, which are full-resolution images at `subsample_size >= 1`) and
+widen the input, or floor zero means.
+
+On the Numba backend, 2D direct readback runs in compiled kernels and returns
+the NumPy/SciPy path's values bit for bit for float32, float64 and integer
+images, also when `featurize` measures several mask types in one call. It
 interpolates every object pixel at every step, so it is slower than the default.
 Float16 images follow the Numba backend's float16 rule here too: with
 `subsample_size >= 1` they are measured as float64, where the NumPy/SciPy path
 raises. 3D volumes are measured by the NumPy/SciPy path. It is a compatibility
 option, not a speed optimization.
+
+:::{note}
+Direct readback on the Numba backend needs more memory than the default. While
+an image is measured, its worker thread keeps `granular_spectrum_length` step
+images of the working grid, in the dtype the image is measured in. At
+`subsample_size >= 1` the working grid is the full-resolution image. With the
+default length of 16, a 16,384 x 16,384 px float64 image then takes
+16 x 16,384 x 16,384 x 8 bytes, about 34 GB, and a 1,080 x 1,280 px float32
+field takes about 88 MB. A batch holds this amount once
+per worker thread. At the default `subsample_size=0.25` the working grid has
+about one sixteenth of the image's pixels, so the 16 step images together take
+about as much memory as the image itself. cp_measure does not check the size
+before it allocates.
+:::
+
+For float32 images, this bit-identity rests on the arithmetic of
+`scipy.ndimage.map_coordinates(order=1)`, which sums the four weighted
+neighbours of each sample in float64 and stores the sum as float32; that
+arithmetic was pinned by measurement against SciPy 1.18.1 only, while
+`pyproject.toml` allows `scipy>=1.11.2`.
+
+Outside the label contract (contiguous integer labels `1..N`), compiled direct
+readback differs from the NumPy/SciPy path in two more ways. Both were measured
+with NumPy 2.5.5 and SciPy 1.18.1.
+
+- Label gaps: for labels 1 and 3 without label 2, both paths return NaN for the
+  absent label and identical values for the other two. The NumPy/SciPy path also
+  emits NumPy's `RuntimeWarning: invalid value encountered in divide`, because
+  `scipy.ndimage.mean` divides 0 by 0 for the absent label. The Numba backend
+  emits no warning, with either readback.
+- Fractional float labels: the Numba backend truncates them to their integer
+  part (0.5 becomes background) and measures those integer labels. For labels
+  1.5 and 2.7 it returned two values per feature, bit-identical to those of
+  integer labels 1 and 2. The NumPy/SciPy path compares the float labels with
+  the whole numbers up to the largest label, so a fractional label matches none
+  of them: for the same mask it returned three NaN values per feature. Float
+  labels with whole values (1.0 and 2.0) gave identical results on both paths.
 
 ### Selecting and recording precision
 
