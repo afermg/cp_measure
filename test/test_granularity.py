@@ -690,3 +690,48 @@ def test_numba_direct_readback_through_featurize(monkeypatch):
             data[:, col],
             [reference[b, name, channel][key][label - 1] for b, name, label in rows],
         )
+
+
+@requires_numba
+@pytest.mark.parametrize("subsample_size", [1.0, 0.5])
+def test_numba_direct_readback_of_non_finite_steps(subsample_size, monkeypatch):
+    # 5 x 5 blobs of +3e38 on -3e38: subtracting the opened background (the
+    # element is larger than the blobs) overflows float32 to inf, which the first
+    # steps keep. SciPy also evaluates the zero-weight taps beside an inf
+    # (0 * inf = NaN), at whole coordinates too.
+    import cp_measure.core.numba.measuregranularity as numba_granularity
+
+    pixels = numpy.full((40, 44), -3e38, numpy.float32)
+    for y, x in [(5, 6), (20, 30), (33, 12), (12, 40)]:
+        pixels[y : y + 5, x : x + 5] = 3e38
+    mask = numpy.zeros(pixels.shape, numpy.int32)
+    mask[2:12, 2:14] = 1
+    mask[16:28, 24:40] = 2
+    mask[30:40, 0:20] = 3
+    mask[8:16, 36:44] = 4
+    params = dict(
+        subsample_size=subsample_size,
+        element_size=6,
+        granular_spectrum_length=4,
+        zero_signal_policy="epsilon_floor",
+        readback="direct",
+    )
+    expected = numpy_granularity(mask, pixels, **params)
+    assert numpy.isnan(numpy.stack(list(expected.values()))).any()
+    set_accelerator("numba")
+    forbid(monkeypatch, numba_granularity, "numpy_granularity")
+    assert_results_equal(granularity(mask, pixels, **params), expected)
+
+
+@requires_numba
+@pytest.mark.parametrize("subsample_size", [0.25, 1.0])
+@pytest.mark.parametrize("label", [-1, -2])
+def test_numba_direct_readback_without_positive_labels(label, subsample_size):
+    # Outside the label contract, but the NumPy path returns empty arrays.
+    mask = numpy.full((40, 44), label)
+    pixels = numpy.random.default_rng(0).random(mask.shape)
+    params = dict(subsample_size=subsample_size, element_size=2, readback="direct")
+    expected = numpy_granularity(mask, pixels, **params)
+    assert all(values.shape == (0,) for values in expected.values())
+    set_accelerator("numba")
+    assert_results_equal(granularity(mask, pixels, **params), expected)

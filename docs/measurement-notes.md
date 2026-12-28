@@ -388,12 +388,16 @@ For that CP version's readback and the settings used in the Shata audit, pass
 `granularity_params={"readback": "direct", "resampling": "cellprofiler", "precision": "input", "zero_signal_policy": "epsilon_floor"}`.
 These are independent options; direct readback alone does not change coordinates,
 widen the input, or floor zero means. On the Numba backend, 2D direct readback
-runs in compiled kernels and returns the NumPy/SciPy path's values bit for bit,
-also when `featurize` measures several mask types in one call. It keeps the
-reconstruction of every step on the subsampled grid, in the image dtype, and
+runs in compiled kernels and returns the NumPy/SciPy path's values bit for bit
+for float32, float64 and integer images, also when `featurize` measures several
+mask types in one call. Each worker thread keeps the reconstruction of every
+step in the image dtype (`granular_spectrum_length` images of the subsampled
+grid, which are full-resolution images at `subsample_size >= 1`) and
 interpolates every object pixel at every step, so it is slower than the default.
-3D volumes are measured by the NumPy/SciPy path. It is a compatibility option,
-not a speed optimization.
+Float16 images follow the Numba backend's float16 rule here too: with
+`subsample_size >= 1` they are measured as float64, where the NumPy/SciPy path
+raises. 3D volumes are measured by the NumPy/SciPy path. It is a compatibility
+option, not a speed optimization.
 
 ### Selecting and recording precision
 

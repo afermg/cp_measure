@@ -100,8 +100,10 @@ def get_granularity(
     NumPy backend).
     ``readback="direct"`` restores every spectrum step to the image's size in
     the image dtype before the per-object means, as the NumPy backend does and
-    with its values bit for bit (:func:`_direct_readback`); a volume is measured
-    by the NumPy backend.
+    with its values bit for bit. Each worker thread then keeps the
+    ``granular_spectrum_length`` step images of its image, which are
+    full-resolution images at ``subsample_size >= 1``. A volume is measured by
+    the NumPy backend.
     ``masks`` is a deprecated alias of ``mask``, as the NumPy backend names it.
     """
     if masks is not None:
@@ -136,8 +138,8 @@ def get_granularity(
     # each image is cast on its own worker thread.
     dtype = numpy.result_type(*(image.dtype for _, image, _ in volumes))
     pixel_count = sum(mask.size for mask, _, _ in volumes)
-    direct = _direct_readback(readback, subsample_size)
-    if readback == "direct" and volumes[0][2] == 3:
+    direct = readback == "direct"
+    if direct and volumes[0][2] == 3:
 
         def reference(volume):
             labels, image, _ = volume
@@ -362,8 +364,8 @@ def _granularity_2d_masks(
     pass over their concatenated readback tables (labels offset per mask). Each
     label's sums run in the same order, so each result equals measuring that mask
     alone. ``readbacks`` are the masks' :func:`_readback` results. With ``direct``
-    (:func:`_direct_readback`) the steps are kept and each mask reads them back
-    pixel by pixel."""
+    (``readback="direct"``) the ``ng`` steps are kept, on the working grid, and
+    each mask reads them back pixel by pixel."""
     # Shapes as Python numbers: under a batch, every small NumPy call on the
     # calling thread waits for the GIL.
     geometry = _resampling_geometry(
@@ -470,7 +472,7 @@ def _granularity_shared(
     # Python floats: a NumPy float32 size would keep ``n * size`` and the
     # resampling coordinates in float32 (NEP 50).
     subsample_size, image_sample_size = float(subsample_size), float(image_sample_size)
-    direct = _direct_readback(readback, subsample_size)
+    direct = readback == "direct"
     distinct: dict[tuple, numpy.ndarray] = {}
     for entry in masks:
         for mask in entry:
@@ -591,15 +593,6 @@ def _granularity_3d(
     return {f"Granularity_{g}": spectrum[g - 1] for g in range(1, ng + 1)}
 
 
-def _direct_readback(readback, subsample_size):
-    """Whether the 2D spectrum is read back pixel by pixel
-    (:func:`._granularity.granularity_spectrum_direct_2d`), as
-    ``readback="direct"`` asks. Without subsampling every object pixel reads its
-    own grid cell with weight 1, so the readback tables already give the direct
-    readback's sums bit for bit and stay in use."""
-    return readback == "direct" and subsample_size < 1
-
-
 def _readback(orig_mask, subsample_size, image_sample_size, resampling, direct=False):
     """Mask-only readback tables for the 2D spectrum: ``(mask, counts, tables)``.
 
@@ -607,7 +600,7 @@ def _readback(orig_mask, subsample_size, image_sample_size, resampling, direct=F
     scale_x)``, the baseline's order-1 upsample of the grid back to the original
     shape (see :func:`._granularity.readback_tables`). ``None`` when there is no
     spectrum to read back (undefined grid or no objects). With ``direct``
-    (:func:`_direct_readback`) there are no tables: ``(mask, max label)``.
+    (``readback="direct"``) there are no tables: ``(mask, max label)``.
     """
     geometry = _resampling_geometry(
         orig_mask.shape, subsample_size, image_sample_size, resampling
